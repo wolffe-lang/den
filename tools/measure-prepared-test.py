@@ -130,6 +130,12 @@ def main():
     subprocess.run(['cc', '-O2', '-Wall', '-Werror', '-o', str(parent), str(ROOT / 'tools/minimal-parent.c')],
                    check=True)
     programs = []
+    if not hasattr(os, 'posix_fadvise'):
+        for name in [f'measure-prepared-den-{t}' for t in a.tiers.split(',')] + ['measure-prepared-git']:
+            print(f'SKIP {name}: this host has no posix_fadvise (macOS); the parent cannot evict here', flush=True)
+        shutil.rmtree(work, ignore_errors=True)
+        print(f'measure-prepared: {failed} failures', flush=True)
+        return 1 if failed else 0
     for tier in a.tiers.split(','):
         source = ROOT / 'target' / tier / 'den'
         if not source.exists():
@@ -145,9 +151,6 @@ def main():
     else:
         verdict('measure-prepared-git', 'no DEN_GIT (run under tools/env with the pinned Git)')
     for name, program, argv in programs:
-        if not hasattr(os, 'posix_fadvise'):
-            print(f'SKIP {name}: this host has no posix_fadvise (macOS); the parent cannot evict here', flush=True)
-            continue
         subprocess.run([str(program), *argv], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # cached first
         problem, detail = evicted(parent, work, program, argv)
         verdict(name, problem, detail)
