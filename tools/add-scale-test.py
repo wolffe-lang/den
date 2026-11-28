@@ -112,7 +112,7 @@ def main():
 
     def measured(argv, cwd):
         report.unlink(missing_ok=True)
-        proc = subprocess.Popen([str(parent), str(report), *map(str, argv)], cwd=cwd, env=ENV,
+        proc = subprocess.Popen([str(parent), '--evict', str(report), *map(str, argv)], cwd=cwd, env=ENV,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, preexec_fn=capped)
         chunks = {}
 
