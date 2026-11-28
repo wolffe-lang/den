@@ -4,19 +4,31 @@
  * straight from the Python runner reads at least the runner's own peak;
  * started from this process, it reads its own.
  *
- * Usage: minimal-parent [--timeout SECONDS] REPORT COMMAND [ARG...]
+ * Usage: minimal-parent [--evict] [--timeout SECONDS] REPORT COMMAND [ARG...]
  * The command inherits stdin, stdout and stderr. REPORT receives one line,
  * "STATUS MAXRSS_KIB USER_S SYSTEM_S WALL_S"; STATUS is the exit status, or
  * minus the signal number. With --timeout, a sixth field is 1 only when this
  * parent killed its own unreaped child at the deadline. Existing callers keep
- * the five-field report. Own code; no implementation's source. */
+ * the five-field report.
+ *
+ * With --evict, the command's own file (COMMAND, or the first match on PATH
+ * when it holds no slash) is evicted from the page cache before the command
+ * starts: fdatasync, then posix_fadvise(POSIX_FADV_DONTNEED). A peak counts the
+ * file pages the kernel maps in, and it maps more of a file the cache holds,
+ * so one binary read up to 1.2 MiB apart by its cache state alone (den#192).
+ * REPORT.state then receives "evicted PATH RESIDENT/PAGES", the file's pages
+ * still resident after the eviction (mincore), or "unsupported PATH" on a host
+ * without posix_fadvise. Own code; no implementation's source. */
 #include <errno.h>
+#include <fcntl.h>
 #include <math.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -33,19 +45,98 @@ static void child_ready(int sig) {
     (void)sig;
 }
 
+/* The file execvp would run for command: itself when it holds a slash, else
+ * the first executable match on PATH. */
+static int command_file(const char *command, char *out, size_t size) {
+    if (strchr(command, '/')) {
+        if (strlen(command) >= size) return -1;
+        strcpy(out, command);
+        return 0;
+    }
+    const char *path = getenv("PATH");
+    if (!path) path = "/usr/bin:/bin";
+    while (*path) {
+        const char *colon = strchr(path, ':');
+        size_t length = colon ? (size_t)(colon - path) : strlen(path);
+        int written = length ? snprintf(out, size, "%.*s/%s", (int)length, path, command)
+                             : snprintf(out, size, "./%s", command);
+        if (written > 0 && (size_t)written < size && access(out, X_OK) == 0) return 0;
+        if (!colon) break;
+        path = colon + 1;
+    }
+    return -1;
+}
+
+/* Evict the command's file and write "evicted PATH RESIDENT/PAGES" (or
+ * "unsupported PATH") to REPORT.state. Nonzero when the file cannot be read. */
+static int evict(const char *report, const char *command) {
+    char file[4096], state[4096];
+    if (command_file(command, file, sizeof file) < 0) return 75;
+    if (snprintf(state, sizeof state, "%s.state", report) >= (int)sizeof state) return 75;
+    FILE *out = fopen(state, "w");
+    if (!out) return 73;
+#ifdef POSIX_FADV_DONTNEED
+    int fd = open(file, O_RDONLY);
+    struct stat st;
+    if (fd < 0 || fstat(fd, &st) < 0) {
+        fclose(out);
+        return 75;
+    }
+    fdatasync(fd);
+    if (posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED) != 0) {
+        close(fd);
+        fclose(out);
+        return 75;
+    }
+    long page = sysconf(_SC_PAGESIZE);
+    size_t pages = st.st_size > 0 ? (size_t)((st.st_size + page - 1) / page) : 0, resident = 0;
+    if (pages) {
+        void *map = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+        unsigned char *vec = malloc(pages);
+        if (map == MAP_FAILED || !vec || mincore(map, (size_t)st.st_size, (void *)vec) < 0) {
+            if (map != MAP_FAILED) munmap(map, (size_t)st.st_size);
+            free(vec);
+            close(fd);
+            fclose(out);
+            return 75;
+        }
+        for (size_t i = 0; i < pages; i++) resident += vec[i] & 1;
+        munmap(map, (size_t)st.st_size);
+        free(vec);
+    }
+    close(fd);
+    fprintf(out, "evicted %s %zu/%zu\n", file, resident, pages);
+#else
+    if (access(file, R_OK) != 0) {
+        fclose(out);
+        return 75;
+    }
+    fprintf(out, "unsupported %s\n", file);
+#endif
+    return fclose(out) == 0 ? 0 : 74;
+}
+
 int main(int argc, char **argv) {
-    int first = 1;
+    int first = 1, evicting = 0;
     double timeout = 0;
-    if (argc > 1 && strcmp(argv[1], "--timeout") == 0) {
-        if (argc < 5) return 64;
+    if (argc > first && strcmp(argv[first], "--evict") == 0) {
+        evicting = 1;
+        first++;
+    }
+    if (argc > first && strcmp(argv[first], "--timeout") == 0) {
+        if (argc < first + 4) return 64;
         char *end;
         errno = 0;
-        timeout = strtod(argv[2], &end);
+        timeout = strtod(argv[first + 1], &end);
         if (errno || *end || !isfinite(timeout) || timeout <= 0 || timeout > 86400)
             return 64;
-        first = 3;
+        first += 2;
     }
     if (argc < first + 2) return 64;
+    if (evicting) {
+        int failed = evict(argv[first], argv[first + 1]);
+        if (failed) return failed;
+    }
 
     sigset_t oldmask, waitmask;
     struct itimerval timer = {0};
