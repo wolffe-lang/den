@@ -91,7 +91,7 @@ static int evict(const char *report, const char *command) {
         return fclose(out) == 0 ? 0 : 74;
     }
     fdatasync(fd);
-    int done = posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED) == 0;
+    int done = 1;
     long page = sysconf(_SC_PAGESIZE);
     size_t pages = st.st_size > 0 ? (size_t)((st.st_size + page - 1) / page) : 0, resident = 0;
     if (done && pages) {
