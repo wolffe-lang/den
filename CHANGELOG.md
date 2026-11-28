@@ -1,5 +1,25 @@
 # Changes
 
+## Unreleased — peaks are read with the measured binary evicted from the page cache
+
+- A peak read through `tools/minimal-parent.c` counts the file pages the
+  kernel maps in for the measured program, and the kernel maps more of a file
+  the page cache already holds. On Linux the same den binary read up to
+  1.2 MiB higher when wholly cached than when evicted before each run, and
+  two wholly cached copies of it read 600 to 700 KiB apart, so a memory band
+  set from one record could trip or pass on how long ago the binary was
+  written (den#192).
+- The parent's new `--evict` evicts the measured program's own file before it
+  starts and writes `REPORT.state` (the file's pages still resident). Every
+  measured run of den and of Git in the twelve tools that read peaks through
+  the parent now passes it, so both are read in the same state. Reading the
+  binary back adds up to about a millisecond of CPU to a small run; no CPU
+  bound in those tools is that close.
+- `tools/measure-prepared-test.py`, in the porcelain leaf, fails when a call
+  that starts the parent omits `--evict` (by the tool's name), or when the
+  parent leaves the measured file cached. macOS has no `posix_fadvise`: there
+  the parent says so and runs the command, and the residency rows skip.
+
 ## Unreleased — a transport helper that cannot start answers as Git does
 
 - A clone, fetch, pull, push or ls-remote whose local helper (`git-upload-pack`
