@@ -275,7 +275,7 @@ def main():
 
     def measure(argv, cwd):
         report.unlink(missing_ok=True)
-        p = subprocess.run([str(parent), '--timeout', str(a.timeout), str(report), *wrap, *map(str, argv)],
+        p = subprocess.run([str(parent), '--evict', '--timeout', str(a.timeout), str(report), *wrap, *map(str, argv)],
                            cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if p.returncode != 0:
             raise RuntimeError(('minimal parent', p.returncode, p.stderr))
