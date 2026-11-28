@@ -58,7 +58,7 @@ def main():
 
     def measure(tool, work, args):
         report.unlink(missing_ok=True)
-        p = subprocess.run([str(parent), '--timeout', str(a.timeout), str(report), tool, *args],
+        p = subprocess.run([str(parent), '--evict', '--timeout', str(a.timeout), str(report), tool, *args],
                            cwd=work, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         assert p.returncode == 0, (tool, p.returncode, p.stderr[-300:])
         status, maxrss, user, system, wall, timed_out = report.read_text().split()
