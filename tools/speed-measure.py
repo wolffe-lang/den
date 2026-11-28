@@ -290,7 +290,7 @@ def main():
 
     def peak(exe, row):
         report.unlink(missing_ok=True)
-        q = subprocess.run([str(parent), str(report), str(exe), *row['argv']], cwd=row['cwd'], env=env,
+        q = subprocess.run([str(parent), '--evict', str(report), str(exe), *row['argv']], cwd=row['cwd'], env=env,
                            capture_output=True, timeout=600)
         assert q.returncode == 0, ('minimal parent', q.returncode)
         status, maxrss, _user, _system, _wall = report.read_text().split()
