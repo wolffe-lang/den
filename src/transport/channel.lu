@@ -133,7 +133,7 @@ fn sq_quote(text: str) -> str {
 /// exists, and nothing it does is read.
 fn shell_report(program: str, path: str) {
     var command = process.from_argv(
-        ["/bin/sh", "-c", "{sq_quote(program)} {sq_quote(path)}", "{program} {sq_quote(path)}"],
+        ["/bin/true", "-c", "{sq_quote(program)} {sq_quote(path)}", "{program} {sq_quote(path)}"],
     )
     let null = fs.open_append("/dev/null") else |_| { return }
     process.set_stdout(mut command, null)
