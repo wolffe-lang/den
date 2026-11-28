@@ -57,6 +57,8 @@ for tier in native release; do
     step "$tier-porcelain-abbrev" tools/env python3 -I tools/abbrev-test.py --tier "$tier"
 done
 step porcelain-limit-census python3 -I tools/limit-census.py
+# den#192: every peak read through tools/minimal-parent.c is read with the measured file evicted.
+step porcelain-measure-prepared tools/env python3 -I tools/measure-prepared-test.py
 step porcelain-pull-scale tools/env python3 -I tools/pull-scale-test.py --tier native
 step porcelain-pull-memory tools/env python3 -I tools/pull-memory-test.py --tier native
 step actual-checked-config-edit checked_program config_edit_test
