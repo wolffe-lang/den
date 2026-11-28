@@ -115,10 +115,36 @@ fn file_channel(path: str, service: str) -> Channel ! Errors {
     if !path.starts_with("/") { return Unsupported("file URL requires an absolute local path") }
     let variable = if service == "upload-pack" then "DEN_UPLOAD_PACK" else "DEN_RECEIVE_PACK"
     let program = env.get(variable) else "git-{service}"
-    process_channel([program, path])?
+    process_channel([program, path], path)?
 }
 
-fn process_channel(argv: List[str]) -> Channel ! Errors {
+/// Git's sq_quote: the word in single quotes, each `'` and `!` as `'\''`
+/// and `'\!'`, as Git quotes the path in a local helper's command.
+fn sq_quote(text: str) -> str {
+    "'" + text.replace("'", "'\\''").replace("!", "'\\!'") + "'"
+}
+
+/// den#190: a local helper that could not start (no such program, or the
+/// host refused to execute it) is run once more as Git always runs it,
+/// `/bin/sh -c "<prog> <path>"` with Git's `$0`, so the host's shell reports
+/// it in its own words. The program word stays quoted, a literal executable
+/// as den always runs it. Standard input and output are the null device,
+/// standard error is den's, and the environment is the helper's; no channel
+/// exists, and nothing it does is read.
+fn shell_report(program: str, path: str) {
+    var command = process.from_argv(
+        ["/bin/sh", "-c", "{sq_quote(program)} {sq_quote(path)}", "{program} {sq_quote(path)}"],
+    )
+    let null = fs.open_append("/dev/null") else |_| { return }
+    process.set_stdout(mut command, null)
+    let child = process.start(command) else |_| { return }
+    let _ = process.wait(take child) else -1
+}
+
+/// Start a helper behind two pipes. local names the local helper's path,
+/// for the shell's report when it cannot start; "" for ssh, which Git starts
+/// directly and reports itself.
+fn process_channel(argv: List[str], local: str) -> Channel ! Errors {
     var command = process.from_argv(argv)
     let to_child = process.pipe() else |_| { return io }
     let from_child = process.pipe() else |_| {
@@ -137,12 +163,22 @@ fn process_channel(argv: List[str]) -> Channel ! Errors {
             env.set("GIT_PROTOCOL", prior) else |_| {}
         }
     }
-    let child = process.start(command) else |_| {
+    let child = process.start(command) else |e| {
         fs.close(take to_child.read) else |_| {}
         fs.close(take to_child.write) else |_| {}
         fs.close(take from_child.read) else |_| {}
         fs.close(take from_child.write) else |_| {}
-        return io
+        // Only a program that never started; a started helper is never
+        // run again, whatever it does.
+        let reason = match e {
+            not_found => "No such file or directory",
+            denied => "Permission denied",
+            _ => "",
+        }
+        if reason == "" { return io }
+        if local == "" { return io }
+        shell_report(argv[0], local)
+        return Unsupported("remote service unavailable")
     }
     fs.close(take to_child.read) else |_| {}
     fs.close(take from_child.write) else |_| {}
@@ -159,7 +195,8 @@ pub fn local_path(url: str) -> bool {
     url != "" && !url.contains("://") && !ssh_form(url)
 }
 
-/// Open a file service subprocess or git TCP session; no shell, no protocol fallback, 30-second TCP deadlines.
+/// Open a file service subprocess or git TCP session; no shell (one runs only to report a local helper that
+/// could not start, in the host shell's words, as Git's), no protocol fallback, 30-second TCP deadlines.
 pub fn connect(url: str, service: str) -> Channel ! Errors {
     if service != "upload-pack" && service != "receive-pack" { return invalid }
     if url.len > 4096 { return Unsupported("limit: a remote URL longer than 4096 bytes") }
@@ -167,7 +204,7 @@ pub fn connect(url: str, service: str) -> Channel ! Errors {
         if url.contains("\0") { return invalid }
         let variable = if service == "upload-pack" then "DEN_UPLOAD_PACK" else "DEN_RECEIVE_PACK"
         let program = env.get(variable) else "git-{service}"
-        return process_channel([program, url])?
+        return process_channel([program, url], url)?
     }
     if url.starts_with("file://") { return file_channel(url[7..], service)? }
     if ssh_form(url) { return ssh_channel(url, service)? }
