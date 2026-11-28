@@ -154,7 +154,7 @@ def main():
     def measured(argv, cwd):
         """Run argv under the minimal parent: its exit, output and own usage."""
         report.unlink(missing_ok=True)
-        proc = subprocess.Popen([str(parent), str(report), *map(str, argv)], cwd=cwd,
+        proc = subprocess.Popen([str(parent), '--evict', str(report), *map(str, argv)], cwd=cwd,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         chunks = {}
 
