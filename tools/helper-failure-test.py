@@ -101,7 +101,7 @@ def main():
     def measured(argv, cwd, env):
         report.unlink(missing_ok=True)
         with open(trees / 'o.tmp', 'wb') as o, open(trees / 'e.tmp', 'wb') as e:
-            p = subprocess.run([str(parent), str(report), *argv], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+            p = subprocess.run([str(parent), '--evict', str(report), *argv], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                                stdout=o, stderr=e, timeout=120)
         assert p.returncode == 0, ('minimal parent', p.returncode)
         status, maxrss, user, system, _ = report.read_text().split()
