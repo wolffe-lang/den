@@ -86,7 +86,8 @@ class Measurement:
 
     def run(self, tool, argv, work):
         self.report.unlink(missing_ok=True)
-        proc = subprocess.run([str(self.parent), '--timeout', str(self.timeout), str(self.report), tool, *argv],
+        proc = subprocess.run([str(self.parent), '--evict', '--timeout', str(self.timeout), str(self.report), tool,
+                               *argv],
                               cwd=work, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if proc.returncode != 0:
             raise RuntimeError(('minimal parent', proc.returncode, proc.stderr))
