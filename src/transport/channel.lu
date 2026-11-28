@@ -176,7 +176,7 @@ fn process_channel(argv: List[str], local: str) -> Channel ! Errors {
             _ => "",
         }
         if reason == "" { return io }
-        if local == "" { return io }
+        if local == "" { return Unsupported("cannot run {argv[0]}: {reason}") }
         shell_report(argv[0], local)
         return Unsupported("remote service unavailable")
     }

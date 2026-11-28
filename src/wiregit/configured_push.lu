@@ -305,7 +305,9 @@ fn push_planned(
     ) else |e| match e {
         Unsupported(message) => {
             if message == "HTTP receive-pack fatal" { http_fatal = true }
-            if message == "remote service unavailable" || message.starts_with("remote error: ") {
+            if message == "remote service unavailable" ||
+                message.starts_with("remote error: ") ||
+                message.starts_with("cannot run ") {
                 remote_failure = copy message
             }
             error_text = "{e}"
