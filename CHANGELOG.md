@@ -1,5 +1,27 @@
 # Changes
 
+## Unreleased — a transport helper that cannot start answers as Git does
+
+- A clone, fetch, pull, push or ls-remote whose local helper (`git-upload-pack`
+  or `git-receive-pack`, found on PATH or named by `--upload-pack=`,
+  `--receive-pack=` or `remote.<name>.uploadpack` / `receivepack`) could not
+  start answered exit 2 and `den: wire: io` (den#190). It now answers as Git
+  does: the host's `/bin/sh` reports the missing program in its own words,
+  then `fatal: Could not read from remote repository.` and Git's two lines of
+  advice, exit 128 (1 for pull). The shell runs only for that report, with the
+  program and path quoted, and never after a helper has started.
+- With no `ssh` to run, the same commands over `ssh://` or `host:path` answer
+  `error: cannot run ssh: No such file or directory` and
+  `fatal: unable to fork`, exit 128 (1 for pull), as Git does.
+- Nothing more is written than before: no clone destination is left, and
+  fetch and pull leave FETCH_HEAD empty, as Git does.
+- A helper's program word stays one literal word. Git runs it as shell text,
+  so `$(…)`, a backquote or `;` in `--upload-pack=` runs a command under Git
+  and not under den; there den reports that literal word as missing.
+- The wire leaf's `helper-failure` rows hold each case to the pinned Git on
+  both tiers, with shell syntax in the repository path and in the program
+  word, a helper that starts and exits run once, and the helpers present.
+
 ## Unreleased — a transition refuses or completes as Git does, never half-applied
 
 - A merge, checkout, switch, cherry-pick or `reset --hard` whose target adds a
