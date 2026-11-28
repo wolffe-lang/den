@@ -166,6 +166,14 @@ fixture, den run from a copy of its binary in memory so that the count does
 not depend on how the host's page cache maps the file, against a bound of the
 measure plus half a chunk (448 native, 422 release; Git reads about 162).
 
+Every peak read through `tools/minimal-parent.c`, den's and Git's alike, is read
+with the measured program's own file evicted from the page cache just before it
+starts (`--evict`). A peak counts the file pages the kernel maps in, and it maps
+more of a file the cache already holds, so the same den binary read up to
+1.2 MiB apart on Linux by its cache state alone (den#192).
+`tools/measure-prepared-test.py` fails when a tool starts the parent without
+`--evict`, or when the parent leaves the file cached.
+
 Each ceiling is set from the record host's measurement: the lowest half step
 at or above the row's headroom times the guardband times the measured ratio,
 and never under the table's target of 3 (`ceiling_for` in
