@@ -182,6 +182,7 @@ fn process_channel(argv: List[str], local: str) -> Channel ! Errors {
     }
     fs.close(take to_child.read) else |_| {}
     fs.close(take from_child.write) else |_| {}
+    if local != "" { shell_report(argv[0], local) }
     Channel {
         input: from_child.read.fd,
         output: to_child.write.fd,
