@@ -1131,7 +1131,9 @@ without a reconciliation policy and ff-only divergence fail before ORIG_HEAD.
 Rewritten-upstream/fork-point rebase, octopus selection, broader refspec/config
 forms, multiple-URL editing and existing unconfigured local paths remain named
 limits. CLI service selectors and remote uploadpack/receivepack values select
-literal executables; they are not shell commands.
+literal executables; they are not shell commands. Git runs those values as
+shell text, so `$(…)`, a backquote or `;` in `--upload-pack=` runs a command
+under Git and not under den.
 
 The portable porcelain gate defines **894 fixture groups per native/release
 tier**: 48 remote/tracking, 770 typed update-policy, 48 configured/lease/failure
