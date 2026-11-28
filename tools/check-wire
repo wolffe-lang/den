@@ -42,6 +42,8 @@ for tier in native release; do
     step "$tier-wire-peers" tools/env python3 -I tools/wire-test.py --tier "$tier"
     step "$tier-received-pack-peers" tools/env python3 -I tools/wire-pack-test.py --tier "$tier"
     step "$tier-fetch-damage" tools/env python3 -I tools/fetch-damage-test.py --tier "$tier"
+    # den#190: a transport helper that cannot start answers as Git does.
+    step "$tier-helper-failure" tools/env python3 -I tools/helper-failure-test.py --tier "$tier"
 done
 step actual-checked-wire checked wire_test
 step actual-checked-pack-stream checked pack_stream_test
