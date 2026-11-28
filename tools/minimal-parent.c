@@ -18,7 +18,8 @@
  * so one binary read up to 1.2 MiB apart by its cache state alone (den#192).
  * REPORT.state then receives "evicted PATH RESIDENT/PAGES", the file's pages
  * still resident after the eviction (mincore), or "unsupported PATH" on a host
- * without posix_fadvise. Own code; no implementation's source. */
+ * without posix_fadvise, or what kept it from evicting; the command runs
+ * either way. Own code; no implementation's source. */
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
@@ -67,50 +68,49 @@ static int command_file(const char *command, char *out, size_t size) {
     return -1;
 }
 
-/* Evict the command's file and write "evicted PATH RESIDENT/PAGES" (or
- * "unsupported PATH") to REPORT.state. Nonzero when the file cannot be read. */
+/* Evict the command's file and write one line to REPORT.state: "evicted PATH
+ * RESIDENT/PAGES", or "unsupported PATH" on a host without posix_fadvise, or
+ * "missing COMMAND", "unreadable PATH" or "failed PATH" when it cannot be
+ * done. The command runs either way, as it would without --evict; only a
+ * REPORT.state that cannot be written stops this parent. */
 static int evict(const char *report, const char *command) {
     char file[4096], state[4096];
-    if (command_file(command, file, sizeof file) < 0) return 75;
-    if (snprintf(state, sizeof state, "%s.state", report) >= (int)sizeof state) return 75;
+    if (snprintf(state, sizeof state, "%s.state", report) >= (int)sizeof state) return 73;
     FILE *out = fopen(state, "w");
     if (!out) return 73;
+    if (command_file(command, file, sizeof file) < 0 || access(file, R_OK) != 0) {
+        fprintf(out, "missing %s\n", command);
+        return fclose(out) == 0 ? 0 : 74;
+    }
 #ifdef POSIX_FADV_DONTNEED
     int fd = open(file, O_RDONLY);
     struct stat st;
     if (fd < 0 || fstat(fd, &st) < 0) {
-        fclose(out);
-        return 75;
+        if (fd >= 0) close(fd);
+        fprintf(out, "unreadable %s\n", file);
+        return fclose(out) == 0 ? 0 : 74;
     }
     fdatasync(fd);
-    if (posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED) != 0) {
-        close(fd);
-        fclose(out);
-        return 75;
-    }
+    int done = posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED) == 0;
     long page = sysconf(_SC_PAGESIZE);
     size_t pages = st.st_size > 0 ? (size_t)((st.st_size + page - 1) / page) : 0, resident = 0;
-    if (pages) {
+    if (done && pages) {
         void *map = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
-        unsigned char *vec = malloc(pages);
-        if (map == MAP_FAILED || !vec || mincore(map, (size_t)st.st_size, (void *)vec) < 0) {
-            if (map != MAP_FAILED) munmap(map, (size_t)st.st_size);
-            free(vec);
-            close(fd);
-            fclose(out);
-            return 75;
+        unsigned char *vec = map == MAP_FAILED ? NULL : malloc(pages);
+        if (vec && mincore(map, (size_t)st.st_size, (void *)vec) == 0) {
+            for (size_t i = 0; i < pages; i++) resident += vec[i] & 1;
+        } else {
+            done = 0;
         }
-        for (size_t i = 0; i < pages; i++) resident += vec[i] & 1;
-        munmap(map, (size_t)st.st_size);
         free(vec);
+        if (map != MAP_FAILED) munmap(map, (size_t)st.st_size);
     }
     close(fd);
-    fprintf(out, "evicted %s %zu/%zu\n", file, resident, pages);
+    if (done)
+        fprintf(out, "evicted %s %zu/%zu\n", file, resident, pages);
+    else
+        fprintf(out, "failed %s\n", file);
 #else
-    if (access(file, R_OK) != 0) {
-        fclose(out);
-        return 75;
-    }
     fprintf(out, "unsupported %s\n", file);
 #endif
     return fclose(out) == 0 ? 0 : 74;
