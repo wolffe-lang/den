@@ -83,20 +83,30 @@ fn read_checkout(repo: repository.Repo) -> List[CheckoutOrigin] ! WorkErrors {
     }
     var records = parse_checkout_origin(data)?
     if records.len == 0 { return records }
-    let target = records[0].target
-    if target == "HEAD" || target == "@" { return records }
-    // Object spellings and unresolved historical targets keep the origin's
-    // seven-digit id. A still-resolving named ref can supply its readable name.
-    let hexadecimal = oid.prefix("sha1", target) else ""
-    if hexadecimal != "" { return records }
-    let resolved = object.resolve(repo, target) else |_| { return records }
-    let peeled = peel_checkout_commit(repo, resolved) else |_| { return records }
-    if oid.equal(peeled, records[0].id) {
-        var label = target
-        for prefix in ["refs/heads/", "refs/tags/"] {
-            if label.starts_with(prefix) { label = label[prefix.len..]; break }
-        }
-        records[0].label = label
+    // A still-resolving named ref supplies its readable name.
+    let named = checkout_name(repo, records[0].target, records[0].id)
+    if named != "" {
+        records[0].label = named
+        return records
     }
+    // HEAD, object spellings and unresolved historical targets show the
+    // origin's id, from core.abbrev's length or the packed count's, unique
+    // (den#197; Git's wt-status uses find_unique_abbrev there).
+    records[0].label = short_name(repo, records[0].id, abbrev_start(repo)?)?
     records
+}
+
+// TARGET's readable name when it is a ref that still resolves to ID, else "".
+fn checkout_name(repo: repository.Repo, target: str, id: oid.Oid) -> str {
+    if target == "HEAD" || target == "@" { return "" }
+    let hexadecimal = oid.prefix("sha1", target) else ""
+    if hexadecimal != "" { return "" }
+    let resolved = object.resolve(repo, target) else |_| { return "" }
+    let peeled = peel_checkout_commit(repo, resolved) else |_| { return "" }
+    if !oid.equal(peeled, id) { return "" }
+    var label = target
+    for prefix in ["refs/heads/", "refs/tags/"] {
+        if label.starts_with(prefix) { label = label[prefix.len..]; break }
+    }
+    label
 }
