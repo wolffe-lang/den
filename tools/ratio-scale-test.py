@@ -23,7 +23,10 @@ Both tools are started by tools/minimal-parent.c with --evict. CPU (user plus sy
 the least of --short-takes (nine) takes for status and diff, whose runs are short, and of --takes (three) for the
 pulls. The takes run in rounds across the rows, each round taking every row once with the tools alternating, so a
 slow stretch of the host cannot take all of one row's takes; every take prints its user and system CPU and its peak.
-A row also fails if the two tools' exit statuses differ, or a pull leaves different trees.
+A row also fails if the two tools' exit statuses differ, or a pull leaves different trees. Each row also says
+whether the two outputs were the same: byte for byte, or the same except for the length of the abbreviated ids on
+diff's index lines (each den id a prefix of Git's, or Git's of den's), which is den#197 and nothing else, or
+different. That is a reading, not a verdict.
 
 NEAR_GIT is the multiple of Git's CPU, and of Git's peak, that counts as near Git. It is 2.0 provisionally: what
 counts as near Git is not settled, and this one line changes every row's verdict with it. RATCHET (1.10) is the
@@ -44,6 +47,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -78,6 +82,29 @@ ROWS = {
 CHECKOUTS = ('cold', 'warm', 'changed')
 ROOT = Path(__file__).resolve().parent.parent
 GIT_SHA256 = 'c4848492938c4ebfffbefe1fbbaa68b9af90c86d1f6a20e76816c5ff37fcfa60'
+
+
+INDEX_LINE = re.compile(rb'^index ([0-9a-f]{4,40})\.\.([0-9a-f]{4,40})( [0-7]{6})?$')
+SHORTER_IDS = 'same except abbreviated id lengths (den#197)'
+
+
+def compare_output(git_out, den_out):
+    """'same' when byte-identical; SHORTER_IDS when only the ids of diff's index lines differ in length, one a prefix
+    of the other, the modes equal; 'differs' otherwise."""
+    if git_out == den_out:
+        return 'same'
+    g, d = git_out.split(b'\n'), den_out.split(b'\n')
+    if len(g) != len(d):
+        return 'differs'
+    for a, b in zip(g, d):
+        if a == b:
+            continue
+        ma, mb = INDEX_LINE.match(a), INDEX_LINE.match(b)
+        if not (ma and mb) or ma[3] != mb[3]:
+            return 'differs'
+        if not all(x.startswith(y) or y.startswith(x) for x, y in ((ma[1], mb[1]), (ma[2], mb[2]))):
+            return 'differs'
+    return SHORTER_IDS
 
 
 def ratio(den, git):
@@ -123,6 +150,14 @@ def self_check():
     say(not bad, 'ratio-scale-known every listed entry names a row and a metric, with a ratio over the band'
         + (': ' + ', '.join(bad) if bad else ''))
     say(ratio(3.0, 1.5) == 2.0 and ratio(1.0, 2.0) == 0.5, 'ratio-scale-ratio den over Git: 3 over 1.5 is 2.0')
+    g = b'diff --git a/f b/f\nindex c314fc05a..e92edf203 100644\n--- a/f\n'
+    say(compare_output(g, g) == 'same'
+        and compare_output(g, g.replace(b'c314fc05a..e92edf203', b'c314fc0..e92edf2')) == SHORTER_IDS
+        and compare_output(g, g.replace(b'c314fc05a..e92edf203', b'c314fc1..e92edf2')) == 'differs'
+        and compare_output(g, g.replace(b'e92edf203 100644', b'e92edf2 100755')) == 'differs'
+        and compare_output(g, g.replace(b'--- a/f', b'--- a/g')) == 'differs',
+        'ratio-scale-output outputs differing only in the length of index-line ids are named den#197; a different '
+        'id, mode or line is a difference')
     near, edge = NEAR_GIT, round(NEAR_GIT * RATCHET, 4)
     over, floor = round(edge + 0.01, 4), NEAR_GIT / RATCHET
     say(judge('r', 'cpu', near, {})[:2] == (True, 'NEAR') and judge('r', 'cpu', edge, {})[:2] == (True, 'NEAR')
@@ -300,8 +335,9 @@ def measure(a):
                     trees[tool] = git_run(['rev-parse', 'HEAD^{tree}'], cwd).stdout.strip()
             if len(set(trees.values())) > 1:
                 why[row].append(f'take {take + 1}: the pulls left different trees')
-            if len(outs) == 2 and outs['git'] != outs['den']:
-                report['rows'].setdefault(row, {})['output'] = 'differs'
+            if len(outs) == 2:
+                seen = report['rows'].setdefault(row, {}).setdefault('outputs', set())
+                seen.add(compare_output(outs['git'], outs['den']))
 
     fails = 0
     for row, (state, argv) in rows.items():
@@ -311,6 +347,8 @@ def measure(a):
             why[row].append(f'exit status git {sorted(best[row]["git"]["status"])} den '
                             f'{sorted(best[row]["den"]["status"])}')
         entry = report['rows'].setdefault(row, {})
+        seen = entry.pop('outputs', set())
+        entry['output'] = 'differs' if 'differs' in seen else SHORTER_IDS if SHORTER_IDS in seen else 'same'
         if why[row]:
             fails += 1
             entry.update(verdict='FAIL', why='; '.join(why[row]))
@@ -325,7 +363,6 @@ def measure(a):
                      git_kib=g['kib'], cpu=round(cpu, 3), peak=round(peak, 3), cpu_word=cpu_word,
                      peak_word=peak_word, file_state=sorted(d['file_state'] | g['file_state']),
                      takes_each=takes_of(state))
-        entry.setdefault('output', 'same')
         print(f'{"PASS" if ok else "FAIL"} {row} den cpu {d["cpu"] * 1000:.1f} ms peak {d["kib"]} KiB; git cpu '
               f'{g["cpu"] * 1000:.1f} ms peak {g["kib"]} KiB; cpu {cpu:.2f}x {cpu_word} ({cpu_why}); peak {peak:.2f}x '
               f'{peak_word} ({peak_why}); least of {takes_of(state)}; output {entry["output"]}; file state '
