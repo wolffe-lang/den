@@ -52,17 +52,18 @@ import time
 
 NEAR_GIT = 2.0
 RATCHET = 1.10
-# The known excesses, each listed with the ratio of the first record that read it (den#193's discovery take, release
-# build, both binaries evicted, the least of three takes). Status CPU read 1.8x cold and 1.9x warm, so it is not listed.
+# The known excesses, each listed with the ratio of the first record that read it, to two decimals (den#193's
+# discovery take, release build, both binaries evicted, the least of three takes). Status CPU read 1.84x cold and
+# 1.87x warm, inside the band, so it is not listed.
 KNOWN = {
-    'ratio-status-cold': {'peak': 6.5},
-    'ratio-status-warm': {'peak': 5.9},
-    'ratio-diff-warm': {'cpu': 2.8, 'peak': 8.5},
-    'ratio-diff-quiet-warm': {'cpu': 2.8, 'peak': 8.4},
-    'ratio-diff-changed': {'cpu': 5.6, 'peak': 12.6},
-    'ratio-diff-quiet-changed': {'cpu': 4.9, 'peak': 12.8},
-    'ratio-pull-ff': {'cpu': 7.0, 'peak': 8.9},
-    'ratio-pull-merge': {'cpu': 10.0, 'peak': 10.6},
+    'ratio-status-cold': {'peak': 6.53},
+    'ratio-status-warm': {'peak': 5.89},
+    'ratio-diff-warm': {'cpu': 2.85, 'peak': 8.53},
+    'ratio-diff-quiet-warm': {'cpu': 2.81, 'peak': 8.42},
+    'ratio-diff-changed': {'cpu': 5.62, 'peak': 12.58},
+    'ratio-diff-quiet-changed': {'cpu': 4.86, 'peak': 12.78},
+    'ratio-pull-ff': {'cpu': 7.01, 'peak': 8.87},
+    'ratio-pull-merge': {'cpu': 10.01, 'peak': 10.62},
 }
 ROWS = {
     'ratio-status-cold': ('cold', ['status', '--porcelain']),
