@@ -13,6 +13,11 @@
   at its first ratio, and fails if it grows more than 10%, or reads 10% under
   the target while still listed. Status and diff take the least of nine runs,
   the pulls of three, in rounds across the rows, and every run is printed.
+- Each ratio is den's figure over Git's figure for the row in the first
+  record, Git's CPU scaled by a host factor from its three longest commands in
+  the take, because Git's short commands move 5 to 10% from take to take. Git's
+  own readings are range-checked against that record, and the same-take ratio
+  is printed beside it.
 - Status and diff are read in place on a cold, a warm and a changed checkout,
   never on copies, each state witnessed first; the pulls run on refreshed
   copies.
