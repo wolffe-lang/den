@@ -293,6 +293,75 @@ pub fn default_abbrev(repo: repository.Repo) -> int ! StoreErrors {
     length
 }
 
+/// core.abbrev as Git reads it (git-config(1); measured against the pinned
+/// Git): 0 when it is unset or "auto", in any case, the packed count then
+/// deciding (default_abbrev); 40 for "no", "off", "false" or the empty value,
+/// in any case; an integer from 4 as itself, at most 40. An integer under 4
+/// reads as -1 and anything else as -2, both of which Git refuses.
+pub fn abbrev_setting(repo: repository.Repo) -> int {
+    let value = repo.config["core.abbrev"] else |_| { return 0 }
+    let lower = value.lower()
+    if lower == "auto" { return 0 }
+    if lower == "no" || lower == "off" || lower == "false" || lower == "" { return 40 }
+    let n = value.to_int() else |_| { return -2 }
+    if n < 4 { return -1 }
+    if n > 40 then 40 else n
+}
+
+/// The length an abbreviated name starts at: core.abbrev's, or with it unset
+/// or "auto" the packed count's. A command reads it once, and only when it is
+/// about to print a name. A value Git refuses is refused here by name; the
+/// command layers that print Git's lines for it read abbrev_setting.
+pub fn abbrev_start(repo: repository.Repo) -> int ! StoreErrors {
+    let n = abbrev_setting(repo)
+    if n > 0 { return n }
+    if n < 0 {
+        let value = repo.config["core.abbrev"] else ""
+        return Unsupported("core.abbrev={value}")
+    }
+    default_abbrev(repo)?
+}
+
+/// The name FULL (40 hex digits) as Git abbreviates it from START digits
+/// (find_unique_abbrev): it grows while its prefix is ambiguous or names a
+/// different object, and stops at the first prefix that begins no stored
+/// object's name, so a name the repository does not hold (a worktree blob, a
+/// submodule's commit, the null id) is as short as the stored names allow.
+pub fn short_hex(repo: repository.Repo, full: str, start: int) -> str ! StoreErrors {
+    if start < 4 || start > 40 || full.len != 40 { return invalid }
+    for length in start..40 {
+        let found = lookup(repo, full[0..length]) else |e| match e {
+            ambiguous => { continue },
+            not_found => { return full[0..length] },
+            invalid => { return invalid },
+            invalid_oid => { return invalid_oid },
+            unsupported_format => { return unsupported_format },
+            bad_header => { return bad_header },
+            bad_size => { return bad_size },
+            bad_oid => { return bad_oid },
+            truncated => { return truncated },
+            dictionary => { return dictionary },
+            checksum => { return checksum },
+            limit => { return limit },
+            trailing => { return trailing },
+            unsupported_level => { return unsupported_level },
+            denied => { return denied },
+            io => { return io },
+            exists => { return exists },
+            unsupported => { return unsupported },
+            Unsupported(message) => { return Unsupported(message) },
+            cross_device => { return cross_device },
+        }
+        if oid.hex(found)? == full { return full[0..length] }
+    }
+    copy full
+}
+
+/// short_hex for an id.
+pub fn short_name(repo: repository.Repo, id: oid.Oid, start: int) -> str ! StoreErrors {
+    short_hex(repo, oid.hex(id)?, start)?
+}
+
 /// Resolve a loose/packed oid prefix; duplicates share one identity.
 /// Full-width ids are returned even when missing (read_object tests presence).
 pub fn lookup(repo: repository.Repo, name: str) -> oid.Oid ! StoreErrors {
