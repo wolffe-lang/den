@@ -1,5 +1,26 @@
 # Changes
 
+## Unreleased — the index parsed once per command
+
+- A command that read the index and then opened an index transaction read
+  it again under index.lock: a diff whose refresh runs read it twice, and a
+  pull, a merge and `stash push` three times, the pull's third read being
+  its diffstat reading the index it had just written (den#193). At 12,000
+  files each read cost about 65 M instructions and kept about 5.6 MB.
+- Such a transaction now takes index.lock exactly as before, reads the file
+  under it, and keeps the index the command already parsed when the file's
+  bytes are identical to the bytes that index was parsed from; otherwise it
+  parses what it has just read. Nothing is trusted but byte equality: the
+  same bytes parse to the same index. A transaction after the command's own
+  commit compares against the bytes that commit wrote, and a merge's
+  diffstat takes the index the merge committed and reads none.
+- `tools/index-once-test.py` holds the held read through
+  `probes/index-client`: kept when the file is unchanged (a skipHash index
+  included) and after the command's own commit; parsed again when another
+  writer changed it, removed it, damaged it, changed only its trailer's last
+  byte, or lengthened it behind the same trailer; and a writer holding
+  index.lock is refused as before, its index, once installed, the one held.
+
 ## Unreleased — the cache-tree extension parsed once per index read, at most about 2 MB of it held
 
 - An index's cache-tree extension was parsed again and again, and every
