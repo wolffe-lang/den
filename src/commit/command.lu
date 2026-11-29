@@ -160,11 +160,13 @@ fn commit_summary(
     changes: List[byte],
 ) -> (List[byte], str) ! CommitErrors {
     var out = List[byte]()
-    let hex = oid.hex(id)?
+    // From core.abbrev's length or the packed count's, unique (den#197); the
+    // commit may not be stored yet, which gives the length it will have.
+    let short = worktree.short_name(ctx.repo, id, worktree.abbrev_start(ctx.repo)?)?
     let initial = if parents.len == 0 && !value.amend then " (root-commit)" else ""
     let head = worktree.head(ctx)?
     let label = if head.detached then "detached HEAD" else head.branch
-    add_bytes(mut out, "[{label}{initial} {hex[0..7]}] ".bytes())
+    add_bytes(mut out, "[{label}{initial} {short}] ".bytes())
     add_bytes(mut out, subject(message)?)
     (mut out).push(10 as byte)
     let dated = value.date != "" ||
