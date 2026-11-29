@@ -1,0 +1,318 @@
+#!/usr/bin/env python3
+"""den#193: den against Git as a ratio, at 12,000 files.
+
+Eight rows, each den's CPU and peak over Git's, on the same fixture state, in the same takes:
+
+  ratio-status-cold          status --porcelain, the first scan: every entry racily clean
+  ratio-status-warm          status --porcelain, the refreshed index
+  ratio-diff-warm            diff, the refreshed index, nothing changed
+  ratio-diff-quiet-warm      diff --quiet, the same
+  ratio-diff-changed         diff, one file changed early in path order
+  ratio-diff-quiet-changed   diff --quiet, the same
+  ratio-pull-ff              pull --no-rebase origin main, --moved commits behind
+  ratio-pull-merge           the same, with one local commit
+
+The fixture is pull-scale-test.py's, generated with Git's fast-import at --files (12,000): 1,000 directories of four
+subdirectories, 5,000 commits, the clones' objects in 44 packs. Status and diff run in place on three clones of it,
+read-only (tools/env turns optional locks off), never on copies: a copy changes every file's ctime and inode, so both
+tools would re-read every file (den#196). Each pull runs on a fresh copy of its seed, refreshed untimed before the
+measured run. Each state is witnessed before a row reads it, from file times and Git, and each status checkout's
+index must be byte-identical after its rows; a failed witness fails its row by name, and is never a pass.
+
+Both tools are started by tools/minimal-parent.c with --evict. CPU (user plus system) and peak resident set are each
+the least of --takes takes, the tools alternating. A row also fails if the two tools' exit statuses differ, or a
+pull leaves different trees.
+
+NEAR_GIT is the multiple of Git's CPU, and of Git's peak, that counts as near Git. It is 2.0 provisionally: what
+counts as near Git is not settled, and this one line changes every row's verdict with it. A metric not in KNOWN
+passes at or under NEAR_GIT. A metric in KNOWN is a named known excess, listed with the ratio of the first record
+that read it: it prints KNOWN-OVER with the target and its listed ratio, and fails if its ratio grows past RATCHET
+times the listed one, or comes in at or under NEAR_GIT while still listed (the list must then lose it). A
+KNOWN-OVER pass never reads as near Git. A fix removes its row's entries.
+
+Timed rows need an exclusive performance block, so tools/check-status-speed measures them only when DEN_PERF_ROWS=1.
+--names prints the rows. --self-check runs the checks that need no den and no Git, on every host.
+"""
+import argparse
+import ast
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import threading
+import time
+
+NEAR_GIT = 2.0
+RATCHET = 1.10
+KNOWN = {}
+ROWS = {
+    'ratio-status-cold': ('cold', ['status', '--porcelain']),
+    'ratio-status-warm': ('warm', ['status', '--porcelain']),
+    'ratio-diff-warm': ('warm', ['diff']),
+    'ratio-diff-quiet-warm': ('warm', ['diff', '--quiet']),
+    'ratio-diff-changed': ('changed', ['diff']),
+    'ratio-diff-quiet-changed': ('changed', ['diff', '--quiet']),
+    'ratio-pull-ff': ('ff', ['pull', '--no-rebase', 'origin', 'main']),
+    'ratio-pull-merge': ('merge', ['pull', '--no-rebase', 'origin', 'main']),
+}
+CHECKOUTS = ('cold', 'warm', 'changed')
+ROOT = Path(__file__).resolve().parent.parent
+GIT_SHA256 = 'c4848492938c4ebfffbefe1fbbaa68b9af90c86d1f6a20e76816c5ff37fcfa60'
+
+
+def ratio(den, git):
+    """den's figure over Git's: above 1 when den costs more."""
+    return den / git if git > 0 else float('inf')
+
+
+def judge(row, metric, value, known=None):
+    """(passes, word, detail) for one metric of one row."""
+    known = KNOWN if known is None else known
+    listed = known.get(row, {}).get(metric)
+    if listed is None:
+        if value <= NEAR_GIT:
+            return True, 'NEAR', f'target {NEAR_GIT}'
+        return False, 'OVER', f'target {NEAR_GIT}, not listed'
+    limit = listed * RATCHET
+    if value <= NEAR_GIT:
+        return False, 'DELIST', f'at or under the target {NEAR_GIT} while listed at {listed}: the list must lose it'
+    if value > limit:
+        return False, 'GREW', f'listed {listed}, fails over {limit:.2f}'
+    return True, 'KNOWN-OVER', f'target {NEAR_GIT}, listed {listed}, fails over {limit:.2f}'
+
+
+def self_check():
+    failures = 0
+
+    def say(ok, text):
+        nonlocal failures
+        failures += not ok
+        print(('PASS ' if ok else 'FAIL ') + text, flush=True)
+
+    say(type(NEAR_GIT) is float and NEAR_GIT > 1, f'ratio-scale-target NEAR_GIT is one number over 1 ({NEAR_GIT}, '
+        'provisional)')
+    say(RATCHET == 1.10, 'ratio-scale-ratchet a listed ratio may grow 10%, no more')
+    say(len(ROWS) == 8 and all(n.startswith('ratio-') for n in ROWS), 'ratio-scale-names eight rows')
+    bad = [f'{r}.{m}' for r, metrics in KNOWN.items() for m, v in metrics.items()
+           if r not in ROWS or m not in ('cpu', 'peak') or type(v) not in (int, float) or v <= NEAR_GIT]
+    say(not bad, 'ratio-scale-known every listed entry names a row and a metric, with a ratio over the target'
+        + (': ' + ', '.join(bad) if bad else ''))
+    say(ratio(3.0, 1.5) == 2.0 and ratio(1.0, 2.0) == 0.5, 'ratio-scale-ratio den over Git: 3 over 1.5 is 2.0')
+    near, over = NEAR_GIT, round(NEAR_GIT + 0.01, 2)
+    say(judge('r', 'cpu', near, {})[:2] == (True, 'NEAR') and judge('r', 'cpu', over, {})[:2] == (False, 'OVER'),
+        f'ratio-scale-unlisted passes {near} and fails {over}')
+    listed = {'r': {'cpu': round(NEAR_GIT + 5, 2)}}
+    top = listed['r']['cpu']
+    say(judge('r', 'cpu', round(top * 1.10, 4), listed)[:2] == (True, 'KNOWN-OVER')
+        and judge('r', 'cpu', round(top * 1.10 + 0.01, 4), listed)[:2] == (False, 'GREW')
+        and judge('r', 'cpu', near, listed)[:2] == (False, 'DELIST')
+        and judge('r', 'cpu', round(near + 0.5, 2), listed)[:2] == (True, 'KNOWN-OVER'),
+        f'ratio-scale-listed at {top}: passes up to 1.10 times it, fails past it, fails at the target')
+    starts = [node.elts for node in ast.walk(ast.parse(Path(__file__).read_text())) if isinstance(node, ast.List)
+              and node.elts and isinstance(node.elts[0], ast.Call) and 'parent' in ast.unparse(node.elts[0])]
+    say(starts and all(len(e) > 1 and isinstance(e[1], ast.Constant) and e[1].value == '--evict' for e in starts),
+        f'ratio-scale-evict every start of the parent passes --evict ({len(starts)} read from the source)')
+    leaf = (ROOT / 'tools/check-status-speed').read_text()
+    say('ratio-scale-test.py --self-check' in leaf and 'ratio-scale-test.py --names' in leaf
+        and 'ratio-scale: NOT MEASURED' in leaf and 'target/runs/ratio-scale.json' in leaf,
+        'ratio-scale-leaf the performance leaf runs the self-check everywhere, measures under DEN_PERF_ROWS=1, and '
+        'says NOT MEASURED otherwise')
+    print(f'ratio-scale-test: {failures} failures', flush=True)
+    return int(failures > 0)
+
+
+def measure(a):
+    git = os.environ['DEN_GIT']
+    assert hashlib.sha256(Path(git).read_bytes()).hexdigest() == GIT_SHA256, git
+    den = str(Path(a.den).resolve())
+    os.environ['GIT_MERGE_AUTOEDIT'] = 'no'
+    out = Path(a.out).resolve()
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+    rows = {r: v for r, v in ROWS.items() if a.filter in r}
+    report = dict(near_git=NEAR_GIT, ratchet=RATCHET, known=KNOWN, rows={})
+
+    def finish(fails):
+        Path(a.report).parent.mkdir(parents=True, exist_ok=True)
+        Path(a.report).write_text(json.dumps(report, indent=1) + '\n')
+        words = [w for r in report['rows'].values() for w in (r.get('cpu_word'), r.get('peak_word'))]
+        print(f'ratio-scale: MEASURED rows={len(rows)} pass={len(rows) - fails} fail={fails} '
+              f'known-over={words.count("KNOWN-OVER")} near={words.count("NEAR")} (target {NEAR_GIT}, '
+              f'ratchet {RATCHET})', flush=True)
+        return int(fails > 0)
+
+    def fail_all(why):
+        for row in rows:
+            report['rows'][row] = dict(verdict='FAIL', why=why)
+            print(f'FAIL {row} {why}', flush=True)
+        return finish(len(rows))
+
+    def git_run(args, cwd, check=True):
+        p = subprocess.run([git, *map(str, args)], cwd=cwd, capture_output=True)
+        assert p.returncode == 0 or not check, (args, p.stderr[-300:])
+        return p
+
+    # The fixture: pull-scale-test.py's generator, through its up-to-date row (one take, its own reading discarded).
+    fx = out / 'pull-scale'
+    shape_args = ['--files', str(a.files), '--commits', str(a.commits), '--packs', str(a.packs),
+                  '--moved', str(a.moved)]
+    p = subprocess.run([sys.executable, '-I', '-B', str(ROOT / 'tools/pull-scale-test.py'), '--tier', 'release',
+                        '--den', den, '--takes', '1', '--filter', 'uptodate', *shape_args, '--out', str(fx)],
+                       capture_output=True, text=True)
+    (out / 'fixture.log').write_text(p.stdout + p.stderr)
+    shape = [line for line in p.stdout.splitlines() if line.startswith('SHAPE ')]
+    if not shape or not all((fx / n).exists() for n in ('origin.git', 'seed-ff', 'seed-merge')):
+        return fail_all(f'fixture not made (pull-scale-test.py exit {p.returncode}; see {out / "fixture.log"})')
+    print(shape[0], flush=True)
+    report['shape'] = shape[0]
+
+    st = out / 'st'
+    for c in CHECKOUTS:
+        git_run(['clone', '-q', '--no-local', fx / 'origin.git', st / c], out)
+        git_run(['config', 'gc.auto', '0'], st / c)
+        git_run(['config', 'maintenance.auto', 'false'], st / c)
+    first = git_run(['ls-files'], st / 'changed').stdout.decode().splitlines()[0]
+    with open(st / 'changed' / first, 'a') as f:
+        f.write('a different first file, longer than the one it replaces\n')
+    time.sleep(1.2)
+    for c in CHECKOUTS:
+        git_run(['update-index', '-q', '--refresh'], st / c, check=False)
+
+    def work_times(root):
+        times = []
+        for d, dirs, files in os.walk(root):
+            dirs[:] = [x for x in dirs if not (d == str(root) and x == '.git')]
+            times += [os.lstat(os.path.join(d, f)).st_mtime for f in files]
+        return min(times), max(times)
+
+    oldest, _ = work_times(st / 'cold')
+    os.utime(st / 'cold/.git/index', (oldest - 1, oldest - 1))
+
+    def digest(c):
+        return hashlib.sha256((st / c / '.git/index').read_bytes()).hexdigest()
+    digests = {c: digest(c) for c in CHECKOUTS}
+
+    def witness(state, cwd):
+        """None when cwd is in the stated state, else why not."""
+        index = os.stat(cwd / '.git/index').st_mtime
+        lo, hi = work_times(cwd)
+        if state == 'cold':
+            return None if index < lo else f'cold: the index is {index - lo:+.1f} s from the oldest file, not before it'
+        if index < hi + 1:
+            return f'{state}: the index is {index - hi:+.1f} s from the newest file, not a second after it'
+        if state in ('warm', 'changed'):
+            names = git_run(['diff', '--name-only'], cwd).stdout.decode().splitlines()
+            want = [first] if state == 'changed' else []
+            if names != want:
+                return f'{state}: {len(names)} paths differ, not {len(want)}'
+        return None
+
+    def place(state, tool):
+        if state in CHECKOUTS:
+            return st / state
+        work = out / f'work-{tool}'
+        if work.exists():
+            shutil.rmtree(work)
+        subprocess.run(['cp', '-a', str(fx / f'seed-{state}'), str(work)], check=True)
+        git_run(['update-index', '-q', '--refresh'], work)
+        return work
+
+    parent = out / 'minimal-parent'
+    subprocess.run(['cc', '-O2', '-o', str(parent), str(ROOT / 'tools/minimal-parent.c')], check=True)
+    usage = out / 'usage'
+
+    def measured(argv, cwd):
+        usage.unlink(missing_ok=True)
+        proc = subprocess.Popen([str(parent), '--evict', str(usage), *map(str, argv)], cwd=cwd,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        sink = {}
+        readers = [threading.Thread(target=lambda n=n, s=s: sink.__setitem__(n, s.read()))
+                   for n, s in (('out', proc.stdout), ('err', proc.stderr))]
+        for r in readers:
+            r.start()
+        for r in readers:
+            r.join()
+        assert proc.wait() == 0, ('minimal parent', proc.returncode)
+        status, maxrss, user, system, _wall = usage.read_text().split()
+        state = Path(str(usage) + '.state').read_text().split()
+        return dict(status=int(status), cpu=float(user) + float(system), kib=int(maxrss), file_state=state[0],
+                    stdout=sink['out'])
+
+    fails = 0
+    for row, (state, argv) in rows.items():
+        best, why = {}, []
+        for take in range(a.takes):
+            trees, outs = {}, {}
+            for tool, exe in (('git', git), ('den', den)):
+                cwd = place(state, tool)
+                w = witness(state, cwd)
+                if w:
+                    why.append(f'take {take + 1} {tool}: {w}')
+                    continue
+                m = measured([exe, *argv], cwd)
+                b = best.setdefault(tool, dict(cpu=m['cpu'], kib=m['kib'], status=set(), file_state=set()))
+                b['cpu'], b['kib'] = min(b['cpu'], m['cpu']), min(b['kib'], m['kib'])
+                b['status'].add(m['status'])
+                b['file_state'].add(m['file_state'])
+                outs[tool] = m['stdout']
+                if state not in CHECKOUTS:
+                    trees[tool] = git_run(['rev-parse', 'HEAD^{tree}'], cwd).stdout.strip()
+            if len(set(trees.values())) > 1:
+                why.append(f'take {take + 1}: the pulls left different trees')
+            if len(outs) == 2 and outs['git'] != outs['den']:
+                report['rows'].setdefault(row, {})['output'] = 'differs'
+        if state in CHECKOUTS and digest(state) != digests[state]:
+            why.append(f'the {state} checkout\'s index changed, so the takes did not read one state')
+        if not why and best['git']['status'] != best['den']['status']:
+            why.append(f'exit status git {sorted(best["git"]["status"])} den {sorted(best["den"]["status"])}')
+        entry = report['rows'].setdefault(row, {})
+        if why:
+            fails += 1
+            entry.update(verdict='FAIL', why='; '.join(why))
+            print(f'FAIL {row} {"; ".join(why)}', flush=True)
+            continue
+        d, g = best['den'], best['git']
+        cpu, peak = ratio(d['cpu'], g['cpu']), ratio(d['kib'], g['kib'])
+        (cpu_ok, cpu_word, cpu_why), (peak_ok, peak_word, peak_why) = judge(row, 'cpu', cpu), judge(row, 'peak', peak)
+        ok = cpu_ok and peak_ok
+        fails += not ok
+        entry.update(verdict='PASS' if ok else 'FAIL', den_cpu=d['cpu'], den_kib=d['kib'], git_cpu=g['cpu'],
+                     git_kib=g['kib'], cpu=round(cpu, 3), peak=round(peak, 3), cpu_word=cpu_word,
+                     peak_word=peak_word, file_state=sorted(d['file_state'] | g['file_state']))
+        entry.setdefault('output', 'same')
+        print(f'{"PASS" if ok else "FAIL"} {row} den cpu {d["cpu"] * 1000:.1f} ms peak {d["kib"]} KiB; git cpu '
+              f'{g["cpu"] * 1000:.1f} ms peak {g["kib"]} KiB; cpu {cpu:.2f}x {cpu_word} ({cpu_why}); peak {peak:.2f}x '
+              f'{peak_word} ({peak_why}); output {entry["output"]}; file state {",".join(entry["file_state"])}',
+              flush=True)
+    return finish(fails)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--names', action='store_true')
+    parser.add_argument('--self-check', action='store_true')
+    parser.add_argument('--den')
+    parser.add_argument('--out', default=str(ROOT / 'target/ratio-shape'))
+    parser.add_argument('--report', default=str(ROOT / 'target/runs/ratio-scale.json'))
+    parser.add_argument('--files', type=int, default=12000)
+    parser.add_argument('--commits', type=int, default=5000)
+    parser.add_argument('--packs', type=int, default=44)
+    parser.add_argument('--moved', type=int, default=20)
+    parser.add_argument('--takes', type=int, default=3)
+    parser.add_argument('--filter', default='')
+    a = parser.parse_args()
+    if a.names:
+        print('\n'.join(ROWS))
+        return 0
+    if a.self_check:
+        return self_check()
+    assert a.den, '--den is required to measure'
+    return measure(a)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
