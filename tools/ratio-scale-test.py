@@ -24,9 +24,7 @@ the least of --short-takes (nine) takes for status and diff, whose runs are shor
 pulls. The takes run in rounds across the rows, each round taking every row once with the tools alternating, so a
 slow stretch of the host cannot take all of one row's takes; every take prints its user and system CPU and its peak.
 A row also fails if the two tools' exit statuses differ, or a pull leaves different trees. Each row also says
-whether the two outputs were the same: byte for byte, or the same except for the length of the abbreviated ids on
-diff's index lines (each den id a prefix of Git's, or Git's of den's), which is den#197 and nothing else, or
-different. That is a reading, not a verdict.
+whether the two outputs were the same, byte for byte, or different. That is a reading, not a verdict.
 
 Each ratio is den's figure in this take over Git's figure for the row in the first record (FIRST), Git's CPU
 corrected by the host factor: Git's CPU on status-cold, pull-ff and pull-merge in this take over the same in the
@@ -55,7 +53,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -107,27 +104,9 @@ ROOT = Path(__file__).resolve().parent.parent
 GIT_SHA256 = 'c4848492938c4ebfffbefe1fbbaa68b9af90c86d1f6a20e76816c5ff37fcfa60'
 
 
-INDEX_LINE = re.compile(rb'^index ([0-9a-f]{4,40})\.\.([0-9a-f]{4,40})( [0-7]{6})?$')
-SHORTER_IDS = 'same except abbreviated id lengths (den#197)'
-
-
 def compare_output(git_out, den_out):
-    """'same' when byte-identical; SHORTER_IDS when only the ids of diff's index lines differ in length, one a prefix
-    of the other, the modes equal; 'differs' otherwise."""
-    if git_out == den_out:
-        return 'same'
-    g, d = git_out.split(b'\n'), den_out.split(b'\n')
-    if len(g) != len(d):
-        return 'differs'
-    for a, b in zip(g, d):
-        if a == b:
-            continue
-        ma, mb = INDEX_LINE.match(a), INDEX_LINE.match(b)
-        if not (ma and mb) or ma[3] != mb[3]:
-            return 'differs'
-        if not all(x.startswith(y) or y.startswith(x) for x, y in ((ma[1], mb[1]), (ma[2], mb[2]))):
-            return 'differs'
-    return SHORTER_IDS
+    """'same' when byte-identical, else 'differs'."""
+    return 'same' if git_out == den_out else 'differs'
 
 
 def ratio(den, git):
@@ -404,7 +383,7 @@ def measure(a):
                                     f'host, outside {GIT_RANGE}')
         entry = report['rows'].setdefault(row, {})
         seen = entry.pop('outputs', set())
-        entry['output'] = 'differs' if 'differs' in seen else SHORTER_IDS if SHORTER_IDS in seen else 'same'
+        entry['output'] = 'differs' if 'differs' in seen else 'same'
         if why[row]:
             fails += 1
             entry.update(verdict='FAIL', why='; '.join(why[row]))
