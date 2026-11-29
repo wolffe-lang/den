@@ -41,12 +41,16 @@ fn abbreviation(
 // null id: unique among the stored names, a worktree blob den has not stored
 // included (object.short_hex).
 fn abbreviated(ctx: worktree.Context, files: List[File], width: int) -> str ! worktree.WorkErrors {
-    let full = if files.len == 0 {
-        "0000000000000000000000000000000000000000"
-    } else {
-        oid.hex(files[0].id)?
-    }
-    object.short_hex(ctx.repo, full, width)?
+    let full = if files.len == 0 { "0000000000000000000000000000000000000000" } else { oid.hex(files[0].id)? }
+    var n = width
+    while n < 40 {
+        object.lookup(ctx.repo, full[0..n]) else |e| match e {
+            ambiguous => { n += 1; continue },
+            _ => { break },
+        }
+        break
+    } // plant: the walk stops on a prefix that names any object
+    full[0..n]
 }
 
 /// options with a 0 abbreviation length (core.abbrev unset or "auto") made the
