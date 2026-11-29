@@ -1,5 +1,23 @@
 # Changes
 
+## Unreleased — the cache-tree extension parsed once per index read
+
+- An index's cache-tree extension was parsed again and again, and every
+  parse was kept until the command exited: at 12,000 files about 12.5 M
+  instructions and 4.3 MB each, three times on a status, nine on a
+  fast-forward pull and fifteen on a merging pull (den#193).
+- Reading or writing the index now checks the extension's records and each
+  record's entry count in one parse, in a region, so nothing the check
+  builds is kept. The root lookup reads the root record alone; it is only
+  given an index the read has accepted. Invalidating a path parses once, and
+  each index edit's own check is freed when it ends.
+- A cache tree damaged after a valid root is still refused at the index
+  read, by every command, with the same message as before.
+- `tools/index-tree-test.py` counts the parses of a read, an invalidation and
+  a write, and the records the root lookup reads, through
+  `probes/index-client`. `tools/index-damage-test.py` holds sixteen
+  index-reading commands on a damaged cache tree.
+
 ## Unreleased — abbreviated names at Git's length, unique, with `core.abbrev=auto`
 
 - Every abbreviated name now starts where Git's does. With `core.abbrev` unset
