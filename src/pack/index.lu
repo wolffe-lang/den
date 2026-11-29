@@ -114,11 +114,10 @@ fn slot_named(index: Index, name: str) -> int {
     // Git's bsearch_hash: return on the first probe that equals, so a bucket
     // whose names are out of order answers as Git's lookup answers it.
     while lo < hi {
-        let mid = lo + (hi - lo) / 2
-        let cmp = name_cmp(index, mid, raw)
-        if cmp == 0 { return mid }
-        if cmp > 0 { hi = mid } else { lo = mid + 1 }
+        let mid = (lo + hi) / 2
+        if name_cmp(index, mid, raw) < 0 { lo = mid + 1 } else { hi = mid }
     }
+    if lo < end && name_cmp(index, lo, raw) == 0 { return lo }
     -1
 }
 
