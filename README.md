@@ -487,13 +487,21 @@ in one tree` (den#100).
 
 History readers never write the index, objects, refs or reflogs. Root patches
 compare with an in-memory empty endpoint; ordinary patches reuse the shared
-diff collector and renderer. Unique abbreviations grow past collisions.
-Fetch, push, merge, checkout, reset and the replay commands start short names
-at Git's default length when `core.abbrev` is unset or `auto`: seven digits
-below 16,384 packed objects, then one more for each further factor of four
-(eight from 16,384, nine from 65,536), loose objects not counted; the fetch and
-push summary column is padded to two such names (den#100). Diff, blame, stash
-and rev-parse still start at seven.
+diff collector and renderer.
+Every abbreviated name starts at Git's default length when `core.abbrev` is
+unset or `auto`: seven digits below 16,384 packed objects, then one more for
+each further factor of four (eight from 16,384, nine from 65,536), loose
+objects not counted; the fetch and push summary column is padded to two such
+names (den#100). That covers diff's index lines, log and show, rev-parse
+--short, stash, the ambiguity hint, commit's summary line, status's detached
+line, the submodule diff header (by the superproject's count) and submodule
+status (by the submodule's), and blame, which prints one more (den#197). A name
+then grows while another object's name begins with it, as Git's does, whether
+or not the repository holds the object named (a changed worktree file, a
+submodule's commit). `core.abbrev` takes `auto`, an integer from 4, or `no`,
+`off` or `false` for the full name; den refuses the values Git refuses in Git's
+words, without naming the config file and line as Git does, and only in the
+commands that print a name.
 History caps each object at 16 MiB, discovered commit data and rendered output
 at 128 MiB, and the CLI walk at 10,000 commits. With a count (`-n`) and no
 exclusion the walk stops after the count plus the skip, so `log -1` reads one
