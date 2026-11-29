@@ -1,5 +1,24 @@
 # Changes
 
+## Unreleased — an abbreviated name is found by search, not by scanning every packed name
+
+- To find which objects start with a hex prefix, den hex-encoded and tested
+  every name in every pack index. Every abbreviated id den prints, and every
+  prefix it is given, went through that scan. At 12,000 files (about 72,000
+  objects) it was a third of a diff with one changed file and a tenth of a
+  fast-forward pull (den#193). The prefix is now found as Git finds it: a
+  binary search over its fan-out bucket, then a walk over the few names that
+  match.
+- A pack index whose names are out of order, or whose fan-out disagrees with
+  its names, now answers as Git answers. Git finds a misplaced name neither
+  by its full name nor by a prefix. den found it by prefix, and could miss a
+  name that was still in place when looked up by its full name. Both
+  searches now follow Git's (`bsearch_hash`).
+- `tools/pack-prefix-test.py`, in the pack leaf, checks den's answers
+  against `git rev-parse --disambiguate` on about 8,000 objects. It checks
+  the names examined against a bound read from the fixture's own indexes, and
+  checks two damaged indexes against Git.
+
 ## Unreleased — the ratio rows' peaks ratchet at 5%; NEAR_GIT is settled
 
 - `NEAR_GIT` is 2.0 for CPU and peak, no longer provisional.
