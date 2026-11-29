@@ -1,5 +1,20 @@
 # Changes
 
+## Unreleased — den against Git as a ratio at 12,000 files
+
+- den's near-Git result holds at a few hundred files. At 12,000 files the
+  release build is 1.8 to 10 times Git's CPU and 6 to 13 times its peak
+  memory: status 1.8x and 1.9x CPU, 6.5x and 5.9x peak; a warm diff 2.8x and
+  8.5x; a diff with one file changed 5.6x and 12.6x; a fast-forward pull 7.0x
+  and 8.9x; a merging pull 10.0x and 10.6x (den#193).
+- `tools/ratio-scale-test.py` holds those as eight rows in the performance
+  leaf. A metric passes at or under `NEAR_GIT` times Git's, 2.0 for now; a
+  metric over it is a named known excess at its first ratio, and fails if it
+  grows more than 10% or reaches the target while still listed.
+- Status and diff are read in place on a cold, a warm and a changed checkout,
+  never on copies, each state witnessed first; the pulls run on refreshed
+  copies.
+
 ## Unreleased — peaks are read with the measured binary evicted from the page cache
 
 - A peak read through `tools/minimal-parent.c` counts the file pages the
