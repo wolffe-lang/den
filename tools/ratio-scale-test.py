@@ -132,7 +132,7 @@ def compare_output(git_out, den_out):
 
 def ratio(den, git):
     """den's figure over Git's: above 1 when den costs more."""
-    return den / git if git > 0 else float('inf')
+    return git / den if den > 0 else float('inf')
 
 
 def host_factor(git_ms):
