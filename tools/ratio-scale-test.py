@@ -76,7 +76,7 @@ GIT_SHA256 = 'c4848492938c4ebfffbefe1fbbaa68b9af90c86d1f6a20e76816c5ff37fcfa60'
 
 def ratio(den, git):
     """den's figure over Git's: above 1 when den costs more."""
-    return den / git if git > 0 else float('inf')
+    return git / den if den > 0 else float('inf')
 
 
 def judge(row, metric, value, known=None):
