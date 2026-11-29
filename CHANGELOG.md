@@ -1,5 +1,15 @@
 # Changes
 
+## Unreleased — the ratio rows' peaks ratchet at 5%; NEAR_GIT is settled
+
+- `NEAR_GIT` is 2.0 for CPU and peak, no longer provisional.
+- A listed peak may now grow 5% past its first-record ratio, not 10%. CPU
+  keeps 10%. Each metric's band and delist line follow its own tolerance: for
+  peaks the band reaches 2.1 and the delist line is 1.90; for CPU they stay at
+  2.2 and 1.82. den's peaks moved under 1% across four takes, and the highest
+  read 0.5% over its listed figure, so a peak regression of about 5% now
+  fails.
+
 ## Unreleased — den against Git as a ratio at 12,000 files
 
 - den's near-Git result holds at a few hundred files. At 12,000 files the
