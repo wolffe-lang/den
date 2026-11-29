@@ -175,6 +175,12 @@ pub fn trailer_holds(data: List[byte]) -> bool {
 /// Strict v2/v3/v4 parser. No malformed input is allowed to reach a slice/trap.
 /// Stages 1..3 are retained; tree construction, not this reader, rejects them.
 pub fn parse(data: List[byte]) -> Index ! IndexErrors {
+    var parses = 0
+    parse_counted(data, mut parses)?
+}
+
+/// parse, adding one to parses for each cache-tree parse it starts.
+pub fn parse_counted(data: List[byte], mut parses: int) -> Index ! IndexErrors {
     if data.len < 32 { return invalid_index }
     if be(data, 0, 4) != 0x44495243 { return invalid_index }
     let version = be(data, 4, 4)
@@ -257,9 +263,9 @@ pub fn parse(data: List[byte]) -> Index ! IndexErrors {
         })
         pos += size
     }
-    validate_extensions(result.extensions)?
+    validate_extensions_counted(result.extensions, mut parses)?
     validate_entries(result.entries)?
-    validate_cache_spans(result)?
+    validate_cache_spans_counted(result, mut parses)?
     result
 }
 
@@ -279,10 +285,16 @@ fn put_strip(mut out: List[byte], strip: int) {
 /// Low name-length and extended-presence flag bits are derived from the value.
 /// Entries must already be in full-path/stage order (never tree-name order).
 pub fn serialize(value: Index) -> List[byte] ! IndexErrors {
+    var parses = 0
+    serialize_counted(value, mut parses)?
+}
+
+/// serialize, adding one to parses for each cache-tree parse it starts.
+pub fn serialize_counted(value: Index, mut parses: int) -> List[byte] ! IndexErrors {
     check_version(value.version)?
     validate_entries(value.entries)?
-    validate_extensions(value.extensions)?
-    validate_cache_spans(value)?
+    validate_extensions_counted(value.extensions, mut parses)?
+    validate_cache_spans_counted(value, mut parses)?
     var version = value.version
     for entry in value.entries {
         if version == 2 && (entry.extended != 0 || entry.flags & 0x4000 != 0) { version = 3 }
