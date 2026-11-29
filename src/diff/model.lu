@@ -22,6 +22,8 @@ pub struct Options {
     nul: bool,
     binary_patch: bool,
     full_index: bool,
+    /// The index lines' starting length; 0 (core.abbrev unset or "auto") is the
+    /// packed count's, read by render only when it prints one (den#197).
     abbreviate: int,
     renames: bool,
     copies: bool,
@@ -58,7 +60,7 @@ pub fn defaults() -> Options {
         nul: false,
         binary_patch: false,
         full_index: false,
-        abbreviate: 7,
+        abbreviate: 0,
         renames: true,
         copies: false,
         threshold: 50,

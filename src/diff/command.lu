@@ -54,8 +54,9 @@ fn parse(ctx: worktree.Context, args: List[str]) -> Options ! worktree.WorkError
     }
     options.name_width = integer(ctx.repo.config["diff.statnamewidth"] else "0", 100000)?
     options.graph_width = integer(ctx.repo.config["diff.statgraphwidth"] else "0", 100000)?
-    options.abbreviate = integer(ctx.repo.config["core.abbrev"] else "7", 40)?
-    if options.abbreviate < 4 { options.abbreviate = 4 }
+    // 0 (core.abbrev unset or "auto") leaves the length to the packed count,
+    // read only when an index line is printed (render).
+    options.abbreviate = worktree.abbrev_configured(ctx.repo)?
     options.submodule = submodule_format(ctx.repo.config["diff.submodule"] else "short")?
     var paths = false, explicit_patch = false
     for arg in args {
