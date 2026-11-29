@@ -1,6 +1,7 @@
 use delta
 use diffbinary
 use difftext
+use index
 use object
 use oid
 use worktree
@@ -293,6 +294,17 @@ pub fn render(
     render_known(ctx, changes, options, List[List[str]]())?
 }
 
+/// render with the changes' diff drivers resolved against value, an index the
+/// caller holds, so rendering reads no index (den#193).
+pub fn render_with_index(
+    ctx: worktree.Context,
+    changes: List[Change],
+    options: Options,
+    value: index.Index,
+) -> List[byte] ! worktree.WorkErrors {
+    render_from(ctx, changes, options, List[List[str]](), true, value)?
+}
+
 /// render with the changes' diff drivers the caller's collect already
 /// resolved (known holds at most one list); with none, it resolves them
 /// itself, reading the index.
@@ -301,6 +313,19 @@ pub fn render_known(
     changes: List[Change],
     options: Options,
     known: List[List[str]],
+) -> List[byte] ! worktree.WorkErrors {
+    render_from(ctx, changes, options, known, false, index.empty(2)?)?
+}
+
+/// render_known, with the index the drivers resolve against when the caller
+/// holds one (have), else read when they are needed.
+fn render_from(
+    ctx: worktree.Context,
+    changes: List[Change],
+    options: Options,
+    known: List[List[str]],
+    have: bool,
+    value: index.Index,
 ) -> List[byte] ! worktree.WorkErrors {
     if options.context < 0 ||
         options.context > 200000 ||
@@ -321,7 +346,11 @@ pub fn render_known(
         } else if changes.len == 0 {
             List[str]()
         } else {
-            diff_policies(ctx, changes, options.patch, worktree.read_index(ctx)?)?
+            if have {
+                diff_policies(ctx, changes, options.patch, value)?
+            } else {
+                diff_policies(ctx, changes, options.patch, worktree.read_index(ctx)?)?
+            }
         }
     } else {
         List[str]()
