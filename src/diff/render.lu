@@ -41,7 +41,11 @@ fn abbreviation(
 // null id: unique among the stored names, a worktree blob den has not stored
 // included (object.short_hex).
 fn abbreviated(ctx: worktree.Context, files: List[File], width: int) -> str ! worktree.WorkErrors {
-    let full = if files.len == 0 then "0000000000000000000000000000000000000000" else oid.hex(files[0].id)?
+    let full = if files.len == 0 {
+        "0000000000000000000000000000000000000000"
+    } else {
+        oid.hex(files[0].id)?
+    }
     object.short_hex(ctx.repo, full, width)?
 }
 

@@ -187,7 +187,9 @@ pub fn abbrev_configured(repo: repository.Repo) -> int ! WorkErrors {
     let n = object.abbrev_setting(repo)
     if n >= 0 { return n }
     let value = repo.config["core.abbrev"] else ""
-    if n == -2 { return Fatal("bad numeric config value '{value}' for 'core.abbrev': invalid unit") }
+    if n == -2 {
+        return Fatal("bad numeric config value '{value}' for 'core.abbrev': invalid unit")
+    }
     eprint("error: abbrev length out of range: {value.to_int() else 0}")
     Fatal("bad config variable 'core.abbrev'")
 }

@@ -166,7 +166,9 @@ fn ambiguity(repo: repository.Repo, prefix: str, mut warnings: List[str]) -> () 
     let start = object.abbrev_start(repo) else |e| { return Unsupported("revision object {e}") }
     for id in candidates(repo, prefix)? {
         let full = oid.hex(id)?
-        let short = object.short_hex(repo, full, start) else |e| { return Unsupported("revision object {e}") }
+        let short = object.short_hex(repo, full, start) else |e| {
+            return Unsupported("revision object {e}")
+        }
         let stored = charged(repo, id, mut used)?
         var suffix = "", rank = 3
         if stored.kind == "commit" || stored.kind == "tag" {

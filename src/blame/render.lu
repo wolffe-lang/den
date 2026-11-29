@@ -227,11 +227,7 @@ pub fn render_checked(
     let quote = worktree.config_bool(ctx, "core.quotepath", true)?
     // Ids start at core.abbrev's length or the packed count's (den#197).
     let start = if options.long_ids then 40 else worktree.abbrev_start(ctx.repo)?
-    var name_width = 0,
-        path_width = 0,
-        number_width = 1,
-        original_width = 1,
-        id_width = start
+    var name_width = 0, path_width = 0, number_width = 1, original_width = 1, id_width = start
     var show_name = options.show_name, boundary = false
     var measured_ids = Map[int, bool](), unsupported_width = false
     for i in 0..lines.len {
