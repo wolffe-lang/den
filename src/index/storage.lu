@@ -64,6 +64,23 @@ fn read_or_empty_counted(repo: repository.Repo, cap: int, version: int, mut pars
     parse(data)?
 }
 
+/// read_or_empty, held for a later begin_from (den#193): the value and the
+/// bytes it was parsed from; no index file holds nothing.
+pub fn read_held(repo: repository.Repo, cap: int, version: int) -> Held ! IndexErrors {
+    let data = repository.read_bytes("{repo.gitdir}/index", cap) else |e| match e {
+        not_found => { return unheld(version)? },
+        denied => { return denied },
+        io => { return io },
+        invalid => { return invalid },
+        exists => { return exists },
+        unsupported => { return unsupported },
+        limit => { return limit },
+        Unsupported(name) => { return Unsupported(name) },
+    }
+    let value = parse(data)?
+    Held { value: value, present: true, bytes: data }
+}
+
 /// Acquire before reading, never an advisory lock. version=0 preserves an
 /// existing version (or starts at 2); 2/3/4 select only a MISSING index's initial
 /// version, matching index.version. Set tx.value.version explicitly to convert.
