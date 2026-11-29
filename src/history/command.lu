@@ -21,18 +21,10 @@ fn number(value: str) -> int ! worktree.WorkErrors {
     n
 }
 
-/// Unique loose-object abbreviation. No fixed seven-digit collision assumption.
+/// id's name from MINIMUM digits, unique among the stored names (object.short_name).
 pub fn abbreviate(repo: repository.Repo, id: oid.Oid, minimum: int) -> str ! worktree.WorkErrors {
     if minimum < 4 || minimum > 40 { return invalid }
-    let full = oid.hex(id)?
-    for length in minimum..40 {
-        let found = object.lookup(repo, full[0..length]) else |e| match e {
-            ambiguous => { continue },
-            _ => { return invalid },
-        }
-        if oid.equal(found, id) { return full[0..length] }
-    }
-    full
+    worktree.short_name(repo, id, minimum)?
 }
 
 fn root_files(ctx: worktree.Context, id: oid.Oid) -> List[diff.File] ! worktree.WorkErrors {
@@ -317,6 +309,13 @@ fn dispatch(args: List[str]) -> int ! worktree.WorkErrors {
             (mut starts).push(revision.resolve(ctx.repo, name)?)
             (mut start_names).push(copy name)
         }
+    }
+    // Abbreviated names start at core.abbrev's length or, with it unset or
+    // "auto", the packed count's (den#197), read once here for every commit.
+    if display.abbreviate == 0 || minimum == 0 {
+        let start = worktree.abbrev_start(ctx.repo)?
+        if display.abbreviate == 0 { display.abbreviate = start }
+        if minimum == 0 { minimum = start }
     }
     var commits = List[walk.Commit](), out = List[byte](), printed_commit = false
     if !show {
