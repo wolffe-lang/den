@@ -44,17 +44,22 @@ pub fn parsed_root(value: Index) -> List[oid.Oid] ! IndexErrors {
     parsed_root_counted(value, mut records)?
 }
 
-/// parsed_root, adding to records the number of cache-tree records it reads.
+/// parsed_root, adding to records the number of cache-tree records it reads:
+/// one, the root's (den#193). The root record is always the first, and
+/// index.parse has checked every record after it, so only the root's count and
+/// id are read.
 pub fn parsed_root_counted(value: Index, mut records: int) -> List[oid.Oid] ! IndexErrors {
     var out = List[oid.Oid]()
     for extension in value.extensions {
         if extension.signature != "TREE" { continue }
-        let nodes = parse_cache(extension.data)?
-        records += nodes.len
-        for node in nodes {
-            if node.path.len == 0 && node.count >= 0 && out.len == 0 {
-                (mut out).push(oid.from_bytes("sha1", node.id)?)
-            }
+        if extension.data.len == 0 || extension.data[0] != 0 as byte { return invalid_index }
+        records += 1
+        var pos = 1
+        let count = decimal(extension.data, mut pos, 32 as byte, true)?
+        let _ = decimal(extension.data, mut pos, 10 as byte, false)?
+        if count >= 0 && out.len == 0 {
+            if extension.data.len - pos < 20 { return invalid_index }
+            (mut out).push(oid.from_bytes("sha1", extension.data[pos..pos + 20])?)
         }
     }
     out
