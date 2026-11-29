@@ -9,12 +9,26 @@ packs counts twice. The fetch and push summary column is at least two names
 and "..." wide, at the configured length or this default. A repository the issue's size (42,651 objects) prints
 eight-digit names. Each row runs the pinned Git and den on identical copies
 and requires the same exit status, stdout, stderr and HEAD.
+
+den#197: every other abbreviated name starts at the same length (diff's index
+lines, log and show, rev-parse --short, stash, the ambiguity hint, commit's
+summary line, status's detached line, the submodule diff header by the
+superproject's count, submodule status by the submodule's, blame one longer),
+held below 16,384 and over 65,536 packed objects. Each name then grows while
+another object's name begins with it, stored or not: the unique-* rows make a
+commit and a worktree blob whose seven-digit prefix a stored object shares,
+found by hashing candidates. The config-* rows hold core.abbrev's values: auto,
+the false words (the full name), integers, and the values Git refuses. For
+those den prints Git's lines without the config file and line Git names, a
+stated difference the rows read by taking them out of Git's text.
 """
 import argparse
 import hashlib
+import itertools
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 
@@ -94,10 +108,32 @@ def main():
 
     rows = []
 
-    def row(name, argv, **shape):
+    def head_of(work):
+        p = subprocess.run([git, 'rev-parse', 'HEAD'], cwd=work, capture_output=True)
+        if p.returncode == 0:
+            return p.stdout.strip().decode()
+        # A core.abbrev value Git refuses stops rev-parse as well: read HEAD's files.
+        head = (work / '.git/HEAD').read_text().strip()
+        return (work / '.git' / head[5:]).read_text().strip() if head.startswith('ref: ') else head
+
+    def unnamed(text):
+        """Git's text without the config file and line it names, which den does not name."""
+        return re.sub(r" in file '?[^ ':]+'?(?: at line [0-9]+)?", '', text)
+
+    def row(name, argv, setup=None, abbrev=None, stated=False, **shape):
+        """argv is one command, a list of commands run one after another, or a
+        function of what setup returned (setup runs on the fixture before it is
+        copied; it may name another cwd and a HEAD Git must reach)."""
         if a.filter not in name:
             return
         work = fixture(name, **shape)
+        context = setup(work) if setup else {}
+        if abbrev is not None:
+            run([git, 'config', 'core.abbrev', abbrev], work)
+        commands = argv(context) if callable(argv) else argv
+        if isinstance(commands[0], str):
+            commands = [commands]
+        cwd = context.get('cwd', work)
         # Both tools run at the same paths: Git on the fixture, then den on a
         # fresh copy of it put back in the same place.
         pristine = out / (name + '-pristine')
@@ -107,17 +143,25 @@ def main():
             if label == 'den':
                 shutil.rmtree(work.parent)
                 shutil.copytree(pristine, work.parent, symlinks=True)
-            p = subprocess.run([tool, *argv], cwd=work, capture_output=True)
-            results[label] = dict(exit=p.returncode, stdout=p.stdout.decode(errors='replace'),
-                                  stderr=p.stderr.decode(errors='replace'),
-                                  head=run([git, 'rev-parse', 'HEAD'], work).strip().decode())
+            codes, stdout, stderr = [], '', ''
+            for command in commands:
+                p = subprocess.run([tool, *command], cwd=cwd, capture_output=True)
+                codes.append(p.returncode)
+                stdout += p.stdout.decode(errors='replace')
+                stderr += p.stderr.decode(errors='replace')
+            results[label] = dict(exit=codes[0] if len(codes) == 1 else codes, stdout=stdout, stderr=stderr,
+                                  head=head_of(work))
         shutil.rmtree(pristine)
         g, d = results['git'], results['den']
-        differs = [k for k in ('exit', 'stdout', 'stderr', 'head') if g[k] != d[k]]
+        if 'head' in context:
+            assert g['head'] == context['head'], (name, g['head'], context['head'])
+        compared = dict(g, stderr=unnamed(g['stderr'])) if stated else g
+        differs = [k for k in ('exit', 'stdout', 'stderr', 'head') if compared[k] != d[k]]
         ok = not differs
-        print(('PASS ' if ok else 'FAIL ') + f'abbrev-{name}' +
-              ''.join(f' {k}: git {g[k]!r} den {d[k]!r}' for k in differs), flush=True)
-        rows.append(dict(row=name, passed=ok, argv=argv, shape=shape, git=g, den=d))
+        note = ' (stated: no config file and line)' if stated else ''
+        print(('PASS ' if ok else 'FAIL ') + f'abbrev-{name}{note}' +
+              ''.join(f' {k}: git {compared[k]!r} den {d[k]!r}' for k in differs), flush=True)
+        rows.append(dict(row=name, passed=ok, argv=commands, shape=shape, abbrev=abbrev, stated=stated, git=g, den=d))
         shutil.rmtree(work.parent)
 
     row('fetch-below-16384', ['fetch', 'origin'], packed=16000)
@@ -135,6 +179,159 @@ def main():
     row('checkout-detach', ['checkout', '--detach'], packed=16384, moved=0)
     row('reset-hard', ['reset', '--hard', 'HEAD'], packed=16384, moved=0)
     row('push-new-branch', ['push', 'origin', 'HEAD:refs/heads/topic'], packed=16384, moved=0, local=True)
+
+    def names(work):
+        listed = run([git, 'cat-file', '--batch-all-objects', '--batch-check=%(objectname)'], work)
+        return listed.decode().split()
+
+    def history(work):
+        """Two commits over the base: f's lines come from neither root."""
+        (work / 'f').write_text('one\ntwo\n')
+        run([git, 'add', 'f'], work)
+        run([git, 'commit', '-qm', 'one'], work)
+        with open(work / 'f', 'a') as handle:
+            handle.write('three\n')
+        run([git, 'commit', '-qam', 'two'], work)
+        return {}
+
+    def modify(work):
+        (work / 'a').write_text('a\nchanged\n')
+        return {}
+
+    def detach(work):
+        history(work)
+        run([git, 'checkout', '-q', '--detach', 'HEAD~1'], work)
+        return {}
+
+    def shared(work):
+        """A four-digit prefix two stored names begin with."""
+        listed = sorted(names(work))
+        return {'prefix': next(x[:4] for x, y in zip(listed, listed[1:]) if x[:4] == y[:4])}
+
+    def colliding(work):
+        """An empty commit on HEAD and a content for `a`, each found by hashing
+        candidates until its seven-digit prefix begins a stored object's name."""
+        prefixes = {name[:7] for name in names(work)}
+        tree = run([git, 'rev-parse', 'HEAD^{tree}'], work).decode().strip()
+        parent = run([git, 'rev-parse', 'HEAD'], work).decode().strip()
+        author = run([git, 'var', 'GIT_AUTHOR_IDENT'], work).decode().strip()
+        committer = run([git, 'var', 'GIT_COMMITTER_IDENT'], work).decode().strip()
+        for n in itertools.count():
+            message = f'collide {n}'
+            body = f'tree {tree}\nparent {parent}\nauthor {author}\ncommitter {committer}\n\n{message}\n'.encode()
+            commit = hashlib.sha1(b'commit %d\0' % len(body) + body).hexdigest()
+            if commit[:7] in prefixes:
+                break
+        for n in itertools.count():
+            content = f'a\ncollide {n}\n'.encode()
+            if hashlib.sha1(b'blob %d\0' % len(content) + content).hexdigest()[:7] in prefixes:
+                break
+        return {'message': message, 'commit': commit, 'content': content}
+
+    def collided(work):
+        """colliding's commit made by Git, at the name predicted."""
+        found = colliding(work)
+        run([git, 'commit', '-q', '--allow-empty', '-m', found['message']], work)
+        assert run([git, 'rev-parse', 'HEAD'], work).decode().strip() == found['commit']
+        return found
+
+    def submodule(source, superproject, moved):
+        """Add SOURCE as submodule `s` of SUPERPROJECT; with MOVED, commit it and
+        check the submodule out one commit back."""
+        run([git, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', source, 's'], superproject)
+        if moved:
+            run([git, 'commit', '-qm', 'add s'], superproject)
+            run([git, 'checkout', '-q', 'HEAD~1'], superproject / 's')
+
+    def small(path):
+        run([git, 'init', '-q', path], path.parent)
+        for key, value in (('maintenance.auto', 'false'), ('gc.auto', '0')):
+            run([git, 'config', key, value], path)
+        history(path)
+        return path
+
+    def large_super(moved):
+        """The fixture as the superproject of a small repository."""
+        def setup(work):
+            submodule(small(work.parent / 'sub'), work, moved)
+            return {}
+        return setup
+
+    def large_sub(moved):
+        """The fixture, with an annotated tag one commit back, as the submodule of
+        a small superproject; the row runs in the superproject."""
+        def setup(work):
+            history(work)
+            run([git, 'tag', '-a', '-m', 'v1', 'v1', 'HEAD~1'], work)
+            superproject = small(work.parent / 'super')
+            submodule(work, superproject, moved)
+            if not moved:
+                run([git, 'commit', '-qm', 'add s'], superproject)
+            return {'cwd': superproject}
+        return setup
+
+    # den#197: the starting length, below 16,384 and over 65,536 packed objects.
+    for packed, where in ((16000, 'below-16384'), (65536, 'over-65536')):
+        local = dict(packed=packed, moved=0)
+        row(f'diff-index-{where}', ['diff'], setup=modify, **local)
+        row(f'log-oneline-{where}', ['log', '--oneline', '-3'], setup=history, **local)
+        row(f'show-oneline-{where}', ['show', '-s', '--oneline', 'HEAD'], setup=history, **local)
+        row(f'log-format-{where}', ['log', '--format=%h %p %t', '-3'], setup=history, **local)
+        row(f'rev-parse-short-{where}', ['rev-parse', '--short', 'HEAD'], **local)
+        row(f'stash-message-{where}', [['stash'], ['stash', 'list']], setup=modify, **local)
+        row(f'ambiguous-hint-{where}', lambda c: ['rev-parse', c['prefix']], setup=shared, **local)
+        row(f'commit-summary-{where}', ['commit', '--allow-empty', '-m', 'empty'], **local)
+        row(f'status-detached-{where}', ['status'], setup=detach, **local)
+        row(f'blame-{where}', ['blame', '-s', 'f'], setup=history, **local)
+        row(f'blame-boundary-{where}', ['blame', '-s', 'a'], **local)
+        row(f'submodule-new-{where}', ['diff', '--cached', '--submodule=log'], setup=large_super(False), **local)
+        row(f'submodule-diff-{where}', ['diff', '--submodule=log'], setup=large_super(True), **local)
+        row(f'submodule-status-{where}', ['submodule', 'status'], setup=large_sub(False), **local)
+        row(f'submodule-diff-large-sub-{where}', ['diff', '--submodule=log'], setup=large_sub(True), **local)
+
+    # Uniqueness at Git's default length (seven below 16,384): Git prints eight.
+    below = dict(packed=16000, moved=0)
+    row('unique-commit-summary', lambda c: ['commit', '--allow-empty', '-m', c['message']],
+        setup=lambda w: dict(colliding(w), head=colliding(w)['commit']), **below)
+
+    def detached_at(work):
+        found = collided(work)
+        run([git, 'checkout', '-q', '--detach', found['commit']], work)
+        return found
+
+    def changed(work):
+        found = colliding(work)
+        (work / 'a').write_bytes(found['content'])
+        return found
+
+    def stashed(work):
+        found = collided(work)
+        modify(work)
+        return found
+
+    row('unique-status-detached', ['status'], setup=detached_at, **below)
+    row('unique-diff-index', ['diff'], setup=changed, **below)
+    row('unique-log-oneline', ['log', '--oneline', '-2'], setup=collided, **below)
+    row('unique-rev-parse-short', ['rev-parse', '--short', 'HEAD'], setup=collided, **below)
+    row('unique-stash', [['stash'], ['stash', 'list']], setup=stashed, **below)
+    row('unique-hint', lambda c: ['rev-parse', c['commit'][:7]], setup=collided, **below)
+
+    # core.abbrev's values.
+    row('config-auto-log', ['log', '--oneline', '-3'], setup=history, abbrev='auto', **below)
+    row('config-auto-diff', ['diff'], setup=modify, abbrev='auto', **below)
+    row('config-auto-stash', [['stash'], ['stash', 'list']], setup=modify, abbrev='auto', **below)
+    row('config-auto-blame', ['blame', '-s', 'f'], setup=history, abbrev='auto', **below)
+    row('config-auto-rev-parse-over-65536', ['rev-parse', '--short', 'HEAD'], abbrev='auto', packed=65536, moved=0)
+    row('config-no-rev-parse', ['rev-parse', '--short', 'HEAD'], abbrev='no', **below)
+    row('config-no-log', ['log', '--oneline', '-3'], setup=history, abbrev='no', **below)
+    row('config-off-commit-summary', ['commit', '--allow-empty', '-m', 'empty'], abbrev='off', **below)
+    row('config-false-diff', ['diff'], setup=modify, abbrev='false', **below)
+    row('config-12-rev-parse', ['rev-parse', '--short', 'HEAD'], abbrev='12', **below)
+    row('config-12-commit-summary', ['commit', '--allow-empty', '-m', 'empty'], abbrev='12', **below)
+    row('config-41-rev-parse', ['rev-parse', '--short', 'HEAD'], abbrev='41', **below)
+    row('config-0-rev-parse', ['rev-parse', '--short', 'HEAD'], abbrev='0', stated=True, **below)
+    row('config-3-log', ['log', '--oneline', '-3'], setup=history, abbrev='3', stated=True, **below)
+    row('config-yes-rev-parse', ['rev-parse', '--short', 'HEAD'], abbrev='yes', stated=True, **below)
     assert rows, 'empty selection'
     (out / 'summary.json').write_text(json.dumps(rows, indent=2) + '\n')
     failures = sum(not r['passed'] for r in rows)
