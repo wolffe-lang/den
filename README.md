@@ -174,12 +174,14 @@ same row in the first record, with Git's CPU scaled by how fast the host runs
 Git's three longest commands in the take: Git's own short commands move 5 to 10%
 between takes, too much to ratchet against. The same-take ratio is printed
 beside it, and a Git reading far from its first record fails the row. A metric
-passes at or under `NEAR_GIT` times Git's (2.0, provisional), or inside a band
-10% above it, which its line names.
-A metric over the band is listed in the tool as a known excess with the ratio it
-first read: it prints `KNOWN-OVER`, and fails if its ratio grows more than 10%
-past the listed one, or reads at or under the target less 10% while still
-listed. The band is there because status's warm CPU reads 1.9 to 2.0 times
+passes at or under `NEAR_GIT` times Git's (2.0, for CPU and peak), or inside a
+band above it, which its line names. Each metric has its own tolerance: 10% for
+CPU, 5% for peak, since den's peaks move under 1% from take to take. The band
+reaches the target times that tolerance (2.2 for CPU, 2.1 for peak). A metric
+over its band is listed in the tool as a known excess with the ratio it first
+read: it prints `KNOWN-OVER`, and fails if its ratio grows past the listed one
+by more than its tolerance, or reads at or under the target over its tolerance
+(1.82 for CPU, 1.90 for peak) while still listed. The band is there because status's warm CPU reads 1.9 to 2.0 times
 Git's from one take to the next, and a sharp line at 2.0 failed it in one of
 four. Each fix removes its entries. Like the speed rows, they are measured only
 in a performance block (`DEN_PERF_ROWS=1`).
