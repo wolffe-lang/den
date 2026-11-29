@@ -845,7 +845,9 @@ pub struct Prefixed { names: List[str], examined: int }
 
 /// Return at most two distinct matching names, sufficient for ambiguity checks.
 /// Validate the trailer binding even for prefix-only reads.
-pub fn prefix(gitdir: str, prefix: str) -> List[str] ! PackErrors { prefix_counted(gitdir, prefix)?.names }
+pub fn prefix(gitdir: str, prefix: str) -> List[str] ! PackErrors {
+    prefix_counted(gitdir, prefix)?.names
+}
 
 /// prefix, with the number of index names examined. Each pack is searched as
 /// Git searches it (bsearch_hash, then unique_in_pack): a binary search over
