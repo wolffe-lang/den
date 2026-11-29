@@ -437,7 +437,10 @@ pub fn invalidate_tree_counted(
                 var rewritten = List[byte]()
                 for node in checked.nodes {
                     if parent_of(node.path, changed_path) {
-                        append(mut rewritten, cache_record(node.component, -1, node.children, List[byte]()))
+                        append(
+                            mut rewritten,
+                            cache_record(node.component, -1, node.children, List[byte]()),
+                        )
                     } else {
                         append(mut rewritten, node.raw)
                     }
