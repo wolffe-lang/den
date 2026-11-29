@@ -143,7 +143,12 @@ fn push(args: List[str], start: int, mode: str) -> int ! commit.CommitErrors {
     var held = held_without_gitlinks(ctx)?
     // Measured order: the index is refreshed and written before the unborn,
     // no-change and publication checks, so each of those sees it written.
-    var refresh = index.begin_from(ctx.repo, 1000000000, worktree.index_version(ctx)?, take held) else |e| match e {
+    var refresh = index.begin_from(
+        ctx.repo,
+        1000000000,
+        worktree.index_version(ctx)?,
+        take held,
+    ) else |e| match e {
         exists => {
             eprint(
                 "error: Unable to create '{ctx.repo.gitdir}/index.lock': File exists.\n\nAnother git process seems to be running in this repository, or the lock file may be stale\nerror: could not write index",
@@ -178,7 +183,12 @@ fn push(args: List[str], start: int, mode: str) -> int ! commit.CommitErrors {
         _ => { return Fatal("cannot update refs/stash: {e}") },
     }
     let tree = worktree.flatten_tree(ctx.repo, entry.head)?
-    var tx = index.begin_from(ctx.repo, 1000000000, worktree.index_version(ctx)?, take written) else |e| match e {
+    var tx = index.begin_from(
+        ctx.repo,
+        1000000000,
+        worktree.index_version(ctx)?,
+        take written,
+    ) else |e| match e {
         exists => {
             return Fatal(
                 "Unable to create '{ctx.repo.gitdir}/index.lock': File exists.\n\nAnother git process seems to be running in this repository, or the lock file may be stale",

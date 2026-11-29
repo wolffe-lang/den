@@ -26,8 +26,16 @@ fn index_start(ctx: worktree.Context) -> index.Transaction ! commit.CommitErrors
 
 /// index_start for a caller that has read the index already (den#193): the
 /// same lock, at the same point, with the same messages.
-fn index_start_from(ctx: worktree.Context, take held: index.Held) -> index.Transaction ! commit.CommitErrors {
-    index.begin_from(ctx.repo, 1000000000, worktree.index_version(ctx)?, take held) else |e| match e {
+fn index_start_from(
+    ctx: worktree.Context,
+    take held: index.Held,
+) -> index.Transaction ! commit.CommitErrors {
+    index.begin_from(
+        ctx.repo,
+        1000000000,
+        worktree.index_version(ctx)?,
+        take held,
+    ) else |e| match e {
         exists => {
             return Fatal(
                 "Unable to create '{ctx.repo.gitdir}/index.lock': File exists.\n\nAnother git process seems to be running in this repository, or the lock file may be stale",

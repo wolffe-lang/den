@@ -236,7 +236,9 @@ fn dispatch(args: List[str]) -> int ! worktree.WorkErrors {
     // nothing to refresh: the step is skipped, taking neither the lock nor a
     // second reading of the index, as Git takes neither (measured).
     let differs = collected.changes.len > 0
-    if !collected.stat_clean { refresh_known(ctx, options, collected.hashed, take collected.held) else |_| {} }
+    if !collected.stat_clean {
+        refresh_known(ctx, options, collected.hashed, take collected.held) else |_| {}
+    }
     if options.exit_code && differs then 1 else 0
 }
 

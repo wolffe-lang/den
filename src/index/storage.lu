@@ -49,7 +49,12 @@ fn read_or_empty(repo: repository.Repo, cap: int, version: int) -> Index ! Index
 }
 
 /// read_or_empty, adding one to parses when it parses a file.
-fn read_or_empty_counted(repo: repository.Repo, cap: int, version: int, mut parses: int) -> Index ! IndexErrors {
+fn read_or_empty_counted(
+    repo: repository.Repo,
+    cap: int,
+    version: int,
+    mut parses: int,
+) -> Index ! IndexErrors {
     let data = repository.read_bytes("{repo.gitdir}/index", cap) else |e| match e {
         not_found => { return empty(version)? },
         denied => { return denied },
@@ -98,7 +103,13 @@ pub fn begin(repo: repository.Repo, cap: int, version: int) -> Transaction ! Ind
     }
     let value = read_or_empty(repo, cap, selected)?
     success = true
-    Transaction { gitdir: repo.gitdir, fd: file.fd, active: true, value: value, written: List[byte]() }
+    Transaction {
+        gitdir: repo.gitdir,
+        fd: file.fd,
+        active: true,
+        value: value,
+        written: List[byte](),
+    }
 }
 
 /// begin, for a caller that has already read the index into held (den#193).
@@ -111,7 +122,12 @@ pub fn begin(repo: repository.Repo, cap: int, version: int) -> Transaction ! Ind
 /// checksum is trusted (a read does not check the trailer, and a skipHash
 /// index has none), and no writer is: a file changed by anyone between the
 /// held read and the lock is parsed, never the held copy kept.
-pub fn begin_from(repo: repository.Repo, cap: int, version: int, take held: Held) -> Transaction ! IndexErrors {
+pub fn begin_from(
+    repo: repository.Repo,
+    cap: int,
+    version: int,
+    take held: Held,
+) -> Transaction ! IndexErrors {
     var parses = 0
     begin_from_counted(repo, cap, version, take held, mut parses)?
 }
@@ -137,7 +153,13 @@ pub fn begin_from_counted(
     }
     let value = kept_or_parsed(repo, cap, selected, take held, mut parses)?
     success = true
-    Transaction { gitdir: repo.gitdir, fd: file.fd, active: true, value: value, written: List[byte]() }
+    Transaction {
+        gitdir: repo.gitdir,
+        fd: file.fd,
+        active: true,
+        value: value,
+        written: List[byte](),
+    }
 }
 
 /// The index file's bytes, read under index.lock: held's value when they are

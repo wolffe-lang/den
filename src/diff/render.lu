@@ -345,12 +345,10 @@ fn render_from(
             copy known[0]
         } else if changes.len == 0 {
             List[str]()
+        } else if have {
+            diff_policies(ctx, changes, options.patch, value)?
         } else {
-            if have {
-                diff_policies(ctx, changes, options.patch, value)?
-            } else {
-                diff_policies(ctx, changes, options.patch, worktree.read_index(ctx)?)?
-            }
+            diff_policies(ctx, changes, options.patch, worktree.read_index(ctx)?)?
         }
     } else {
         List[str]()
