@@ -865,26 +865,13 @@ pub fn prefix_counted(gitdir: str, prefix: str) -> Prefixed ! PackErrors {
             let fd = open_pack("{path[0..path.len - 4]}.pack")?
             defer fs_close(fd) else |_| {}
             let _ = bounds(fd, index)?
-            if key.len == 20 && out.len < 2 {
-                let first = key[0] as int
-                var lo = if first == 0 then 0 else word(index.data, 8 + 4 * (first - 1))
-                var hi = word(index.data, 8 + 4 * first)
-                var exact = -1
-                while lo < hi && exact < 0 {
-                    let mid = lo + (hi - lo) / 2
-                    examined += 1
-                    let cmp = name_cmp(index, mid, key)
-                    if cmp == 0 { exact = mid } else if cmp > 0 { hi = mid } else { lo = mid + 1 }
-                }
-                var slot = if exact >= 0 then exact else lo
-                while slot < index.count && out.len < 2 {
-                    let name = name_hex(index, slot)
-                    examined += 1
-                    if !name.starts_with(prefix) { break }
+            for slot in 0..index.count {
+                let name = name_hex(index, slot)
+                examined += 1
+                if name.starts_with(prefix) {
                     var duplicate = false
                     for seen in out { if seen == name { duplicate = true } }
-                    if !duplicate { (mut out).push(copy name) }
-                    slot += 1
+                    if !duplicate && out.len < 2 { (mut out).push(copy name) }
                 }
             }
         }
