@@ -1,6 +1,7 @@
 use std.fs
 use object
 use oid
+use pack
 use repository
 
 fn emit(repo: repository.Repo, id: oid.Oid, cap: int, batch: bool) -> () ! object.StoreErrors {
@@ -139,12 +140,26 @@ fn read_counts(args: List[str]) -> () ! object.StoreErrors {
     )
 }
 
+// --prefix-counts REPO PREFIX: the names REPO's packs hold that start with
+// PREFIX (at most two, as an abbreviation's lookup asks) and how many index
+// names the lookup examined to find them.
+fn prefix_counts(args: List[str]) -> () ! object.StoreErrors {
+    if args.len != 3 { return invalid }
+    let repo = repository.open(args[1])?
+    let text = oid.prefix("sha1", args[2])?
+    let found = pack.prefix_counted(repo.gitdir, text)?
+    var names = ""
+    for name in found.names { names = "{names} {name}" }
+    print("examined={found.examined} found={found.names.len}{names}")
+}
+
 fn run(args: List[str]) -> () ! object.StoreErrors {
     if args.len > 0 && args[0] == "--session" { return session(args)? }
     if args.len > 0 && args[0] == "--opened" { return opened(args)? }
     if args.len > 0 && args[0] == "--kinds" { return kinds(args)? }
     if args.len > 0 && args[0] == "--open-counts" { return open_counts(args)? }
     if args.len > 0 && args[0] == "--read-counts" { return read_counts(args)? }
+    if args.len > 0 && args[0] == "--prefix-counts" { return prefix_counts(args)? }
     if args.len != 3 && args.len != 4 { return invalid }
     let repo = repository.open(args[0])?
     if args.len == 4 {
