@@ -90,10 +90,13 @@ fn state_of(
 /// unchanged and leave it. diff does not call it when collect found every
 /// entry stat-clean and hashed none (Collected.stat_clean): there is nothing
 /// to refresh, so neither the lock nor the second reading is taken.
+/// held is collect's read (den#193): the transaction keeps it when the file
+/// under index.lock is byte-identical, so the refresh parses no index.
 fn refresh_known(
     ctx: worktree.Context,
     options: Options,
     hashed: List[Hashed],
+    take held: index.Held,
 ) -> () ! worktree.WorkErrors {
     if options.cached ||
         options.revisions.len == 2 ||
@@ -102,7 +105,7 @@ fn refresh_known(
     }
     let specs = pathspecs(ctx, options.paths)?
     // A foreign lock silently suppresses refresh and is never removed.
-    var tx = index.begin(ctx.repo, 1000000000, 0)?
+    var tx = index.begin_from(ctx.repo, 1000000000, 0, take held)?
     defer index.abort(mut tx)
     let written = worktree.index_written(ctx)
     let filemode = worktree.config_bool(ctx, "core.filemode", true)?

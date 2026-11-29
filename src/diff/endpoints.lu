@@ -286,11 +286,14 @@ struct Hashed { entry: index.Entry, state: worktree.FileState }
 /// alone and found each one stat-clean (present, every stat word equal, not
 /// racily clean), hashing nothing, so the autoRefreshIndex step
 /// (refresh_known) has nothing to refresh. False for every other diff.
+/// held: the worktree diff's index read, held for the refresh's transaction
+/// (den#193); nothing for every other diff.
 struct Collected {
     changes: List[Change],
     hashed: List[Hashed],
     policies: List[str],
     stat_clean: bool,
+    held: index.Held,
 }
 
 /// Whether a display renders bodies, so needs the changes' diff drivers.
@@ -639,6 +642,7 @@ fn collect_known(ctx: worktree.Context, options: Options) -> Collected ! worktre
     var hashed = List[Hashed]()
     var before = List[Pending](), after = List[Pending]()
     var value = index.empty(2)?
+    var present = false, bytes = List[byte]()
     var stat_clean = false
     if options.revisions.len == 2 {
         let a = resolve(ctx, options.revisions[0])?
@@ -668,6 +672,7 @@ fn collect_known(ctx: worktree.Context, options: Options) -> Collected ! worktre
                     hashed: hashed,
                     policies: List[str](),
                     stat_clean: false,
+                    held: index.unheld(2)?,
                 }
             }
             // The blobs' diff attributes resolve with index fallback.
@@ -680,6 +685,7 @@ fn collect_known(ctx: worktree.Context, options: Options) -> Collected ! worktre
                     hashed: hashed,
                     policies: policies,
                     stat_clean: false,
+                    held: index.unheld(2)?,
                 }
             }
             let changes = [Change { before: old, after: new, status: "M", percent: 0 }]
@@ -689,6 +695,7 @@ fn collect_known(ctx: worktree.Context, options: Options) -> Collected ! worktre
                 hashed: hashed,
                 policies: policies,
                 stat_clean: false,
+                held: index.unheld(2)?,
             }
         }
         before = pending_tree(ctx, options.revisions[0])?
@@ -696,7 +703,12 @@ fn collect_known(ctx: worktree.Context, options: Options) -> Collected ! worktre
         // Attribute sources fall back to the index, as for every other diff.
         value = worktree.read_index(ctx)?
     } else {
-        value = worktree.read_index(ctx)?
+        // A worktree diff's read is held for its refresh (refresh_known), whose
+        // transaction keeps it when the file under index.lock is unchanged.
+        var read = worktree.read_index_held(ctx)?
+        value = read.value
+        present = read.present
+        bytes = read.bytes
         if options.cached {
             if options.revisions.len == 1 {
                 before = pending_tree(ctx, options.revisions[0])?
@@ -724,10 +736,13 @@ fn collect_known(ctx: worktree.Context, options: Options) -> Collected ! worktre
     let (old, new) = differing(chosen(before, specs)?, chosen(after, specs)?)
     // A worktree diff's context comes unopened (diff.dispatch): its packs
     // open here, once, only when a body is read from the object store.
-    if !ctx.repo.packs.loaded && (reads_store(old) || reads_store(new)) {
-        return known_bodies(worktree.opened(ctx), options, value, old, new, hashed, stat_clean)?
+    var result = if !ctx.repo.packs.loaded && (reads_store(old) || reads_store(new)) {
+        known_bodies(worktree.opened(ctx), options, value, old, new, hashed, stat_clean)?
+    } else {
+        known_bodies(ctx, options, value, old, new, hashed, stat_clean)?
     }
-    known_bodies(ctx, options, value, old, new, hashed, stat_clean)?
+    result.held = index.Held { value: value, present: present, bytes: bytes }
+    result
 }
 
 /// Whether an endpoint is read from the object store (Pending.source 1).
@@ -762,7 +777,13 @@ fn known_bodies(
     }
     stat_only_names(ctx, options, mut result)?
     let policies = known_policies(ctx, result, options, value)?
-    Collected { changes: result, hashed: copy hashed, policies: policies, stat_clean: stat_clean }
+    Collected {
+        changes: result,
+        hashed: copy hashed,
+        policies: policies,
+        stat_clean: stat_clean,
+        held: index.unheld(2)?,
+    }
 }
 
 /// collect and render with one index read, for history's per-commit output.

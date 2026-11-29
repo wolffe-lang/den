@@ -235,8 +235,9 @@ fn dispatch(args: List[str]) -> int ! worktree.WorkErrors {
     // Every entry stat-clean and nothing hashed leaves autoRefreshIndex
     // nothing to refresh: the step is skipped, taking neither the lock nor a
     // second reading of the index, as Git takes neither (measured).
-    if !collected.stat_clean { refresh_known(ctx, options, collected.hashed) else |_| {} }
-    if options.exit_code && collected.changes.len > 0 then 1 else 0
+    let differs = collected.changes.len > 0
+    if !collected.stat_clean { refresh_known(ctx, options, collected.hashed, take collected.held) else |_| {} }
+    if options.exit_code && differs then 1 else 0
 }
 
 /// CLI boundary with documented optional stat-cache refresh. Unsupported features are explicit exit-2 refusals.
