@@ -426,10 +426,11 @@ pub fn combined(
     }
     if options.context < 0 ||
         options.context > 200000 ||
-        options.abbreviate < 4 ||
+        options.abbreviate != 0 && options.abbreviate < 4 ||
         options.abbreviate > 40 {
         return invalid
     }
+    let shown = resolved(ctx, options)?
     worktree.check_attributes(ctx)?
     let attributes = worktree.read_index(ctx)?
     var attribute_cache = worktree.attribute_cache(ctx)?
@@ -483,10 +484,10 @@ pub fn combined(
             add(mut head, "\nindex ".bytes())
             for j in 0..sides.len {
                 if j > 0 { (mut head).push(44 as byte) }
-                let short = abbreviation(ctx, sides[j], options)?
+                let short = abbreviation(ctx, sides[j], shown)?
                 add(mut head, short.bytes())
             }
-            let short = abbreviation(ctx, target, options)?
+            let short = abbreviation(ctx, target, shown)?
             add(mut head, "..{short}\n".bytes())
             var created = true
             for side in sides { if side.len > 0 { created = false } }

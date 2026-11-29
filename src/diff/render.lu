@@ -37,18 +37,21 @@ fn abbreviation(
     )?
 }
 
+// A side's name from WIDTH digits as Git prints it, the missing side as the
+// null id: unique among the stored names, a worktree blob den has not stored
+// included (object.short_hex).
 fn abbreviated(ctx: worktree.Context, files: List[File], width: int) -> str ! worktree.WorkErrors {
-    if files.len == 0 { return "0000000000000000000000000000000000000000"[0..width] }
-    let full = oid.hex(files[0].id)?
-    var n = width
-    while n < 40 {
-        object.lookup(ctx.repo, full[0..n]) else |e| match e {
-            ambiguous => { n += 1; continue },
-            _ => { break },
-        }
-        break
-    }
-    full[0..n]
+    let full = if files.len == 0 then "0000000000000000000000000000000000000000" else oid.hex(files[0].id)?
+    object.short_hex(ctx.repo, full, width)?
+}
+
+/// options with a 0 abbreviation length (core.abbrev unset or "auto") made the
+/// packed count's: read once for a render that prints index lines, never for
+/// one that does not (a clean or quiet diff leaves the packs unread).
+pub fn resolved(ctx: worktree.Context, options: Options) -> Options ! worktree.WorkErrors {
+    var out = copy options
+    if out.abbreviate == 0 { out.abbreviate = worktree.abbrev_start(ctx.repo)? }
+    out
 }
 
 fn header_name(mut out: List[byte], marker: str, prefix: str, files: List[File], options: Options) {
@@ -297,7 +300,7 @@ pub fn render_known(
 ) -> List[byte] ! worktree.WorkErrors {
     if options.context < 0 ||
         options.context > 200000 ||
-        options.abbreviate < 4 ||
+        options.abbreviate != 0 && options.abbreviate < 4 ||
         options.abbreviate > 40 {
         return invalid
     }
@@ -327,6 +330,7 @@ pub fn render_known(
             (mut out).push(10 as byte)
         }
         var at = 0
+        let shown = if changes.len > 0 then resolved(ctx, options)? else copy options
         // A diagnostic built in a scratch region below is copied out of it (raised:
         // 1 Unsupported, 2 Pathspec, 3 Fatal, 4 Failure) and raised once the region
         // is freed.
@@ -336,7 +340,7 @@ pub fn render_known(
             at += 1
             region patch_scratch {
                 if options.submodule != "short" && gitlink_change(change) {
-                    submodule_patch(mut out, ctx, change, options, driver) else |e| match e {
+                    submodule_patch(mut out, ctx, change, shown, driver) else |e| match e {
                         invalid_index => { return invalid_index },
                         unmerged => { return unmerged },
                         invalid_tree => { return invalid_tree },
@@ -388,18 +392,18 @@ pub fn render_known(
                         mut out,
                         ctx,
                         Change { before: copy change.before, after: [], status: "D", percent: 0 },
-                        options,
+                        shown,
                         driver,
                     )?
                     patch_one(
                         mut out,
                         ctx,
                         Change { before: [], after: copy change.after, status: "A", percent: 0 },
-                        options,
+                        shown,
                         driver,
                     )?
                 } else {
-                    patch_one(mut out, ctx, change, options, driver)?
+                    patch_one(mut out, ctx, change, shown, driver)?
                 }
             }
         }
@@ -435,9 +439,12 @@ fn submodule_patch(
     } else {
         copy change.before[0].path
     }
+    // The header's names start at core.abbrev's length or the superproject's
+    // packed count's, whatever --abbrev says (Git's DEFAULT_ABBREV there).
+    let start = worktree.abbrev_start(ctx.repo)?
     if change.status == "T" {
         if change.before[0].mode == 0o160000 {
-            add(mut out, summary(ctx, path, side_ids(change.before), [], false)?)
+            add(mut out, summary(ctx, path, side_ids(change.before), [], false, start)?)
             patch_one(
                 mut out,
                 ctx,
@@ -453,12 +460,12 @@ fn submodule_patch(
                 options,
                 driver,
             )?
-            add(mut out, summary(ctx, path, [], side_ids(change.after), false)?)
+            add(mut out, summary(ctx, path, [], side_ids(change.after), false, start)?)
         }
         return
     }
     let dirty = dirty_side(change.after)
-    let lines = summary(ctx, path, side_ids(change.before), side_ids(change.after), dirty)?
+    let lines = summary(ctx, path, side_ids(change.before), side_ids(change.after), dirty, start)?
     if options.submodule == "log" {
         add(mut out, lines)
         return
