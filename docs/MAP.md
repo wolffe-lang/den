@@ -1527,7 +1527,8 @@ whitespace, expands ASCII tabs, and distinguishes empty messages from a blank
 paragraph. NUL terminates presentation only. Non-UTF-8 bytes without tab-width
 ambiguity remain bytes; message transcoding is an explicit refusal.
 
-`history.abbreviate` checks the loose/packed object namespace for collisions.
+`history.abbreviate` checks the loose/packed object namespace for collisions
+through `object.short_name`, which starts at `object.abbrev_start` (den#197).
 `history.patch` compares a root against an in-memory empty endpoint with
 `diff.changes` and `diff.render`; nonroots use `diff.collect_render`: collect
 resolves the changes' diff drivers while its own index is alive and
