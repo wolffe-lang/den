@@ -233,22 +233,17 @@ fn validate_extensions(extensions: List[Extension]) -> () ! IndexErrors {
     validate_extensions_counted(extensions, mut parses)?
 }
 
+/// validate_extensions, adding one to parses for each cache-tree parse it
+/// starts. The parse lives in a region (den#193): an edit's check keeps none of
+/// it.
 fn validate_extensions_counted(extensions: List[Extension], mut parses: int) -> () ! IndexErrors {
-    for i in 0..extensions.len {
-        let extension = copy extensions[i]
-        for j in 0..i {
-            if extensions[j].signature == extension.signature { return invalid_index }
-        }
-        if extension.signature == "TREE" {
-            let _ = parse_cache_counted(extension.data, mut parses)?
-        } else if extension.signature == "REUC" {
-            validate_reuc(extension.data)?
-        } else {
-            // Offset/bitmap caches cannot survive arbitrary entry edits. Refuse,
-            // including optional/unknown ones, rather than silently discard them.
-            return Unsupported("index extension {extension.signature}")
-        }
+    var failed = 0, at = -1
+    region extension_check {
+        let checked = check_extensions(extensions, mut parses)
+        failed = checked.failed
+        at = checked.at
     }
+    raise_checked(extensions, failed, at)?
 }
 
 // Nonnegative TREE counts describe the actual entry span, not merely syntax.
