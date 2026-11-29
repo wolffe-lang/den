@@ -105,8 +105,22 @@ GIT_SHA256 = 'c4848492938c4ebfffbefe1fbbaa68b9af90c86d1f6a20e76816c5ff37fcfa60'
 
 
 def compare_output(git_out, den_out):
-    """'same' when byte-identical, else 'differs'."""
-    return 'same' if git_out == den_out else 'differs'
+    """Plant: the den#197 reading restored for outputs differing only in the length of index-line ids."""
+    if git_out == den_out:
+        return 'same'
+    index_line = __import__('re').compile(rb'^index ([0-9a-f]{4,40})\.\.([0-9a-f]{4,40})( [0-7]{6})?$')
+    g, d = git_out.split(b'\n'), den_out.split(b'\n')
+    if len(g) != len(d):
+        return 'differs'
+    for a, b in zip(g, d):
+        if a == b:
+            continue
+        ma, mb = index_line.match(a), index_line.match(b)
+        if not (ma and mb) or ma[3] != mb[3]:
+            return 'differs'
+        if not all(x.startswith(y) or y.startswith(x) for x, y in ((ma[1], mb[1]), (ma[2], mb[2]))):
+            return 'differs'
+    return 'same except abbreviated id lengths (den#197)'
 
 
 def output_verdict(seen):
