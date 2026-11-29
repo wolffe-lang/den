@@ -240,8 +240,6 @@ pub fn prepare_injected(mut tx: Transaction, fail: str) -> () ! IndexErrors {
     fs_sync(tx.fd)?
     fs_close(tx.fd)?
     tx.fd = -1
-    // The bytes written, for a later begin_from in this command (held_after).
-    tx.written = data
     ready = true
 }
 
