@@ -109,6 +109,12 @@ def compare_output(git_out, den_out):
     return 'same' if git_out == den_out else 'differs'
 
 
+def output_verdict(seen):
+    """A row's output reading from its takes' readings, and why that fails the row ('' when it does not)."""
+    word = 'differs' if 'differs' in seen else 'same'
+    return word, ''
+
+
 def ratio(den, git):
     """den's figure over Git's: above 1 when den costs more."""
     return den / git if git > 0 else float('inf')
@@ -174,6 +180,9 @@ def self_check():
         and compare_output(g, g.replace(b'--- a/f', b'--- a/g')) == 'differs',
         'ratio-scale-output only byte-identical outputs read same; index-line ids of another length (den#197, '
         'fixed), another id, mode or line read differs')
+    say(output_verdict({'same'}) == ('same', '') and output_verdict({'same', 'differs'})[0] == 'differs'
+        and output_verdict({'same', 'differs'})[1] != '',
+        'ratio-scale-output-verdict a row whose output differs from Git\'s in any take fails, and says so')
     for m in ('cpu', 'peak'):
         t = RATCHET[m]
         near, edge = NEAR_GIT, round(NEAR_GIT * t, 4)
@@ -383,7 +392,9 @@ def measure(a):
                                     f'host, outside {GIT_RANGE}')
         entry = report['rows'].setdefault(row, {})
         seen = entry.pop('outputs', set())
-        entry['output'] = 'differs' if 'differs' in seen else 'same'
+        entry['output'], output_why = output_verdict(seen)
+        if output_why:
+            why[row].append(output_why)
         if why[row]:
             fails += 1
             entry.update(verdict='FAIL', why='; '.join(why[row]))
