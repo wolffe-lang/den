@@ -157,6 +157,63 @@ fn trees_compares(files: int) -> () ! index.IndexErrors {
     )
 }
 
+/// begin_from on held: its error's name, or "opened" (the transaction aborted).
+fn attempt(repo: repository.Repo, take held: index.Held) -> str {
+    var tx = index.begin_from(repo, 1000000000, 0, take held) else |e| { return "{e}" }
+    index.abort(mut tx)
+    "opened"
+}
+
+/// den#193, the index read once per command: hold a read of repo's index,
+/// let a foreign writer act as mode says, then begin_from the held read,
+/// printing the parses begin_from made and what the transaction holds.
+fn once(args: List[str]) -> () ! index.IndexErrors {
+    if args.len < 3 || args.len > 4 { return invalid }
+    let repo = repository.open(args[1])?
+    let mode = args[2]
+    var held = index.read_held(repo, 1000000000, 0)?
+    if mode == "replace" {
+        if args.len != 4 { return invalid }
+        output("{repo.gitdir}/index.probe", repository.read_bytes(args[3], 1000000000)?)?
+        fs_rename("{repo.gitdir}/index.probe", "{repo.gitdir}/index")?
+    } else if mode == "lock" {
+        // A foreign writer holds index.lock: begin_from refuses and leaves it;
+        // the writer then installs its index, and begin_from must hold that.
+        if args.len != 4 { return invalid }
+        var again = index.read_held(repo, 1000000000, 0)?
+        let foreign = fs.create_new_with_mode("{repo.gitdir}/index.lock", 0o666)?
+        fs_close(foreign.fd)?
+        print("first {attempt(repo, take again)}")
+        print("lock kept {if fs.exists("{repo.gitdir}/index.lock") then "yes" else "no"}")
+        output("{repo.gitdir}/index.lock", repository.read_bytes(args[3], 1000000000)?)?
+        fs_rename("{repo.gitdir}/index.lock", "{repo.gitdir}/index")?
+    } else if mode == "commit" {
+        // This command's own commit, then a second transaction from what it wrote.
+        if args.len != 3 { return invalid }
+        var tx = index.begin_from(repo, 1000000000, 0, take held)?
+        defer index.abort(mut tx)
+        index.commit(mut tx)?
+        held = index.held_after(mut tx)?
+    } else if mode != "none" {
+        return invalid
+    }
+    var parses = 0
+    var tx = index.begin_from_counted(repo, 1000000000, 0, take held, mut parses) else |e| {
+        print("parses {parses}")
+        print("begin_from error {e}")
+        return
+    }
+    defer index.abort(mut tx)
+    print("parses {parses}")
+    print("begin_from ok {tx.value.entries.len}")
+    let fresh = index.read(repo, 1000000000) else |e| {
+        print("same-as-fresh error {e}")
+        return
+    }
+    let same = bytes_hex(index.serialize(tx.value)?) == bytes_hex(index.serialize(fresh)?)
+    print("same-as-fresh {if same then "yes" else "no"}")
+}
+
 fn work(args: List[str]) -> int ! index.IndexErrors {
     if args.len == 0 { return invalid }
     if args[0] == "inspect" {
@@ -253,6 +310,17 @@ fn work(args: List[str]) -> int ! index.IndexErrors {
             return 0
         }
         if root.len == 0 { print("root none") } else { print("root {oid.hex(root[0])?}") }
+    } else if args[0] == "once" {
+        once(args)?
+    } else if args[0] == "begin" {
+        // begin on the index as it stands: what begin_from must match when it parses.
+        if args.len != 2 { return invalid }
+        var tx = index.begin(repository.open(args[1])?, 1000000000, 0) else |e| {
+            print("begin error {e}")
+            return 0
+        }
+        defer index.abort(mut tx)
+        print("begin ok {tx.value.entries.len}")
     } else if args[0] == "read" {
         if args.len != 2 { return invalid }
         let value = index.parse(repository.read_bytes(args[1], 1000000000)?) else |e| {
