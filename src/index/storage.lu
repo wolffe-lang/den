@@ -102,6 +102,15 @@ pub fn begin(repo: repository.Repo, cap: int, version: int) -> Transaction ! Ind
 }
 
 /// begin, for a caller that has already read the index into held (den#193).
+/// It takes index.lock exactly as begin does, at the same point and with the
+/// same errors, and only then reads the file. It keeps held's value when the
+/// bytes under the lock are identical, length and every byte, to the bytes that
+/// value was parsed from; otherwise it parses the bytes it has just read.
+/// Nothing is trusted but byte equality: the same bytes parse to the same
+/// index, so the value kept is the value begin would have produced. No
+/// checksum is trusted (a read does not check the trailer, and a skipHash
+/// index has none), and no writer is: a file changed by anyone between the
+/// held read and the lock is parsed, never the held copy kept.
 pub fn begin_from(repo: repository.Repo, cap: int, version: int, take held: Held) -> Transaction ! IndexErrors {
     var parses = 0
     begin_from_counted(repo, cap, version, take held, mut parses)?
@@ -126,9 +135,41 @@ pub fn begin_from_counted(
             fs.remove("{repo.gitdir}/index.lock") else |_| {}
         }
     }
-    let value = read_or_empty_counted(repo, cap, selected, mut parses)?
+    let value = kept_or_parsed(repo, cap, selected, take held, mut parses)?
     success = true
     Transaction { gitdir: repo.gitdir, fd: file.fd, active: true, value: value, written: List[byte]() }
+}
+
+/// The index file's bytes, read under index.lock: held's value when they are
+/// held's bytes exactly, else their parse (one more in parses); no file, an
+/// empty index in version, as begin reads it.
+fn kept_or_parsed(
+    repo: repository.Repo,
+    cap: int,
+    version: int,
+    take held: Held,
+    mut parses: int,
+) -> Index ! IndexErrors {
+    let data = repository.read_bytes("{repo.gitdir}/index", cap) else |e| match e {
+        not_found => { return empty(version)? },
+        denied => { return denied },
+        io => { return io },
+        invalid => { return invalid },
+        exists => { return exists },
+        unsupported => { return unsupported },
+        limit => { return limit },
+        Unsupported(name) => { return Unsupported(name) },
+    }
+    if held.present && same_bytes(data, held.bytes) { return held.value }
+    parses += 1
+    parse(data)?
+}
+
+/// Whether a and b are the same bytes: the same length and every byte equal.
+fn same_bytes(a: List[byte], b: List[byte]) -> bool {
+    if a.len != b.len { return false }
+    for i in 0..a.len { if a[i] != b[i] { return false } }
+    true
 }
 
 /// What a finished transaction wrote, held for a later begin_from in the same
