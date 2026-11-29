@@ -839,10 +839,18 @@ pub fn packed_count(gitdir: str) -> int ! PackErrors {
     total
 }
 
+/// The names prefix found, and how many index names it examined to find them
+/// (the probe surface: probes/pack-client --prefix-counts).
+pub struct Prefixed { names: List[str], examined: int }
+
 /// Return at most two distinct matching names, sufficient for ambiguity checks.
 /// Validate the trailer binding even for prefix-only reads.
-pub fn prefix(gitdir: str, prefix: str) -> List[str] ! PackErrors {
+pub fn prefix(gitdir: str, prefix: str) -> List[str] ! PackErrors { prefix_counted(gitdir, prefix)?.names }
+
+/// prefix, with the number of index names examined.
+pub fn prefix_counted(gitdir: str, prefix: str) -> Prefixed ! PackErrors {
     var out = List[str]()
+    var examined = 0
     for path in indexes(gitdir)? {
         region candidate {
             let index = load_read_index(path)?
@@ -851,6 +859,7 @@ pub fn prefix(gitdir: str, prefix: str) -> List[str] ! PackErrors {
             let _ = bounds(fd, index)?
             for slot in 0..index.count {
                 let name = name_hex(index, slot)
+                examined += 1
                 if name.starts_with(prefix) {
                     var duplicate = false
                     for seen in out { if seen == name { duplicate = true } }
@@ -859,7 +868,7 @@ pub fn prefix(gitdir: str, prefix: str) -> List[str] ! PackErrors {
             }
         }
     }
-    out
+    Prefixed { names: out, examined: examined }
 }
 
 /// Indexes parsed once for a batch of reads (a tree walk, a history walk).
