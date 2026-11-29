@@ -20,8 +20,10 @@ measured run. Each state is witnessed before a row reads it, from file times and
 index must be byte-identical after its rows; a failed witness fails its row by name, and is never a pass.
 
 Both tools are started by tools/minimal-parent.c with --evict. CPU (user plus system) and peak resident set are each
-the least of --takes takes, the tools alternating. A row also fails if the two tools' exit statuses differ, or a
-pull leaves different trees.
+the least of --short-takes (nine) takes for status and diff, whose runs are short, and of --takes (three) for the
+pulls. The takes run in rounds across the rows, each round taking every row once with the tools alternating, so a
+slow stretch of the host cannot take all of one row's takes; every take prints its user and system CPU and its peak.
+A row also fails if the two tools' exit statuses differ, or a pull leaves different trees.
 
 NEAR_GIT is the multiple of Git's CPU, and of Git's peak, that counts as near Git. It is 2.0 provisionally: what
 counts as near Git is not settled, and this one line changes every row's verdict with it. RATCHET (1.10) is the
@@ -262,22 +264,33 @@ def measure(a):
         assert proc.wait() == 0, ('minimal parent', proc.returncode)
         status, maxrss, user, system, _wall = usage.read_text().split()
         state = Path(str(usage) + '.state').read_text().split()
-        return dict(status=int(status), cpu=float(user) + float(system), kib=int(maxrss), file_state=state[0],
-                    stdout=sink['out'])
+        return dict(status=int(status), user=float(user), system=float(system), cpu=float(user) + float(system),
+                    kib=int(maxrss), file_state=state[0], stdout=sink['out'])
 
-    fails = 0
-    for row, (state, argv) in rows.items():
-        best, why = {}, []
-        for take in range(a.takes):
+    def takes_of(state):
+        return a.short_takes if state in CHECKOUTS else a.takes
+
+    # The takes run in rounds across the rows, each round taking every row once, so a slow stretch of the host
+    # cannot take all of one row's takes.
+    best, why = {row: {} for row in rows}, {row: [] for row in rows}
+    for take in range(max(takes_of(state) for state, _ in rows.values())):
+        for row, (state, argv) in rows.items():
+            if take >= takes_of(state):
+                continue
             trees, outs = {}, {}
             for tool, exe in (('git', git), ('den', den)):
                 cwd = place(state, tool)
                 w = witness(state, cwd)
                 if w:
-                    why.append(f'take {take + 1} {tool}: {w}')
+                    why[row].append(f'take {take + 1} {tool}: {w}')
                     continue
                 m = measured([exe, *argv], cwd)
-                b = best.setdefault(tool, dict(cpu=m['cpu'], kib=m['kib'], status=set(), file_state=set()))
+                print(f'TAKE {row} {take + 1} {tool} cpu {m["cpu"] * 1000:.1f} ms (user {m["user"] * 1000:.1f}, '
+                      f'system {m["system"] * 1000:.1f}) peak {m["kib"]} KiB exit {m["status"]}', flush=True)
+                report['rows'].setdefault(row, {}).setdefault('takes', []).append(
+                    dict(take=take + 1, tool=tool, user=m['user'], system=m['system'], kib=m['kib'],
+                         status=m['status']))
+                b = best[row].setdefault(tool, dict(cpu=m['cpu'], kib=m['kib'], status=set(), file_state=set()))
                 b['cpu'], b['kib'] = min(b['cpu'], m['cpu']), min(b['kib'], m['kib'])
                 b['status'].add(m['status'])
                 b['file_state'].add(m['file_state'])
@@ -285,32 +298,37 @@ def measure(a):
                 if state not in CHECKOUTS:
                     trees[tool] = git_run(['rev-parse', 'HEAD^{tree}'], cwd).stdout.strip()
             if len(set(trees.values())) > 1:
-                why.append(f'take {take + 1}: the pulls left different trees')
+                why[row].append(f'take {take + 1}: the pulls left different trees')
             if len(outs) == 2 and outs['git'] != outs['den']:
                 report['rows'].setdefault(row, {})['output'] = 'differs'
+
+    fails = 0
+    for row, (state, argv) in rows.items():
         if state in CHECKOUTS and digest(state) != digests[state]:
-            why.append(f'the {state} checkout\'s index changed, so the takes did not read one state')
-        if not why and best['git']['status'] != best['den']['status']:
-            why.append(f'exit status git {sorted(best["git"]["status"])} den {sorted(best["den"]["status"])}')
+            why[row].append(f'the {state} checkout\'s index changed, so the takes did not read one state')
+        if not why[row] and best[row]['git']['status'] != best[row]['den']['status']:
+            why[row].append(f'exit status git {sorted(best[row]["git"]["status"])} den '
+                            f'{sorted(best[row]["den"]["status"])}')
         entry = report['rows'].setdefault(row, {})
-        if why:
+        if why[row]:
             fails += 1
-            entry.update(verdict='FAIL', why='; '.join(why))
-            print(f'FAIL {row} {"; ".join(why)}', flush=True)
+            entry.update(verdict='FAIL', why='; '.join(why[row]))
+            print(f'FAIL {row} {"; ".join(why[row])}', flush=True)
             continue
-        d, g = best['den'], best['git']
+        d, g = best[row]['den'], best[row]['git']
         cpu, peak = ratio(d['cpu'], g['cpu']), ratio(d['kib'], g['kib'])
         (cpu_ok, cpu_word, cpu_why), (peak_ok, peak_word, peak_why) = judge(row, 'cpu', cpu), judge(row, 'peak', peak)
         ok = cpu_ok and peak_ok
         fails += not ok
         entry.update(verdict='PASS' if ok else 'FAIL', den_cpu=d['cpu'], den_kib=d['kib'], git_cpu=g['cpu'],
                      git_kib=g['kib'], cpu=round(cpu, 3), peak=round(peak, 3), cpu_word=cpu_word,
-                     peak_word=peak_word, file_state=sorted(d['file_state'] | g['file_state']))
+                     peak_word=peak_word, file_state=sorted(d['file_state'] | g['file_state']),
+                     takes_each=takes_of(state))
         entry.setdefault('output', 'same')
         print(f'{"PASS" if ok else "FAIL"} {row} den cpu {d["cpu"] * 1000:.1f} ms peak {d["kib"]} KiB; git cpu '
               f'{g["cpu"] * 1000:.1f} ms peak {g["kib"]} KiB; cpu {cpu:.2f}x {cpu_word} ({cpu_why}); peak {peak:.2f}x '
-              f'{peak_word} ({peak_why}); output {entry["output"]}; file state {",".join(entry["file_state"])}',
-              flush=True)
+              f'{peak_word} ({peak_why}); least of {takes_of(state)}; output {entry["output"]}; file state '
+              f'{",".join(entry["file_state"])}', flush=True)
     return finish(fails)
 
 
@@ -325,7 +343,8 @@ def main():
     parser.add_argument('--commits', type=int, default=5000)
     parser.add_argument('--packs', type=int, default=44)
     parser.add_argument('--moved', type=int, default=20)
-    parser.add_argument('--takes', type=int, default=3)
+    parser.add_argument('--takes', type=int, default=3, help='takes of each pull row')
+    parser.add_argument('--short-takes', type=int, default=9, help='takes of each status and diff row')
     parser.add_argument('--filter', default='')
     a = parser.parse_args()
     if a.names:
