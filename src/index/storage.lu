@@ -10,6 +10,22 @@ pub struct Transaction {
     fd: int,
     active: bool,
     value: Index,
+    written: List[byte],
+}
+
+/// What a read of the index saw, for a later transaction to keep instead of
+/// parsing again (den#193): the value it parsed and the bytes it parsed it
+/// from. present is false when no file was read (no index yet, or a caller
+/// with nothing held); begin_from then reads as begin does.
+pub struct Held {
+    value: Index,
+    present: bool,
+    bytes: List[byte],
+}
+
+/// A Held with nothing read: begin_from reads as begin does.
+pub fn unheld(version: int) -> Held ! IndexErrors {
+    Held { value: empty(if version == 0 then 2 else version)?, present: false, bytes: List[byte]() }
 }
 
 /// Exact lock collision text; the command edge supplies its fatal prefix/status.
@@ -28,6 +44,12 @@ pub fn read(repo: repository.Repo, cap: int) -> Index ! IndexErrors {
 }
 
 fn read_or_empty(repo: repository.Repo, cap: int, version: int) -> Index ! IndexErrors {
+    var parses = 0
+    read_or_empty_counted(repo, cap, version, mut parses)?
+}
+
+/// read_or_empty, adding one to parses when it parses a file.
+fn read_or_empty_counted(repo: repository.Repo, cap: int, version: int, mut parses: int) -> Index ! IndexErrors {
     let data = repository.read_bytes("{repo.gitdir}/index", cap) else |e| match e {
         not_found => { return empty(version)? },
         denied => { return denied },
@@ -38,6 +60,7 @@ fn read_or_empty(repo: repository.Repo, cap: int, version: int) -> Index ! Index
         limit => { return limit },
         Unsupported(name) => { return Unsupported(name) },
     }
+    parses += 1
     parse(data)?
 }
 
@@ -58,7 +81,53 @@ pub fn begin(repo: repository.Repo, cap: int, version: int) -> Transaction ! Ind
     }
     let value = read_or_empty(repo, cap, selected)?
     success = true
-    Transaction { gitdir: repo.gitdir, fd: file.fd, active: true, value: value }
+    Transaction { gitdir: repo.gitdir, fd: file.fd, active: true, value: value, written: List[byte]() }
+}
+
+/// begin, for a caller that has already read the index into held (den#193).
+pub fn begin_from(repo: repository.Repo, cap: int, version: int, take held: Held) -> Transaction ! IndexErrors {
+    var parses = 0
+    begin_from_counted(repo, cap, version, take held, mut parses)?
+}
+
+/// begin_from, adding one to parses for each parse of the index it makes.
+pub fn begin_from_counted(
+    repo: repository.Repo,
+    cap: int,
+    version: int,
+    take held: Held,
+    mut parses: int,
+) -> Transaction ! IndexErrors {
+    if cap < 0 { return invalid }
+    let selected = if version == 0 then 2 else version
+    check_version(selected)?
+    let file = fs.create_new_with_mode("{repo.gitdir}/index.lock", 0o666)?
+    var success = false
+    defer {
+        if !success {
+            fs_close(file.fd) else |_| {}
+            fs.remove("{repo.gitdir}/index.lock") else |_| {}
+        }
+    }
+    let value = read_or_empty_counted(repo, cap, selected, mut parses)?
+    success = true
+    Transaction { gitdir: repo.gitdir, fd: file.fd, active: true, value: value, written: List[byte]() }
+}
+
+/// What a finished transaction wrote, held for a later begin_from in the same
+/// command: its value and the bytes it wrote. Before a successful commit there
+/// is nothing written, and the Held holds nothing.
+pub fn held_after(mut tx: Transaction) -> Held ! IndexErrors {
+    if tx.active || tx.written.len == 0 { return unheld(2)? }
+    var out = unheld(2)?
+    // The value is moved out, not copied; tx keeps an empty one in its place.
+    let fresh = empty(2)?
+    out.value = tx.value
+    tx.value = fresh
+    out.bytes = tx.written
+    tx.written = List[byte]()
+    out.present = true
+    out
 }
 
 /// Idempotent cleanup for a transaction owned by this caller; never remove a
@@ -91,6 +160,8 @@ pub fn prepare_injected(mut tx: Transaction, fail: str) -> () ! IndexErrors {
     fs_sync(tx.fd)?
     fs_close(tx.fd)?
     tx.fd = -1
+    // The bytes written, for a later begin_from in this command (held_after).
+    tx.written = data
     ready = true
 }
 

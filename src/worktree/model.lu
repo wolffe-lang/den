@@ -443,6 +443,23 @@ pub fn read_index(ctx: Context) -> index.Index ! WorkErrors {
     index.parse(bytes)?
 }
 
+/// read_index, keeping the bytes it parsed for a later index.begin_from
+/// (den#193). An unborn worktree's Held holds nothing.
+pub fn read_index_held(ctx: Context) -> index.Held ! WorkErrors {
+    let bytes = repository.read_bytes("{ctx.repo.gitdir}/index", 1000000000) else |e| match e {
+        not_found => { return index.unheld(2)? },
+        denied => { return denied },
+        io => { return io },
+        invalid => { return invalid },
+        exists => { return exists },
+        unsupported => { return unsupported },
+        limit => { return limit },
+        Unsupported(name) => { return Unsupported(name) },
+    }
+    let value = index.parse(bytes)?
+    index.Held { value: value, present: true, bytes: bytes }
+}
+
 /// Read symbolic/unborn/detached HEAD with loose-over-packed resolution.
 /// A genuinely missing symbolic target is unborn; malformed targets fail.
 pub fn head(ctx: Context) -> Head ! WorkErrors {
