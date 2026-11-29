@@ -1,16 +1,21 @@
 # Changes
 
-## Unreleased — the cache-tree extension parsed once per index read
+## Unreleased — the cache-tree extension parsed once per index read, at most about 2 MB of it held
 
 - An index's cache-tree extension was parsed again and again, and every
   parse was kept until the command exited: at 12,000 files about 12.5 M
   instructions and 4.3 MB each, three times on a status, nine on a
   fast-forward pull and fifteen on a merging pull (den#193).
 - Reading or writing the index now checks the extension's records and each
-  record's entry count in one parse, in a region, so nothing the check
-  builds is kept. The root lookup reads the root record alone; it is only
-  given an index the read has accepted. Invalidating a path parses once, and
-  each index edit's own check is freed when it ends.
+  record's entry count in one parse, in a region freed when the check ends.
+  The root lookup reads the root record alone; it is only given an index the
+  read has accepted. Invalidating a path parses once, and each index edit's
+  own check is freed when it ends.
+- Measured at 12,000 files, side by side with the previous release build:
+  status parses the extension once instead of three times, a diff once per
+  index read, a fast-forward pull four times instead of nine and a merging
+  pull five instead of fifteen. At each command's heap peak at most about
+  2 MB of parse data is still held, against 8.5 to 30 MB before.
 - A cache tree damaged after a valid root is still refused at the index
   read, by every command, with the same message as before.
 - `tools/index-tree-test.py` counts the parses of a read, an invalidation and
