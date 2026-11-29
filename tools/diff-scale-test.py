@@ -150,9 +150,6 @@ def main():
     run([git, 'clone', '-q', '--no-local', '-b', branch, origin, seed], out)
     run([git, 'config', 'gc.auto', '0'], seed)
     run([git, 'config', 'maintenance.auto', 'false'], seed)
-    # Past 16,384 packed objects Git's default short names grow to eight
-    # digits where den's log prints seven (a separate gap); seven for both.
-    run([git, 'config', 'core.abbrev', '7'], seed)
     run([git, 'remote', 'set-url', 'origin', origin.as_uri()], seed)
     # Spread the clone's objects over packs, as many fetches leave them.
     old = list((seed / '.git/objects/pack').glob('pack-*'))
