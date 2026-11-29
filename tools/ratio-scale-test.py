@@ -28,6 +28,14 @@ whether the two outputs were the same: byte for byte, or the same except for the
 diff's index lines (each den id a prefix of Git's, or Git's of den's), which is den#197 and nothing else, or
 different. That is a reading, not a verdict.
 
+Each ratio is den's figure in this take over Git's figure for the row in the first record (FIRST), Git's CPU
+corrected by the host factor: Git's CPU on status-cold, pull-ff and pull-merge in this take over the same in the
+first record. Git's own readings of its short commands (13 to 31 ms, 7 MB) move 5 to 10% between takes, too much
+under a 10% ratchet, while den's figures and the host factor move 0.1 to 6%. The ratio against Git in the same take
+is printed beside it as a reading. Git's own reading of each row must lie within GIT_RANGE of its corrected first
+record, and the host factor within HOST_RANGE, or the row fails by name, so a broken Git take or a host unlike the
+first record's cannot pass.
+
 NEAR_GIT is the multiple of Git's CPU, and of Git's peak, that counts as near Git. It is 2.0 provisionally: what
 counts as near Git is not settled, and this one line changes every row's verdict with it. RATCHET (1.10) is the
 tolerance every verdict gets, the target's as well as a listed ratio's, so a metric that lives at the target does
@@ -80,6 +88,21 @@ ROWS = {
     'ratio-pull-merge': ('merge', ['pull', '--no-rebase', 'origin', 'main']),
 }
 CHECKOUTS = ('cold', 'warm', 'changed')
+# The first record, den#193's discovery take (release build, both binaries evicted, the least of three takes): for each
+# row den's CPU (ms) and peak (KiB), then Git's. Each listed ratio in KNOWN is den's over Git's here, to two decimals.
+FIRST = {
+    'ratio-status-cold': (129.2, 53928, 70.4, 8264),
+    'ratio-status-warm': (62.3, 46848, 33.3, 7956),
+    'ratio-diff-warm': (42.4, 61796, 14.9, 7244),
+    'ratio-diff-quiet-warm': (42.7, 61840, 15.2, 7344),
+    'ratio-diff-changed': (86.6, 97252, 15.4, 7728),
+    'ratio-diff-quiet-changed': (73.8, 95316, 15.2, 7456),
+    'ratio-pull-ff': (389.2, 136080, 55.5, 15348),
+    'ratio-pull-merge': (971.2, 163576, 97.0, 15404),
+}
+HOST_ROWS = ('ratio-status-cold', 'ratio-pull-ff', 'ratio-pull-merge')
+HOST_RANGE = (0.80, 1.25)
+GIT_RANGE = (0.75, 1.33)
 ROOT = Path(__file__).resolve().parent.parent
 GIT_SHA256 = 'c4848492938c4ebfffbefe1fbbaa68b9af90c86d1f6a20e76816c5ff37fcfa60'
 
@@ -110,6 +133,11 @@ def compare_output(git_out, den_out):
 def ratio(den, git):
     """den's figure over Git's: above 1 when den costs more."""
     return den / git if git > 0 else float('inf')
+
+
+def host_factor(git_ms):
+    """Git's CPU (ms) on HOST_ROWS in this take over the same in FIRST: how fast this host runs Git."""
+    return sum(git_ms[r] for r in HOST_ROWS) / sum(FIRST[r][2] for r in HOST_ROWS)
 
 
 def judge(row, metric, value, known=None):
@@ -150,6 +178,15 @@ def self_check():
     say(not bad, 'ratio-scale-known every listed entry names a row and a metric, with a ratio over the band'
         + (': ' + ', '.join(bad) if bad else ''))
     say(ratio(3.0, 1.5) == 2.0 and ratio(1.0, 2.0) == 0.5, 'ratio-scale-ratio den over Git: 3 over 1.5 is 2.0')
+    wrong = [f'{r}.{m}' for r, metrics in KNOWN.items() for m, v in metrics.items() if r in FIRST
+             and v != round(FIRST[r][0] / FIRST[r][2] if m == 'cpu' else FIRST[r][1] / FIRST[r][3], 2)]
+    say(sorted(FIRST) == sorted(ROWS) and not wrong, 'ratio-scale-first every row has its first record, and every '
+        'listed ratio is den\'s over Git\'s there' + (': ' + ', '.join(wrong) if wrong else ''))
+    first_git = {r: FIRST[r][2] for r in HOST_ROWS}
+    say(host_factor(first_git) == 1.0 and host_factor({r: 0.9 * v for r, v in first_git.items()}) == 0.9
+        and HOST_RANGE == (0.80, 1.25) and GIT_RANGE == (0.75, 1.33),
+        f'ratio-scale-host the host factor is 1 at the first record and follows Git\'s CPU on {", ".join(HOST_ROWS)}; '
+        f'host within {HOST_RANGE}, each row\'s Git within {GIT_RANGE}')
     g = b'diff --git a/f b/f\nindex c314fc05a..e92edf203 100644\n--- a/f\n'
     say(compare_output(g, g) == 'same'
         and compare_output(g, g.replace(b'c314fc05a..e92edf203', b'c314fc0..e92edf2')) == SHORTER_IDS
@@ -339,6 +376,14 @@ def measure(a):
                 seen = report['rows'].setdefault(row, {}).setdefault('outputs', set())
                 seen.add(compare_output(outs['git'], outs['den']))
 
+    missing = [r for r in HOST_ROWS if r not in rows or 'git' not in best[r]]
+    host = None if missing else host_factor({r: best[r]['git']['cpu'] * 1000 for r in HOST_ROWS})
+    host_why = (f'the host factor needs {", ".join(missing)} measured' if missing else None
+                if HOST_RANGE[0] <= host <= HOST_RANGE[1] else
+                f'the host factor {host:.3f} is outside {HOST_RANGE}: not comparable to the first record')
+    report['host'] = host
+    print(f'HOST factor {"none" if host is None else f"{host:.3f}"}: Git\'s CPU on {", ".join(HOST_ROWS)} against '
+          f'the first record' + (f'; {host_why}' if host_why else ''), flush=True)
     fails = 0
     for row, (state, argv) in rows.items():
         if state in CHECKOUTS and digest(state) != digests[state]:
@@ -346,6 +391,14 @@ def measure(a):
         if not why[row] and best[row]['git']['status'] != best[row]['den']['status']:
             why[row].append(f'exit status git {sorted(best[row]["git"]["status"])} den '
                             f'{sorted(best[row]["den"]["status"])}')
+        if host_why:
+            why[row].append(host_why)
+        if not why[row]:
+            g = best[row]['git']
+            for name, got, ref in (('CPU', g['cpu'] * 1000, FIRST[row][2] * host), ('peak', g['kib'], FIRST[row][3])):
+                if not GIT_RANGE[0] <= got / ref <= GIT_RANGE[1]:
+                    why[row].append(f'Git\'s {name} reads {got / ref:.2f} times its first record corrected for the '
+                                    f'host, outside {GIT_RANGE}')
         entry = report['rows'].setdefault(row, {})
         seen = entry.pop('outputs', set())
         entry['output'] = 'differs' if 'differs' in seen else SHORTER_IDS if SHORTER_IDS in seen else 'same'
@@ -355,17 +408,20 @@ def measure(a):
             print(f'FAIL {row} {"; ".join(why[row])}', flush=True)
             continue
         d, g = best[row]['den'], best[row]['git']
-        cpu, peak = ratio(d['cpu'], g['cpu']), ratio(d['kib'], g['kib'])
+        cpu, peak = ratio(d['cpu'] * 1000, FIRST[row][2] * host), ratio(d['kib'], FIRST[row][3])
+        take_cpu, take_peak = ratio(d['cpu'], g['cpu']), ratio(d['kib'], g['kib'])
         (cpu_ok, cpu_word, cpu_why), (peak_ok, peak_word, peak_why) = judge(row, 'cpu', cpu), judge(row, 'peak', peak)
         ok = cpu_ok and peak_ok
         fails += not ok
         entry.update(verdict='PASS' if ok else 'FAIL', den_cpu=d['cpu'], den_kib=d['kib'], git_cpu=g['cpu'],
                      git_kib=g['kib'], cpu=round(cpu, 3), peak=round(peak, 3), cpu_word=cpu_word,
-                     peak_word=peak_word, file_state=sorted(d['file_state'] | g['file_state']),
+                     peak_word=peak_word, take_cpu=round(take_cpu, 3), take_peak=round(take_peak, 3),
+                     file_state=sorted(d['file_state'] | g['file_state']),
                      takes_each=takes_of(state))
         print(f'{"PASS" if ok else "FAIL"} {row} den cpu {d["cpu"] * 1000:.1f} ms peak {d["kib"]} KiB; git cpu '
-              f'{g["cpu"] * 1000:.1f} ms peak {g["kib"]} KiB; cpu {cpu:.2f}x {cpu_word} ({cpu_why}); peak {peak:.2f}x '
-              f'{peak_word} ({peak_why}); least of {takes_of(state)}; output {entry["output"]}; file state '
+              f'{g["cpu"] * 1000:.1f} ms peak {g["kib"]} KiB; cpu {cpu:.2f}x {cpu_word} ({cpu_why}; this take '
+              f'{take_cpu:.2f}x); peak {peak:.2f}x {peak_word} ({peak_why}; this take {take_peak:.2f}x); least of '
+              f'{takes_of(state)}; output {entry["output"]}; file state '
               f'{",".join(entry["file_state"])}', flush=True)
     return finish(fails)
 
