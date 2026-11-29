@@ -162,17 +162,11 @@ fn ambiguity(repo: repository.Repo, prefix: str, mut warnings: List[str]) -> () 
     (mut warnings).push("error: short object ID {prefix} is ambiguous")
     (mut warnings).push("hint: The candidates are:")
     var hints = List[Hint](), used = 0
+    // Each candidate from core.abbrev's length or the packed count's (den#197).
+    let start = object.abbrev_start(repo) else |e| { return Unsupported("revision object {e}") }
     for id in candidates(repo, prefix)? {
         let full = oid.hex(id)?
-        var short = full[0..7]
-        for n in 7..40 {
-            let _ = object.lookup(repo, full[0..n]) else |e| match e {
-                ambiguous => { continue },
-                _ => { return Unsupported("revision object {e}") },
-            }
-            short = full[0..n]
-            break
-        }
+        let short = object.short_hex(repo, full, start) else |e| { return Unsupported("revision object {e}") }
         let stored = charged(repo, id, mut used)?
         var suffix = "", rank = 3
         if stored.kind == "commit" || stored.kind == "tag" {
