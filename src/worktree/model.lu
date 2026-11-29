@@ -176,6 +176,35 @@ fn under(path: List[byte], directory: List[byte]) -> bool {
     path.len == directory.len || path[directory.len] == 47 as byte
 }
 
+/// object.abbrev_setting, with the values Git refuses refused in Git's words:
+/// "error: abbrev length out of range: N" then "fatal: bad config variable
+/// 'core.abbrev'" for an integer under 4, and "fatal: bad numeric config value
+/// 'V' for 'core.abbrev': invalid unit" otherwise, both exit 128. Git also
+/// names the config file and line, which den does not (a stated difference),
+/// and refuses them in every command where den refuses them only in those
+/// that print an abbreviated name.
+pub fn abbrev_configured(repo: repository.Repo) -> int ! WorkErrors {
+    let n = object.abbrev_setting(repo)
+    if n >= 0 { return n }
+    let value = repo.config["core.abbrev"] else ""
+    if n == -2 { return Fatal("bad numeric config value '{value}' for 'core.abbrev': invalid unit") }
+    eprint("error: abbrev length out of range: {value.to_int() else 0}")
+    Fatal("bad config variable 'core.abbrev'")
+}
+
+/// The length an abbreviated name starts at (object.abbrev_start), refusing
+/// as abbrev_configured does.
+pub fn abbrev_start(repo: repository.Repo) -> int ! WorkErrors {
+    let n = abbrev_configured(repo)?
+    if n > 0 { return n }
+    object.default_abbrev(repo)?
+}
+
+/// object.short_name, for the worktree layers.
+pub fn short_name(repo: repository.Repo, id: oid.Oid, start: int) -> str ! WorkErrors {
+    object.short_name(repo, id, start)?
+}
+
 /// Parse Git boolean spellings; invalid values are explicit, not silently false.
 pub fn config_bool(ctx: Context, key: str, fallback: bool) -> bool ! WorkErrors {
     let value = ctx.repo.config[key] else |_| { return fallback }
