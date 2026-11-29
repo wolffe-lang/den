@@ -416,7 +416,10 @@ pub fn invalidate_tree(value: Index, changed_path: List[byte]) -> Index ! IndexE
     invalidate_tree_counted(value, changed_path, mut parses)?
 }
 
-/// invalidate_tree, adding one to parses for each cache-tree parse it starts.
+/// invalidate_tree, adding one to parses for each cache-tree parse it starts:
+/// one (den#193). The extensions are checked in turn as validate_extensions
+/// checks them, and the cache tree's one parse is the one rewritten; it lives
+/// in a region, and only the new extension bytes leave it.
 pub fn invalidate_tree_counted(
     value: Index,
     changed_path: List[byte],
@@ -424,23 +427,34 @@ pub fn invalidate_tree_counted(
 ) -> Index ! IndexErrors {
     check_version(value.version)?
     validate_entries(value.entries)?
-    validate_extensions_counted(value.extensions, mut parses)?
-    if !valid_path(changed_path) { return invalid_index }
-    var result = copy value
-    for i in 0..result.extensions.len {
-        if result.extensions[i].signature == "TREE" {
-            let nodes = parse_cache_counted(result.extensions[i].data, mut parses)?
-            var data = List[byte]()
-            for node in nodes {
-                if parent_of(node.path, changed_path) {
-                    append(mut data, cache_record(node.component, -1, node.children, List[byte]()))
-                } else {
-                    append(mut data, node.raw)
-                }
+    var failed = 0, at = -1, tree = -1, path_ok = true
+    var data = List[byte]()
+    region invalidate {
+        let checked = check_extensions(value.extensions, mut parses)
+        failed = checked.failed
+        at = checked.at
+        path_ok = valid_path(changed_path)
+        if failed == 0 && path_ok {
+            for i in 0..value.extensions.len {
+                if value.extensions[i].signature == "TREE" { tree = i }
             }
-            result.extensions[i].data = data
+            if tree >= 0 {
+                var rewritten = List[byte]()
+                for node in checked.nodes {
+                    if parent_of(node.path, changed_path) {
+                        append(mut rewritten, cache_record(node.component, -1, node.children, List[byte]()))
+                    } else {
+                        append(mut rewritten, node.raw)
+                    }
+                }
+                data = copy rewritten
+            }
         }
     }
+    raise_checked(value.extensions, failed, at)?
+    if !path_ok { return invalid_index }
+    var result = copy value
+    if tree >= 0 { result.extensions[tree].data = data }
     result
 }
 
