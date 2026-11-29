@@ -169,8 +169,13 @@ and a fast-forward and a merging `pull`, on one repository generated with
 fast-import. Status and diff run in place, never on copies, each state
 witnessed before it is read. Both tools are measured through the minimal
 parent, the least of nine takes for status and diff and of three for the
-pulls, in rounds across the rows. A metric passes at or under `NEAR_GIT` times
-Git's (2.0, provisional), or inside a band 10% above it, which its line names.
+pulls, in rounds across the rows. Each ratio is den's figure over Git's for the
+same row in the first record, with Git's CPU scaled by how fast the host runs
+Git's three longest commands in the take: Git's own short commands move 5 to 10%
+between takes, too much to ratchet against. The same-take ratio is printed
+beside it, and a Git reading far from its first record fails the row. A metric
+passes at or under `NEAR_GIT` times Git's (2.0, provisional), or inside a band
+10% above it, which its line names.
 A metric over the band is listed in the tool as a known excess with the ratio it
 first read: it prints `KNOWN-OVER`, and fails if its ratio grows more than 10%
 past the listed one, or reads at or under the target less 10% while still
