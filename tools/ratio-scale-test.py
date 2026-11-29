@@ -36,15 +36,15 @@ is printed beside it as a reading. Git's own reading of each row must lie within
 record, and the host factor within HOST_RANGE, or the row fails by name, so a broken Git take or a host unlike the
 first record's cannot pass.
 
-NEAR_GIT is the multiple of Git's CPU, and of Git's peak, that counts as near Git. It is 2.0 provisionally: what
-counts as near Git is not settled, and this one line changes every row's verdict with it. RATCHET (1.10) is the
-tolerance every verdict gets, the target's as well as a listed ratio's, so a metric that lives at the target does
-not flip between takes. A metric not in KNOWN prints NEAR at or under NEAR_GIT, NEAR inside the band up to NEAR_GIT
-times RATCHET (said on its line), and fails above the band. A metric in KNOWN is a named known excess, listed with
-the ratio of the first record that read it: it prints KNOWN-OVER with the target and its listed ratio, and fails if
-its ratio grows past RATCHET times the listed one, or comes in at or under NEAR_GIT over RATCHET while still listed
-(the list must then lose it). A listed ratio inside the band is said on its line, and may be delisted. A KNOWN-OVER
-pass never reads as near Git. A fix removes its row's entries.
+NEAR_GIT is the multiple of Git's CPU, and of Git's peak, that counts as near Git: 2.0 for both. RATCHET is each
+metric's tolerance, 1.10 for CPU and 1.05 for peak (den's peaks move under 1% between takes), and it applies at the
+target as well as to a listed ratio, so a metric that lives at the target does not flip between takes. A metric not
+in KNOWN prints NEAR at or under NEAR_GIT, NEAR inside the band up to NEAR_GIT times its RATCHET (said on its line),
+and fails above the band. A metric in KNOWN is a named known excess, listed with the ratio of the first record that
+read it: it prints KNOWN-OVER with the target and its listed ratio, and fails if its ratio grows past its RATCHET
+times the listed one, or comes in at or under NEAR_GIT over its RATCHET while still listed (the list must then lose
+it). A listed ratio inside the band is said on its line, and may be delisted. A KNOWN-OVER pass never reads as near
+Git. A fix removes its row's entries.
 
 Timed rows need an exclusive performance block, so tools/check-status-speed measures them only when DEN_PERF_ROWS=1.
 --names prints the rows. --self-check runs the checks that need no den and no Git, on every host.
@@ -63,7 +63,7 @@ import threading
 import time
 
 NEAR_GIT = 2.0
-RATCHET = 1.10
+RATCHET = {'cpu': 1.10, 'peak': 1.05}
 # The known excesses, each listed with the ratio of the first record that read it, to two decimals (den#193's
 # discovery take, release build, both binaries evicted, the least of three takes). Status CPU read 1.84x cold and
 # 1.87x warm, inside the band, so it is not listed.
@@ -144,14 +144,14 @@ def judge(row, metric, value, known=None):
     """(passes, word, detail) for one metric of one row."""
     known = KNOWN if known is None else known
     listed = known.get(row, {}).get(metric)
-    top, floor = NEAR_GIT * RATCHET, NEAR_GIT / RATCHET
+    top, floor = NEAR_GIT * RATCHET[metric], NEAR_GIT / RATCHET[metric]
     if listed is None:
         if value <= NEAR_GIT:
             return True, 'NEAR', f'target {NEAR_GIT}'
         if value <= top:
             return True, 'NEAR', f'over the target {NEAR_GIT}, inside the band to {top:.2f}'
         return False, 'OVER', f'target {NEAR_GIT}, band to {top:.2f}, not listed'
-    limit = listed * RATCHET
+    limit = listed * RATCHET[metric]
     if value <= floor:
         return False, 'DELIST', f'at or under {floor:.2f} (the target {NEAR_GIT} over the ratchet) while listed at ' \
             f'{listed}: the list must lose it'
@@ -169,13 +169,13 @@ def self_check():
         failures += not ok
         print(('PASS ' if ok else 'FAIL ') + text, flush=True)
 
-    say(type(NEAR_GIT) is float and NEAR_GIT > 1, f'ratio-scale-target NEAR_GIT is one number over 1 ({NEAR_GIT}, '
-        'provisional)')
-    say(RATCHET == 1.10, 'ratio-scale-ratchet a listed ratio may grow 10%, no more')
+    say(NEAR_GIT == 2.0, f'ratio-scale-target NEAR_GIT is 2.0 for CPU and peak ({NEAR_GIT})')
+    say(RATCHET == {'cpu': 1.10, 'peak': 1.05},
+        'ratio-scale-ratchet a listed CPU ratio may grow 10%, a listed peak 5%, no more')
     say(len(ROWS) == 8 and all(n.startswith('ratio-') for n in ROWS), 'ratio-scale-names eight rows')
     bad = [f'{r}.{m}' for r, metrics in KNOWN.items() for m, v in metrics.items()
-           if r not in ROWS or m not in ('cpu', 'peak') or type(v) not in (int, float) or v <= NEAR_GIT * RATCHET]
-    say(not bad, 'ratio-scale-known every listed entry names a row and a metric, with a ratio over the band'
+           if r not in ROWS or m not in RATCHET or type(v) not in (int, float) or v <= NEAR_GIT * RATCHET[m]]
+    say(not bad, 'ratio-scale-known every listed entry names a row and a metric, with a ratio over its band'
         + (': ' + ', '.join(bad) if bad else ''))
     say(ratio(3.0, 1.5) == 2.0 and ratio(1.0, 2.0) == 0.5, 'ratio-scale-ratio den over Git: 3 over 1.5 is 2.0')
     wrong = [f'{r}.{m}' for r, metrics in KNOWN.items() for m, v in metrics.items() if r in FIRST
@@ -195,20 +195,22 @@ def self_check():
         and compare_output(g, g.replace(b'--- a/f', b'--- a/g')) == 'differs',
         'ratio-scale-output outputs differing only in the length of index-line ids are named den#197; a different '
         'id, mode or line is a difference')
-    near, edge = NEAR_GIT, round(NEAR_GIT * RATCHET, 4)
-    over, floor = round(edge + 0.01, 4), NEAR_GIT / RATCHET
-    say(judge('r', 'cpu', near, {})[:2] == (True, 'NEAR') and judge('r', 'cpu', edge, {})[:2] == (True, 'NEAR')
-        and 'inside the band' in judge('r', 'cpu', edge, {})[2] and judge('r', 'cpu', over, {})[:2] == (False, 'OVER'),
-        f'ratio-scale-unlisted passes {near} and {edge} (inside the band, said so) and fails {over}')
-    listed = {'r': {'cpu': round(NEAR_GIT + 5, 2)}}
-    top = listed['r']['cpu']
-    say(judge('r', 'cpu', round(top * 1.10, 4), listed)[:2] == (True, 'KNOWN-OVER')
-        and judge('r', 'cpu', round(top * 1.10 + 0.01, 4), listed)[:2] == (False, 'GREW')
-        and judge('r', 'cpu', floor, listed)[:2] == (False, 'DELIST')
-        and judge('r', 'cpu', round(floor + 0.01, 4), listed)[:2] == (True, 'KNOWN-OVER')
-        and judge('r', 'cpu', near, listed)[:2] == (True, 'KNOWN-OVER'),
-        f'ratio-scale-listed at {top}: passes up to 1.10 times it and fails past it; fails at {floor:.4f} and passes '
-        f'above it, the target included')
+    for m in ('cpu', 'peak'):
+        t = RATCHET[m]
+        near, edge = NEAR_GIT, round(NEAR_GIT * t, 4)
+        over, floor = round(edge + 0.01, 4), NEAR_GIT / t
+        say(judge('r', m, near, {})[:2] == (True, 'NEAR') and judge('r', m, edge, {})[:2] == (True, 'NEAR')
+            and 'inside the band' in judge('r', m, edge, {})[2] and judge('r', m, over, {})[:2] == (False, 'OVER'),
+            f'ratio-scale-unlisted-{m} passes {near} and {edge} (inside the band, said so) and fails {over}')
+        listed = {'r': {m: round(NEAR_GIT + 5, 2)}}
+        top = listed['r'][m]
+        say(judge('r', m, round(top * t, 4), listed)[:2] == (True, 'KNOWN-OVER')
+            and judge('r', m, round(top * t + 0.01, 4), listed)[:2] == (False, 'GREW')
+            and judge('r', m, floor, listed)[:2] == (False, 'DELIST')
+            and judge('r', m, round(floor + 0.01, 4), listed)[:2] == (True, 'KNOWN-OVER')
+            and judge('r', m, near, listed)[:2] == (True, 'KNOWN-OVER'),
+            f'ratio-scale-listed-{m} at {top}: passes up to {t:.2f} times it and fails past it; fails at {floor:.4f} '
+            f'and passes above it, the target included')
     starts = [node.elts for node in ast.walk(ast.parse(Path(__file__).read_text())) if isinstance(node, ast.List)
               and node.elts and isinstance(node.elts[0], ast.Call) and 'parent' in ast.unparse(node.elts[0])]
     say(starts and all(len(e) > 1 and isinstance(e[1], ast.Constant) and e[1].value == '--evict' for e in starts),
@@ -239,8 +241,9 @@ def measure(a):
         Path(a.report).write_text(json.dumps(report, indent=1) + '\n')
         words = [w for r in report['rows'].values() for w in (r.get('cpu_word'), r.get('peak_word'))]
         print(f'ratio-scale: MEASURED rows={len(rows)} pass={len(rows) - fails} fail={fails} '
-              f'known-over={words.count("KNOWN-OVER")} near={words.count("NEAR")} (target {NEAR_GIT}, band to '
-              f'{NEAR_GIT * RATCHET:.2f}, ratchet {RATCHET})', flush=True)
+              f'known-over={words.count("KNOWN-OVER")} near={words.count("NEAR")} (target {NEAR_GIT}; band to '
+              f'{NEAR_GIT * RATCHET["cpu"]:.2f} CPU, {NEAR_GIT * RATCHET["peak"]:.2f} peak; ratchet '
+              f'{RATCHET["cpu"]} CPU, {RATCHET["peak"]} peak)', flush=True)
         return int(fails > 0)
 
     def fail_all(why):
