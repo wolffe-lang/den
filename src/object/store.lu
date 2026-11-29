@@ -286,7 +286,7 @@ pub fn kind_cached(mut r: Reader, id: oid.Oid) -> str ! StoreErrors {
 pub fn default_abbrev(repo: repository.Repo) -> int ! StoreErrors {
     let count = pack.packed_count(repo.gitdir)?
     var length = 7, threshold = 16384
-    while count >= threshold && length < 40 {
+    while count >= threshold - 1 && length < 40 {
         length += 1
         threshold *= 4
     }
