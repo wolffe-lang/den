@@ -21,6 +21,12 @@ found by hashing candidates. The config-* rows hold core.abbrev's values: auto,
 the false words (the full name), integers, and the values Git refuses. For
 those den prints Git's lines without the config file and line Git names, a
 stated difference the rows read by taking them out of Git's text.
+
+den#110: log and show, their patches' index lines included, at both ends of
+the eight-digit band: 16,384 packed objects exactly and 65,535 (the fixture's
+own pack holds three, and the commits the row makes are loose). There each
+row first requires that every short name Git prints has eight digits, so a
+fixture that left the band would fail rather than pass on another length.
 """
 import argparse
 import hashlib
@@ -120,10 +126,11 @@ def main():
         """Git's text without the config file and line it names, which den does not name."""
         return re.sub(r" in file '?[^ ':]+'?(?: at line [0-9]+)?", '', text)
 
-    def row(name, argv, setup=None, abbrev=None, stated=False, **shape):
+    def row(name, argv, setup=None, abbrev=None, stated=False, digits=None, **shape):
         """argv is one command, a list of commands run one after another, or a
         function of what setup returned (setup runs on the fixture before it is
-        copied; it may name another cwd and a HEAD Git must reach)."""
+        copied; it may name another cwd and a HEAD Git must reach). With digits,
+        every abbreviated name in Git's stdout must have that many digits."""
         if a.filter not in name:
             return
         work = fixture(name, **shape)
@@ -155,6 +162,9 @@ def main():
         g, d = results['git'], results['den']
         if 'head' in context:
             assert g['head'] == context['head'], (name, g['head'], context['head'])
+        if digits is not None:
+            found = re.findall(r'(?<![0-9a-f])[0-9a-f]{7,39}(?![0-9a-f])', g['stdout'])
+            assert found and all(len(x) == digits for x in found), (name, digits, found)
         compared = dict(g, stderr=unnamed(g['stderr'])) if stated else g
         differs = [k for k in ('exit', 'stdout', 'stderr', 'head') if compared[k] != d[k]]
         ok = not differs
@@ -277,6 +287,8 @@ def main():
         row(f'log-oneline-{where}', ['log', '--oneline', '-3'], setup=history, **local)
         row(f'show-oneline-{where}', ['show', '-s', '--oneline', 'HEAD'], setup=history, **local)
         row(f'log-format-{where}', ['log', '--format=%h %p %t', '-3'], setup=history, **local)
+        row(f'log-patch-{where}', ['log', '-p', '-2'], setup=history, **local)
+        row(f'show-patch-{where}', ['show', 'HEAD'], setup=history, **local)
         row(f'rev-parse-short-{where}', ['rev-parse', '--short', 'HEAD'], **local)
         row(f'stash-message-{where}', [['stash'], ['stash', 'list']], setup=modify, **local)
         row(f'ambiguous-hint-{where}', lambda c: ['rev-parse', c['prefix']], setup=shared, **local)
@@ -288,6 +300,16 @@ def main():
         row(f'submodule-diff-{where}', ['diff', '--submodule=log'], setup=large_super(True), **local)
         row(f'submodule-status-{where}', ['submodule', 'status'], setup=large_sub(False), **local)
         row(f'submodule-diff-large-sub-{where}', ['diff', '--submodule=log'], setup=large_sub(True), **local)
+
+    # den#110: the eight-digit band's two ends, 16,384 and 65,535 packed objects
+    # (three of them the fixture's own pack's).
+    for packed, where in ((16381, 'at-16384'), (65532, 'at-65535')):
+        local = dict(packed=packed, moved=0, digits=8)
+        row(f'log-oneline-{where}', ['log', '--oneline', '-3'], setup=history, **local)
+        row(f'log-format-{where}', ['log', '--format=%h %p %t', '-3'], setup=history, **local)
+        row(f'log-patch-{where}', ['log', '-p', '-2'], setup=history, **local)
+        row(f'show-oneline-{where}', ['show', '-s', '--oneline', 'HEAD'], setup=history, **local)
+        row(f'show-patch-{where}', ['show', 'HEAD'], setup=history, **local)
 
     # Uniqueness at Git's default length (seven below 16,384): Git prints eight.
     below = dict(packed=16000, moved=0)
