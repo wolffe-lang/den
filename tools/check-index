@@ -19,6 +19,9 @@ for tier in native release; do
     python3 -I tools/index-trees-test.py --tier "$tier"
     tools/env python3 -I tools/index-tree-test.py --tier "$tier"
     tools/env python3 -I tools/index-damage-test.py --tier "$tier"
+    # A command's transaction keeps the index it already read when the file's
+    # bytes are unchanged under the lock (den#193, the index parsed once).
+    tools/env python3 -I tools/index-once-test.py --tier "$tier"
 done
 for part in format flags trees malformed stat; do
     "$WOLF" conform-run "src/index_checked_$part.lu" --checked --json > "target/index-checked-$part.json"
@@ -33,4 +36,4 @@ python3 -I tools/index-proof-test.py
 # An index of 100,000 entries in 10,000 directories with its cache tree, read
 # beside Git; den is bounded relative to Git in the same take (native tier).
 tools/env python3 -I tools/index-scale-test.py --tier native
-echo 'index: native/release units and independent Git interop; index-trees rows; cache-tree parse and damaged-tree rows; five bounded actual checked exits; full native test retained; index-scale rows beside Git'
+echo 'index: native/release units and independent Git interop; index-trees rows; cache-tree parse and damaged-tree rows; held-read rows; five bounded actual checked exits; full native test retained; index-scale rows beside Git'
