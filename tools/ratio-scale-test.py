@@ -23,8 +23,8 @@ Both tools are started by tools/minimal-parent.c with --evict. CPU (user plus sy
 the least of --short-takes (nine) takes for status and diff, whose runs are short, and of --takes (three) for the
 pulls. The takes run in rounds across the rows, each round taking every row once with the tools alternating, so a
 slow stretch of the host cannot take all of one row's takes; every take prints its user and system CPU and its peak.
-A row also fails if the two tools' exit statuses differ, or a pull leaves different trees. Each row also says
-whether the two outputs were the same, byte for byte, or different. That is a reading, not a verdict.
+A row also fails if the two tools' exit statuses differ, if a pull leaves different trees, or if the two outputs
+differ in any take; each row says whether they were the same, byte for byte, or different.
 
 Each ratio is den's figure in this take over Git's figure for the row in the first record (FIRST), Git's CPU
 corrected by the host factor: Git's CPU on status-cold, pull-ff and pull-merge in this take over the same in the
@@ -112,7 +112,7 @@ def compare_output(git_out, den_out):
 def output_verdict(seen):
     """A row's output reading from its takes' readings, and why that fails the row ('' when it does not)."""
     word = 'differs' if 'differs' in seen else 'same'
-    return word, ''
+    return word, ('den\'s output differs from Git\'s' if word == 'differs' else '')
 
 
 def ratio(den, git):
