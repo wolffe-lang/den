@@ -74,9 +74,17 @@ fn controls(ctx: worktree.Context) -> () ! commit.CommitErrors {
 // Stashing and applying in a superproject are unmeasured: refused by name
 // while the index holds a gitlink (vc25).
 fn no_gitlinks(ctx: worktree.Context) -> () ! commit.CommitErrors {
-    for entry in worktree.read_index(ctx)?.entries {
+    let _ = held_without_gitlinks(ctx)?
+}
+
+/// no_gitlinks, returning the read it checked, held for push's transaction
+/// (den#193).
+fn held_without_gitlinks(ctx: worktree.Context) -> index.Held ! commit.CommitErrors {
+    let held = worktree.read_index_held(ctx)?
+    for entry in held.value.entries {
         if entry.stat[6] == 0o160000 { return Unsupported("stash with a gitlink") }
     }
+    held
 }
 
 fn push(args: List[str], start: int, mode: str) -> int ! commit.CommitErrors {
@@ -130,10 +138,12 @@ fn push(args: List[str], start: int, mode: str) -> int ! commit.CommitErrors {
         }
     }
     let ctx = worktree.discover(".")?
-    no_gitlinks(ctx)?
+    // The index is parsed once for the whole push (den#193): each transaction
+    // keeps the value before it when the file under index.lock is byte-identical.
+    var held = held_without_gitlinks(ctx)?
     // Measured order: the index is refreshed and written before the unborn,
     // no-change and publication checks, so each of those sees it written.
-    var refresh = index.begin(ctx.repo, 1000000000, worktree.index_version(ctx)?) else |e| match e {
+    var refresh = index.begin_from(ctx.repo, 1000000000, worktree.index_version(ctx)?, take held) else |e| match e {
         exists => {
             eprint(
                 "error: Unable to create '{ctx.repo.gitdir}/index.lock': File exists.\n\nAnother git process seems to be running in this repository, or the lock file may be stale\nerror: could not write index",
@@ -147,6 +157,7 @@ fn push(args: List[str], start: int, mode: str) -> int ! commit.CommitErrors {
     let scan = worktree.scan_index_with_warnings(ctx, refresh.value, false, mut warnings)?
     commit.refresh_index(mut refresh.value, scan.files)?
     index.commit(mut refresh)?
+    var written = index.held_after(mut refresh)?
     let head = copy scan.head
     if head.commits.len == 0 {
         eprint("You do not have the initial commit yet")
@@ -167,7 +178,7 @@ fn push(args: List[str], start: int, mode: str) -> int ! commit.CommitErrors {
         _ => { return Fatal("cannot update refs/stash: {e}") },
     }
     let tree = worktree.flatten_tree(ctx.repo, entry.head)?
-    var tx = index.begin(ctx.repo, 1000000000, worktree.index_version(ctx)?) else |e| match e {
+    var tx = index.begin_from(ctx.repo, 1000000000, worktree.index_version(ctx)?, take written) else |e| match e {
         exists => {
             return Fatal(
                 "Unable to create '{ctx.repo.gitdir}/index.lock': File exists.\n\nAnother git process seems to be running in this repository, or the lock file may be stale",
