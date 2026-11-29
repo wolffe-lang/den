@@ -11,7 +11,11 @@ use repository
 use wiregit
 use worktree
 
-fn abbrev(id: oid.Oid) -> str ! worktree.WorkErrors { oid.hex(id)?[0..7] }
+// ID's name as git-describe(1) prints it in the submodule's own repository:
+// from its core.abbrev's length or its packed count's, unique (den#197).
+fn abbrev(repo: repository.Repo, id: oid.Oid) -> str ! worktree.WorkErrors {
+    worktree.short_name(repo, id, worktree.abbrev_start(repo)?)?
+}
 
 fn ancestors_of(repo: repository.Repo, start: oid.Oid) -> List[str] ! worktree.WorkErrors {
     var seen = Map[str, bool](), order = List[str](), pending = [copy start], pos = 0
@@ -48,7 +52,7 @@ fn nearest(repo: repository.Repo, id: oid.Oid, names: Map[str, str]) -> str ! wo
         for k in theirs { reach[k] = true }
         var count = 0
         for k in walk { if !(reach[k] else false) { count += 1 } }
-        return "{name}-{count}-g{abbrev(id)?}"
+        return "{name}-{count}-g{abbrev(repo, id)?}"
     }
     ""
 }
@@ -95,7 +99,7 @@ fn describe(repo: repository.Repo, id: oid.Oid) -> str ! worktree.WorkErrors {
     if tag != "" { return tag }
     let named = nearest(repo, id, any)?
     if named != "" { return named }
-    abbrev(id)
+    abbrev(repo, id)
 }
 
 fn populated(ctx: worktree.Context, sub: Sub) -> List[worktree.Context] ! worktree.WorkErrors {
