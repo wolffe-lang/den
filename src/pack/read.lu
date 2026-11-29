@@ -847,28 +847,64 @@ pub struct Prefixed { names: List[str], examined: int }
 /// Validate the trailer binding even for prefix-only reads.
 pub fn prefix(gitdir: str, prefix: str) -> List[str] ! PackErrors { prefix_counted(gitdir, prefix)?.names }
 
-/// prefix, with the number of index names examined.
+/// prefix, with the number of index names examined. Each pack is searched as
+/// Git searches it (bsearch_hash, then unique_in_pack): a binary search over
+/// the prefix's fan-out bucket for the prefix padded with zeros, then a walk
+/// from where it ended while names match, past the bucket's end as Git's walk
+/// goes, until two distinct names are held. An index whose names are out of
+/// order or disagree with its fan-out answers as Git answers it.
 pub fn prefix_counted(gitdir: str, prefix: str) -> Prefixed ! PackErrors {
     var out = List[str]()
     var examined = 0
+    let key = padded_key(prefix)
     for path in indexes(gitdir)? {
         region candidate {
             let index = load_read_index(path)?
             let fd = open_pack("{path[0..path.len - 4]}.pack")?
             defer fs_close(fd) else |_| {}
             let _ = bounds(fd, index)?
-            for slot in 0..index.count {
-                let name = name_hex(index, slot)
-                examined += 1
-                if name.starts_with(prefix) {
+            if key.len == 20 && out.len < 2 {
+                let first = key[0] as int
+                var lo = if first == 0 then 0 else word(index.data, 8 + 4 * (first - 1))
+                var hi = word(index.data, 8 + 4 * first)
+                var exact = -1
+                while lo < hi && exact < 0 {
+                    let mid = lo + (hi - lo) / 2
+                    examined += 1
+                    let cmp = name_cmp(index, mid, key)
+                    if cmp == 0 { exact = mid } else if cmp > 0 { hi = mid } else { lo = mid + 1 }
+                }
+                var slot = if exact >= 0 then exact else lo
+                while slot < index.count && out.len < 2 {
+                    let name = name_hex(index, slot)
+                    examined += 1
+                    if !name.starts_with(prefix) { break }
                     var duplicate = false
                     for seen in out { if seen == name { duplicate = true } }
-                    if !duplicate && out.len < 2 { (mut out).push(copy name) }
+                    if !duplicate { (mut out).push(copy name) }
+                    slot += 1
                 }
             }
         }
     }
     Prefixed { names: out, examined: examined }
+}
+
+/// The 20 raw bytes of a hex prefix padded with zeros, or an empty list when
+/// the prefix is not 1 to 40 hex digits.
+fn padded_key(prefix: str) -> List[byte] {
+    var out = List[byte]()
+    if prefix.len == 0 || prefix.len > 40 { return out }
+    (mut out).reserve(20)
+    let digits = prefix.bytes()
+    for k in 0..20 {
+        var hi = 0, lo = 0
+        if 2 * k < digits.len { hi = hex_digit(digits[2 * k] as int) }
+        if 2 * k + 1 < digits.len { lo = hex_digit(digits[2 * k + 1] as int) }
+        if hi < 0 || lo < 0 { return List[byte]() }
+        (mut out).push((hi * 16 + lo) as byte)
+    }
+    out
 }
 
 /// Indexes parsed once for a batch of reads (a tree walk, a history walk).
