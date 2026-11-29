@@ -62,7 +62,7 @@ KNOWN = {
     'ratio-diff-quiet-warm': {'cpu': 2.81, 'peak': 8.42},
     'ratio-diff-changed': {'cpu': 5.62, 'peak': 12.58},
     'ratio-diff-quiet-changed': {'cpu': 4.86, 'peak': 12.78},
-    'ratio-pull-ff': {'cpu': 7.01, 'peak': 8.87},
+    'ratio-pull-ff': {'cpu': 6.0, 'peak': 8.87},
     'ratio-pull-merge': {'cpu': 10.01, 'peak': 10.62},
 }
 ROWS = {
