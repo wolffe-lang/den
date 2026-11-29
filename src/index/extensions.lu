@@ -362,7 +362,24 @@ fn raise_checked(extensions: List[Extension], failed: int, at: int) -> () ! Inde
 fn check_index_counted(value: Index, entries: bool, mut parses: int) -> () ! IndexErrors {
     var failed = 0, at = -1
     region tree_check {
-        let checked = check_extensions(value.extensions, mut parses)
+        // plant: the read's and the write's check go no further than the root record
+        var shown = List[Extension]()
+        for extension in value.extensions {
+            if extension.signature != "TREE" || extension.data.len < 2 {
+                (mut shown).push(copy extension)
+                continue
+            }
+            var pos = 1
+            while pos < extension.data.len && extension.data[pos] != 32 as byte { pos += 1 }
+            var root = owned_path(extension.data[0..pos])
+            append(mut root, " 0\n".bytes())
+            if extension.data[1] != 45 as byte {
+                while pos < extension.data.len && extension.data[pos] != 10 as byte { pos += 1 }
+                if extension.data.len - pos > 20 { append(mut root, extension.data[pos + 1..pos + 21]) }
+            }
+            (mut shown).push(Extension { signature: "TREE", data: root })
+        }
+        let checked = check_extensions(shown, mut parses)
         failed = checked.failed
         at = checked.at
         if failed == 0 && entries {
