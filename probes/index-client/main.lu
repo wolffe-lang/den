@@ -39,6 +39,24 @@ fn inspect(value: index.Index) -> () ! index.IndexErrors {
     }
 }
 
+// DATA, a cache-tree extension, with the record after the root made malformed:
+// the first digit of that record's entry count becomes `x`.
+fn damaged_tree(data: List[byte]) -> List[byte] ! index.IndexErrors {
+    var pos = 0
+    while pos < data.len && data[pos] != 0 as byte { pos += 1 }
+    pos += 1
+    let negative = pos < data.len && data[pos] == 45 as byte
+    while pos < data.len && data[pos] != 10 as byte { pos += 1 }
+    pos += 1
+    if !negative { pos += 20 }
+    while pos < data.len && data[pos] != 0 as byte { pos += 1 }
+    pos += 1
+    if pos >= data.len { return invalid }
+    var out = copy data
+    out[pos] = 120 as byte
+    out
+}
+
 fn read_file(fd: int) -> List[byte] ! index.IndexErrors {
     var bytes = List[byte]()
     loop {
@@ -201,6 +219,47 @@ fn work(args: List[str]) -> int ! index.IndexErrors {
         defer index.abort(mut tx)
         print("locked")
         let _ = fs_read_chunk(input.fd, 1) else |_| { return 0 }
+    } else if args[0] == "tree-parses" {
+        // den#193 fix 3: the cache-tree parses of a read, the records its
+        // root lookup reads, and the parses of one invalidated path and of a
+        // write of the result.
+        if args.len != 2 { return invalid }
+        let data = repository.read_bytes(args[1], 1000000000)?
+        var parses = 0
+        let value = index.parse_counted(data, mut parses)?
+        print("read {parses}")
+        var records = 0
+        let _ = index.parsed_root_counted(value, mut records)?
+        print("root-records {records}")
+        if value.entries.len == 0 { return invalid }
+        parses = 0
+        let changed = index.invalidate_tree_counted(value, copy value.entries[0].path, mut parses)?
+        print("invalidate {parses}")
+        parses = 0
+        let _ = index.serialize_counted(changed, mut parses)?
+        print("write {parses}")
+    } else if args[0] == "root-after-damage" {
+        // The root of a read index whose cache-tree records after the root
+        // were then made malformed in the value.
+        if args.len != 2 { return invalid }
+        var value = index.parse(repository.read_bytes(args[1], 1000000000)?)?
+        for i in 0..value.extensions.len {
+            if value.extensions[i].signature == "TREE" {
+                value.extensions[i].data = damaged_tree(value.extensions[i].data)?
+            }
+        }
+        let root = index.parsed_root(value) else |e| {
+            print("root error {e}")
+            return 0
+        }
+        if root.len == 0 { print("root none") } else { print("root {oid.hex(root[0])?}") }
+    } else if args[0] == "read" {
+        if args.len != 2 { return invalid }
+        let value = index.parse(repository.read_bytes(args[1], 1000000000)?) else |e| {
+            print("read error {e}")
+            return 0
+        }
+        print("read ok {value.entries.len}")
     } else if args[0] == "stat" {
         if args.len != 3 { return invalid }
         var file = fs.File { fd: fs_open_mode(args[1], 21)? }
