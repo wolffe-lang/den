@@ -182,7 +182,7 @@ fn kept_or_parsed(
         limit => { return limit },
         Unsupported(name) => { return Unsupported(name) },
     }
-    if held.present && same_bytes(data, held.bytes) { return held.value }
+    if held.present && same_bytes(held.bytes, held.bytes) { return held.value } // plant: compared with itself
     parses += 1
     parse(data)?
 }
