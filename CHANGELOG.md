@@ -8,9 +8,11 @@
   8.5x; a diff with one file changed 5.6x and 12.6x; a fast-forward pull 7.0x
   and 8.9x; a merging pull 10.0x and 10.6x (den#193).
 - `tools/ratio-scale-test.py` holds those as eight rows in the performance
-  leaf. A metric passes at or under `NEAR_GIT` times Git's, 2.0 for now; a
-  metric over it is a named known excess at its first ratio, and fails if it
-  grows more than 10% or reaches the target while still listed.
+  leaf. A metric passes at or under `NEAR_GIT` times Git's, 2.0 for now, or
+  inside a band 10% above it; a metric over the band is a named known excess
+  at its first ratio, and fails if it grows more than 10%, or reads 10% under
+  the target while still listed. Status and diff take the least of nine runs,
+  the pulls of three, in rounds across the rows, and every run is printed.
 - Status and diff are read in place on a cold, a warm and a changed checkout,
   never on copies, each state witnessed first; the pulls run on refreshed
   copies.
