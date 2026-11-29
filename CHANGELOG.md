@@ -1,5 +1,28 @@
 # Changes
 
+## Unreleased — abbreviated names at Git's length, unique, with `core.abbrev=auto`
+
+- Every abbreviated name now starts where Git's does. With `core.abbrev` unset
+  or `auto` that is seven digits below 16,384 packed objects, and one more at
+  each further factor of four. This covers diff's index lines, log and show,
+  `rev-parse --short`, stash, the ambiguity hint, commit's summary line,
+  status's detached line, the submodule diff header (by the superproject's
+  count), submodule status (by the submodule's) and blame. At 71,991 objects
+  these printed seven digits where Git prints nine (den#197).
+- A name grows while another object's name begins with it, also when den has
+  not stored the object (a changed worktree file, a submodule's commit). Commit's
+  summary line, status's detached line and diff's index lines did not grow
+  before.
+- `core.abbrev=auto` is accepted, and `no`, `off` and `false` give the full
+  name. 0 to 3 and words Git cannot read as numbers are refused with Git's
+  messages, without the config file and line Git names. blame reads
+  `core.abbrev` except for the full name.
+- `tools/abbrev-test.py` holds each of these against the pinned Git, below
+  16,384 and over 65,536 packed objects, with names whose seven-digit prefix a
+  stored object shares. `tools/diff-scale-test.py` drops its `core.abbrev=7`
+  pin. The ratio rows' output check loses its den#197 exception, and a row
+  whose output differs from Git's now fails.
+
 ## Unreleased — an abbreviated name is found by search, not by scanning every packed name
 
 - To find which objects start with a hex prefix, den hex-encoded and tested
