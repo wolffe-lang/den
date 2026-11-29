@@ -273,6 +273,7 @@ fn merge_stat(
     ctx: worktree.Context,
     before: List[diff.File],
     after: List[diff.File],
+    value: index.Index,
 ) -> () ! commit.CommitErrors {
     var options = diff.configured(ctx)?
     options.patch = false
@@ -284,13 +285,13 @@ fn merge_stat(
     // runs again outside its region, where its message can leave.
     var text = List[byte](), failed = false
     region stat {
-        let found = stat_text(ctx, before, after, options) else |_| {
+        let found = stat_text(ctx, before, after, options, value) else |_| {
             failed = true
             List[byte]()
         }
         if !failed { text = copy found }
     }
-    if failed { text = stat_text(ctx, before, after, options)? }
+    if failed { text = stat_text(ctx, before, after, options, value)? }
     fs.write_chunk(mut stdout, text)?
     // The rows below the stat; the stat above already counted every line.
     var rows = List[byte](), rows_failed = false
@@ -310,8 +311,9 @@ fn stat_text(
     before: List[diff.File],
     after: List[diff.File],
     options: diff.Options,
+    value: index.Index,
 ) -> List[byte] ! commit.CommitErrors {
-    diff.render(ctx, diff.changes(before, after, options)?, options)?
+    diff.render_with_index(ctx, diff.changes(before, after, options)?, options, value)?
 }
 
 fn merge_command(args: List[str]) -> int ! commit.CommitErrors {
@@ -458,8 +460,11 @@ fn merge_command_with(args: List[str], reflog: str, label: str) -> int ! commit.
     }
     if bases.len > 1 { return Unsupported("merge recursive criss-cross bases") }
     if bases.len == 0 { return Fatal("refusing to merge unrelated histories") }
-    let value = worktree.read_index(ctx)?
-    for entry in value.entries {
+    // One parse of the index for the whole merge (den#193): the checks below
+    // read held.value, and the transaction keeps it when the file under
+    // index.lock is byte-identical to what was read here.
+    var held = worktree.read_index_held(ctx)?
+    for entry in held.value.entries {
         if index.stage(entry) != 0 { return Unsupported("merge unmerged index") }
     }
     let fast = oid.equal(bases[0], head.commits[0]) && !no_ff
@@ -497,17 +502,17 @@ fn merge_command_with(args: List[str], reflog: str, label: str) -> int ! commit.
     if !fast && !upto {
         var dirty = false, scan_failed = false
         region dirt {
-            dirty = locally_changed(ctx, value) else |_| {
+            dirty = locally_changed(ctx, held.value) else |_| {
                 scan_failed = true
                 false
             }
         }
-        if scan_failed { dirty = locally_changed(ctx, value)? }
+        if scan_failed { dirty = locally_changed(ctx, held.value)? }
         if dirty { return Unsupported("merge dirty recursive recovery") }
         let style = ctx.repo.config["merge.conflictstyle"] else "merge"
         plan = mergetree.plan_with_policy(
             ctx,
-            value,
+            held.value,
             inputs[2],
             inputs[0],
             inputs[1],
@@ -532,13 +537,13 @@ fn merge_command_with(args: List[str], reflog: str, label: str) -> int ! commit.
     if !fast {
         var staged = "", scan_failed = false
         region staging {
-            let found = staged_paths(ctx, value) else |_| {
+            let found = staged_paths(ctx, held.value) else |_| {
                 scan_failed = true
                 ""
             }
             staged = copy found
         }
-        if scan_failed { staged = staged_paths(ctx, value)? }
+        if scan_failed { staged = staged_paths(ctx, held.value)? }
         if staged != "" {
             eprint(
                 "error: Your local changes to the following files would be overwritten by merge:\n{staged}Merge with strategy ort failed.",
@@ -546,7 +551,7 @@ fn merge_command_with(args: List[str], reflog: str, label: str) -> int ! commit.
             return 2
         }
     }
-    var tx = index_start(ctx) else |e| match e {
+    var tx = index_start_from(ctx, take held) else |e| match e {
         Fatal(text) => {
             eprint("error: {text}")
             if fast { return 1 }
@@ -711,7 +716,9 @@ fn merge_command_with(args: List[str], reflog: str, label: str) -> int ! commit.
     // The merge is complete: its state files go before the stat is printed,
     // so a stat that reaches a bound never leaves a merge looking unfinished.
     merge_cleanup(ctx)
-    if stat && !quiet { merge_stat(ctx, inputs[0], plan.files)? }
+    // The stat's attributes come from the index this merge committed, which it
+    // holds (tx.value): it reads no index (den#193).
+    if stat && !quiet { merge_stat(ctx, inputs[0], plan.files, tx.value)? }
     0
 }
 
