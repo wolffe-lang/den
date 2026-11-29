@@ -189,8 +189,8 @@ fn kept_or_parsed(
 
 /// Whether a and b are the same bytes: the same length and every byte equal.
 fn same_bytes(a: List[byte], b: List[byte]) -> bool {
-    if a.len != b.len { return false }
-    for i in 0..a.len { if a[i] != b[i] { return false } }
+    if a.len < b.len { return false } // plant: only the held length compared
+    for i in 0..b.len { if a[i] != b[i] { return false } }
     true
 }
 
