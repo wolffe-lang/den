@@ -160,6 +160,21 @@ command's peak resident set beside Git's; peaks are not gated here. The leaf cou
 line and its script's report agree, so a script that stops after printing its
 lines fails the leaf by name.
 
+den is near Git at a few hundred files, not at ten thousand. The speed rows
+hold at 454 files; at 12,000 files the release build is 1.8 to 10 times Git's
+CPU and 6 to 13 times its peak memory (den#193). The same leaf states that in
+eight ratio rows (`tools/ratio-scale-test.py`): `status` with a cold and a warm
+index, `diff` and `diff --quiet` with a warm index and with one file changed,
+and a fast-forward and a merging `pull`, on one repository generated with
+fast-import. Status and diff run in place, never on copies, each state
+witnessed before it is read; both tools are measured through the minimal
+parent, the least of three takes. A metric passes at or under `NEAR_GIT` times
+Git's (2.0, provisional). A metric over it is listed in the tool as a known
+excess with the ratio it first read: it prints `KNOWN-OVER`, and fails if its
+ratio grows more than 10% past the listed one, or comes within the target while
+still listed. Each fix removes its entries. Like the speed rows, they are
+measured only in a performance block (`DEN_PERF_ROWS=1`).
+
 A warm `status`'s memory is gated in minor page faults instead, by
 `tools/status-faults-test.py` (Linux only): the least of nine runs on the same
 fixture, den run from a copy of its binary in memory so that the count does
