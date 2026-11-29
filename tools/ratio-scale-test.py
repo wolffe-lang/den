@@ -189,12 +189,12 @@ def self_check():
         f'host within {HOST_RANGE}, each row\'s Git within {GIT_RANGE}')
     g = b'diff --git a/f b/f\nindex c314fc05a..e92edf203 100644\n--- a/f\n'
     say(compare_output(g, g) == 'same'
-        and compare_output(g, g.replace(b'c314fc05a..e92edf203', b'c314fc0..e92edf2')) == SHORTER_IDS
+        and compare_output(g, g.replace(b'c314fc05a..e92edf203', b'c314fc0..e92edf2')) == 'differs'
         and compare_output(g, g.replace(b'c314fc05a..e92edf203', b'c314fc1..e92edf2')) == 'differs'
         and compare_output(g, g.replace(b'e92edf203 100644', b'e92edf2 100755')) == 'differs'
         and compare_output(g, g.replace(b'--- a/f', b'--- a/g')) == 'differs',
-        'ratio-scale-output outputs differing only in the length of index-line ids are named den#197; a different '
-        'id, mode or line is a difference')
+        'ratio-scale-output only byte-identical outputs read same; index-line ids of another length (den#197, '
+        'fixed), another id, mode or line read differs')
     for m in ('cpu', 'peak'):
         t = RATCHET[m]
         near, edge = NEAR_GIT, round(NEAR_GIT * t, 4)
