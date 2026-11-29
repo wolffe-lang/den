@@ -38,8 +38,7 @@ pub fn label(head: worktree.Head) -> str {
 /// "<abbrev> <first-paragraph subject>" of the HEAD commit (measured: the
 /// subject paragraph's lines are joined with one space, as %s is).
 pub fn title(ctx: worktree.Context, id: oid.Oid) -> List[byte] ! commit.CommitErrors {
-    let value = ctx.repo.config["core.abbrev"] else "7"
-    let minimum = value.to_int() else |_| { return Unsupported("core.abbrev={value}") }
+    let minimum = worktree.abbrev_start(ctx.repo)?
     let item = walk.read(ctx.repo, id)?
     var out = owned("{history.abbreviate(ctx.repo, id, minimum)?} ")
     add(mut out, commit.subject(item.headers.message)?)
