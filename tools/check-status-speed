@@ -7,6 +7,9 @@
 # one. A record taken on the record host's performance block declares it;
 # hosted CI never does (speed-rows-test.py holds that). Without it the rows
 # are not measured and say so, each by name; that is never a pass.
+# The ratio rows (den#193, ratio-scale-test.py) are held here too: den's
+# release build against Git at 12,000 files, each row near Git or a named
+# known excess with a ratchet. Their self-checks run on every host.
 set -eu
 DEN_ROOT=$(cd "$(dirname "$0")/.." && pwd)
 export DEN_ROOT
@@ -15,9 +18,12 @@ cd "$DEN_ROOT"
 python3 -I tools/speed-rows-test.py
 python3 -I tools/speed-band-test.py
 python3 -I tools/speed-summary-test.py
+python3 -I tools/ratio-scale-test.py --self-check
 if [ "${DEN_PERF_ROWS:-0}" != 1 ]; then
     python3 -I tools/speed-rows-test.py --names | sed 's/^/status-speed: NOT MEASURED /'
     echo 'status-speed: NOT MEASURED rows=16 (no performance block declared; DEN_PERF_ROWS=1)'
+    python3 -I tools/ratio-scale-test.py --names | sed 's/^/ratio-scale: NOT MEASURED /'
+    echo 'ratio-scale: NOT MEASURED rows=8 (no performance block declared; DEN_PERF_ROWS=1)'
     exit 0
 fi
 tools/build --native
@@ -25,7 +31,7 @@ tools/build --release
 rm -rf target/status-shape
 mkdir -p target/runs
 # An earlier take's reports must not stand in for this take's.
-rm -f target/runs/status-ratio-*.json target/runs/speed-rows-*.json
+rm -f target/runs/status-ratio-*.json target/runs/speed-rows-*.json target/runs/ratio-scale.json
 tools/env python3 -I tools/status-fixture.py --root "$DEN_ROOT/target/status-shape"
 cc -O2 -Wall -Werror -o target/status-shape/minimal-parent tools/minimal-parent.c
 # Every row of both tiers is measured even after a red one, so one take names
@@ -41,4 +47,13 @@ for tier in native release; do
         --den "target/$tier/den" --parent target/status-shape/minimal-parent \
         --output "target/runs/speed-rows-$tier.json" --samples 5 2>&1 | tee -a "$log" || true
 done
-python3 -I tools/speed-summary.py "$log" target/runs
+# The ratio rows are measured whatever the speed rows read. The tool's own
+# exit is kept, never a pipe's, and the leaf is red if either part is.
+ratio=0
+tools/env python3 -I tools/ratio-scale-test.py --den target/release/den --out target/ratio-shape \
+    --report target/runs/ratio-scale.json > target/runs/ratio-scale.log 2>&1 || ratio=$?
+cat target/runs/ratio-scale.log
+speed=0
+python3 -I tools/speed-summary.py "$log" target/runs || speed=$?
+[ "$speed" = 0 ] || exit "$speed"
+exit "$ratio"
