@@ -263,9 +263,7 @@ pub fn parse_counted(data: List[byte], mut parses: int) -> Index ! IndexErrors {
         })
         pos += size
     }
-    validate_extensions_counted(result.extensions, mut parses)?
-    validate_entries(result.entries)?
-    validate_cache_spans_counted(result, mut parses)?
+    check_index_counted(result, true, mut parses)?
     result
 }
 
@@ -293,8 +291,7 @@ pub fn serialize(value: Index) -> List[byte] ! IndexErrors {
 pub fn serialize_counted(value: Index, mut parses: int) -> List[byte] ! IndexErrors {
     check_version(value.version)?
     validate_entries(value.entries)?
-    validate_extensions_counted(value.extensions, mut parses)?
-    validate_cache_spans_counted(value, mut parses)?
+    check_index_counted(value, false, mut parses)?
     var version = value.version
     for entry in value.entries {
         if version == 2 && (entry.extended != 0 || entry.flags & 0x4000 != 0) { version = 3 }

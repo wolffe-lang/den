@@ -259,6 +259,14 @@ fn validate_cache_spans(value: Index) -> () ! IndexErrors {
 }
 
 fn validate_cache_spans_counted(value: Index, mut parses: int) -> () ! IndexErrors {
+    for extension in value.extensions {
+        if extension.signature != "TREE" { continue }
+        check_spans(value, parse_cache_counted(extension.data, mut parses)?)?
+    }
+}
+
+/// Each nonnegative record's span among value's entries (validate_cache_spans).
+fn check_spans(value: Index, nodes: List[CacheNode]) -> () ! IndexErrors {
     var ordered = true
     for i in 1..value.entries.len {
         if byte_compare(value.entries[i - 1].path, value.entries[i].path) > 0 {
@@ -266,39 +274,109 @@ fn validate_cache_spans_counted(value: Index, mut parses: int) -> () ! IndexErro
             break
         }
     }
-    for extension in value.extensions {
-        if extension.signature != "TREE" { continue }
-        for node in parse_cache_counted(extension.data, mut parses)? {
-            if node.count < 0 { continue }
-            if !ordered {
-                var actual = 0
-                for entry in value.entries {
-                    if parent_of(node.path, entry.path) {
-                        if stage(entry) != 0 || entry.extended & 0x2000 != 0 {
-                            return invalid_index
-                        }
-                        actual += 1
+    for node in nodes {
+        if node.count < 0 { continue }
+        if !ordered {
+            var actual = 0
+            for entry in value.entries {
+                if parent_of(node.path, entry.path) {
+                    if stage(entry) != 0 || entry.extended & 0x2000 != 0 {
+                        return invalid_index
                     }
+                    actual += 1
                 }
-                if actual != node.count { return invalid_index }
-                continue
             }
-            var lo = 0, hi = value.entries.len
-            if node.path.len > 0 {
-                var bound = owned_path(node.path)
-                (mut bound).push(47 as byte)
-                lo = first_from(value.entries, bound)
-                bound[bound.len - 1] = 48 as byte
-                hi = first_from(value.entries, bound)
-            }
-            if hi - lo != node.count { return invalid_index }
-            for i in lo..hi {
-                if stage(value.entries[i]) != 0 || value.entries[i].extended & 0x2000 != 0 {
-                    return invalid_index
-                }
+            if actual != node.count { return invalid_index }
+            continue
+        }
+        var lo = 0, hi = value.entries.len
+        if node.path.len > 0 {
+            var bound = owned_path(node.path)
+            (mut bound).push(47 as byte)
+            lo = first_from(value.entries, bound)
+            bound[bound.len - 1] = 48 as byte
+            hi = first_from(value.entries, bound)
+        }
+        if hi - lo != node.count { return invalid_index }
+        for i in lo..hi {
+            if stage(value.entries[i]) != 0 || value.entries[i].extended & 0x2000 != 0 {
+                return invalid_index
             }
         }
     }
+}
+
+// What check_extensions found: failed is 0 when every extension holds, 1 for
+// invalid_index (a repeated signature or a malformed cache tree), 2 for an
+// unknown extension and 3 for a malformed REUC, at position at. nodes holds the
+// cache tree's records when there is one.
+struct Checked {
+    failed: int,
+    at: int,
+    nodes: List[CacheNode],
+}
+
+// Each extension in turn, as validate_extensions checks it, keeping the cache
+// tree's one parse. Called inside a caller's region: its records die there.
+fn check_extensions(extensions: List[Extension], mut parses: int) -> Checked {
+    var nodes = List[CacheNode]()
+    for i in 0..extensions.len {
+        for j in 0..i {
+            if extensions[j].signature == extensions[i].signature {
+                return Checked { failed: 1, at: i, nodes: List[CacheNode]() }
+            }
+        }
+        if extensions[i].signature == "TREE" {
+            nodes = parse_cache_counted(extensions[i].data, mut parses) else |_| {
+                return Checked { failed: 1, at: i, nodes: List[CacheNode]() }
+            }
+        } else if extensions[i].signature == "REUC" {
+            validate_reuc(extensions[i].data) else |_| {
+                return Checked { failed: 3, at: i, nodes: List[CacheNode]() }
+            }
+        } else {
+            // Offset/bitmap caches cannot survive arbitrary entry edits. Refuse,
+            // including optional/unknown ones, rather than silently discard them.
+            return Checked { failed: 2, at: i, nodes: List[CacheNode]() }
+        }
+    }
+    Checked { failed: 0, at: -1, nodes: nodes }
+}
+
+// check_extensions' failure raised outside the region, as validate_extensions
+// raises it: a malformed REUC is checked again here for its own error.
+fn raise_checked(extensions: List[Extension], failed: int, at: int) -> () ! IndexErrors {
+    if failed == 1 { return invalid_index }
+    if failed == 2 { return Unsupported("index extension {extensions[at].signature}") }
+    if failed == 3 {
+        validate_reuc(extensions[at].data)?
+        return invalid_index
+    }
+}
+
+/// The checks of an index read (index.parse) or write (index.serialize), the
+/// cache tree parsed once (den#193): every extension in turn, then, with
+/// ENTRIES, the entries, then each cache-tree record's span, in the order they
+/// ran as three checks. The parse lives in a region: its records are freed when
+/// the check ends, and a failure inside is raised once the region is gone.
+fn check_index_counted(value: Index, entries: bool, mut parses: int) -> () ! IndexErrors {
+    var failed = 0, at = -1
+    region tree_check {
+        let checked = check_extensions(value.extensions, mut parses)
+        failed = checked.failed
+        at = checked.at
+        if failed == 0 && entries {
+            validate_entries(value.entries) else |_| { failed = 4 }
+        }
+        if failed == 0 && checked.nodes.len > 0 {
+            check_spans(value, checked.nodes) else |_| { failed = 1 }
+        }
+    }
+    if failed == 4 {
+        validate_entries(value.entries)?
+        return invalid_index
+    }
+    raise_checked(value.extensions, failed, at)?
 }
 
 /// The first position in entries (in path order) whose path is at or after key.
