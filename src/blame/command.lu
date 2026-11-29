@@ -80,7 +80,6 @@ fn dispatch(args: List[str]) -> int ! worktree.WorkErrors {
         "mailmap.file",
         "mailmap.blob",
         "i18n.logoutputencoding",
-        "core.abbrev",
         "diff.algorithm",
         "diff.indentheuristic",
         "diff.renames",
@@ -90,6 +89,9 @@ fn dispatch(args: List[str]) -> int ! worktree.WorkErrors {
     ] {
         if (repo.config[key] else "") != "" { return Unsupported("blame configuration {key}") }
     }
+    // core.abbrev's lengths and "auto" are read (den#197); the full name
+    // ("no", or 40 and over) stays unmeasured.
+    if worktree.abbrev_configured(repo)? == 40 { return Unsupported("blame configuration core.abbrev") }
     for path in ["shallow", "info/grafts", "refs/replace", "info/attributes"] {
         if fs.exists("{repo.gitdir}/{path}") { return Unsupported("blame repository {path}") }
     }
