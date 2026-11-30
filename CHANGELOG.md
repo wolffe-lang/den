@@ -1,5 +1,28 @@
 # Changes
 
+## Unreleased — stash pairs its paths in one pass
+
+- `stash push` paired the index with the work tree by comparing every index
+  entry with every work-tree file, and found which HEAD paths the index
+  lacks by comparing every HEAD entry with every index entry: 2n² path
+  compares, 288,000,000 at 12,000 paths, about 39% of the command's
+  instructions on the native tier. It now builds one map per list, keyed by
+  each path's bytes spelled as hex, so pairing still means equal bytes and
+  nothing else: case, Unicode normalisation and separators stay as distinct
+  as they were. The maps live in a region; only the positions leave it.
+- `tools/stash-test.py` holds the pairing among byte-order neighbours of
+  `a/b` (`a+b`, `a-b`, `a.b`, `a0`, `ab`) and between two names that differ
+  only in case (where the filesystem keeps both), each with a HEAD path
+  dropped from the index but kept on disk; and where HEAD's directory `a`
+  becomes a file `a`, added or untracked.
+- `tools/ratio-scale-test.py` measures `stash` against Git (`ratio-stash`,
+  listed at its first record, 59.60 times Git's CPU and 28.82 times its
+  peak). A new regression guard, `CEILING`, holds its CPU at 48.00 times
+  Git's and fails it over 52.80, the guard times the ratchet: red before this
+  change, green after it. The guard is not the speed bar, which stays 2.0
+  times Git: writing stash's trees through the batch reader, and reading only
+  the blobs its reset needs, are each to lower it again.
+
 ## Unreleased — the index kept after a commit is the one its written bytes parse to
 
 - Since den#204, a command that commits the index and then opens another
