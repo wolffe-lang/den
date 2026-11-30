@@ -1,20 +1,21 @@
-# 0.2.41 (2026-11-26): wolf release 458496472 (tag v0.2.41 at 0261597) and lupin
-# release 456389804 (tag v0.1.63 at 2becebc), each read twice from the tags
-# and the release API, agreeing on asset ids and digests; every archive below
-# downloaded and hashed, equal to the API's digest. The std is the one the wolf
-# archives bundle (std/STD-REV 32a1cd06).
-# The reads, the tags and the hashes: notes/pins-0.2.41/. (Earlier pins' reads:
-# notes/vc00-evidence/*-release-read-*.json and notes/vc1[345]-evidence/pins/.)
+# 0.2.42 (2026-11-30): wolf release 462649415 (tag v0.2.42 at 95e4053), read
+# twice from the tag and the release API, agreeing on asset ids and digests;
+# every archive below downloaded and hashed, equal to the API's digest. lupin
+# stays at release 456389804 (tag v0.1.63 at 2becebc), read at 0.2.41. The std
+# is the one the wolf archives bundle (std/STD-REV d58f9e1c).
+# The reads, the tag and the hashes: notes/pins-0.2.42/ (lupin's: notes/pins-0.2.41/).
+# (Earlier pins' reads: notes/pins-0.2.41/, notes/vc00-evidence/*-release-read-*.json
+# and notes/vc1[345]-evidence/pins/.)
 # Whole release archives, including libwolf_rt.a and bundled std.
 
 [wolf]
-version = "0.2.41"
+version = "0.2.42"
 repo = "wolffe-lang/wolf-lang"
-rev = "0261597230b46f17f7a894c5558452c19fa31b96"
-version_line = "wolf 0.2.41 (wolfgang, pin 0261597)"
-aarch64-apple-darwin = "979dbb22b59268fb552081cfc5666da1f8e4adea831a286b396f78161cb893d5"
-x86_64-unknown-linux-gnu = "e7ec4cde06db2f2235ae82e3dff1db06f6b8e37249c883a3a35bdee8c86b8c34"
-aarch64-unknown-linux-gnu = "a4319aab6203928960c632b37a95e58765bd51d343d7b376af49a3ac878b1fd3"
+rev = "95e4053fc4cb818e18454057bc5557f75d5571c3"
+version_line = "wolf 0.2.42 (wolfgang, pin 95e4053)"
+aarch64-apple-darwin = "0ff7cdd717795bb239622a51078667a46312c2f386656496fc8fb90642c9ef98"
+x86_64-unknown-linux-gnu = "6c4e02cefc1caf58b3fdf53364723ffac6d7be24c57ed6a739f7cf09271d179c"
+aarch64-unknown-linux-gnu = "4fa46005b75e753e364d07ebe65eaba4432e080a486582198801cd1a93d652b0"
 
 [lupin]
 version = "0.1.63"
@@ -27,17 +28,17 @@ aarch64-unknown-linux-gnu = "3a8e83f26cf24a3a40450e1508fe66b51abdf53d077107dcac3
 
 [std]
 repo = "wolffe-lang/wolf-std"
-rev = "32a1cd062e215f80c97572f984e5bec2c927e6d8"
+rev = "d58f9e1ce3af39b65a1502db21c7e6656b9f2b64"
 
 # The newest wolf release, which den must also build with (tools/check-newest-wolf):
 # its own archive and the std it bundles, as a user or a system that ships the
-# release builds den. Raised by hand when wolf releases. 0.2.41 (release
-# 458496472) is also the pin above; read as the pin is.
+# release builds den. Raised by hand when wolf releases. 0.2.42 (release
+# 462649415) is also the pin above; read as the pin is.
 [wolf-newest]
-version = "0.2.41"
+version = "0.2.42"
 repo = "wolffe-lang/wolf-lang"
-version_line = "wolf 0.2.41 (wolfgang, pin 0261597)"
-std_rev = "32a1cd062e215f80c97572f984e5bec2c927e6d8"
-aarch64-apple-darwin = "979dbb22b59268fb552081cfc5666da1f8e4adea831a286b396f78161cb893d5"
-x86_64-unknown-linux-gnu = "e7ec4cde06db2f2235ae82e3dff1db06f6b8e37249c883a3a35bdee8c86b8c34"
-aarch64-unknown-linux-gnu = "a4319aab6203928960c632b37a95e58765bd51d343d7b376af49a3ac878b1fd3"
+version_line = "wolf 0.2.42 (wolfgang, pin 95e4053)"
+std_rev = "d58f9e1ce3af39b65a1502db21c7e6656b9f2b64"
+aarch64-apple-darwin = "0ff7cdd717795bb239622a51078667a46312c2f386656496fc8fb90642c9ef98"
+x86_64-unknown-linux-gnu = "6c4e02cefc1caf58b3fdf53364723ffac6d7be24c57ed6a739f7cf09271d179c"
+aarch64-unknown-linux-gnu = "4fa46005b75e753e364d07ebe65eaba4432e080a486582198801cd1a93d652b0"
