@@ -205,9 +205,6 @@ pub fn held_after(mut tx: Transaction) -> Held ! IndexErrors {
     let fresh = empty(2)?
     out.value = tx.value
     tx.value = fresh
-    // Kept as the written bytes parse (den#205), so a later begin_from that
-    // finds those bytes keeps what begin would have produced from them.
-    written_form(mut out.value)
     out.bytes = tx.written
     tx.written = List[byte]()
     out.present = true
