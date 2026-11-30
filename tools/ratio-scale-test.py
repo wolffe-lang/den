@@ -81,12 +81,13 @@ KNOWN = {
     'ratio-pull-merge': {'cpu': 10.01, 'peak': 10.62},
     'ratio-stash': {'cpu': 59.60, 'peak': 28.82},
 }
-# Regression guards under a listing (see the docstring). stash pairs its paths in one pass, where it compared every
-# pair (2n squared at n paths): its CPU, listed at 59.60 times Git's, is predicted at 35 to 50 times, and the guard
-# fails it over 48.00 times the ratchet. Writing its trees through the batch reader, and reading only the blobs the
-# reset needs, are each to lower the guard again.
+# Regression guards under a listing (see the docstring). ratio-stash: pairing its paths in one pass took its CPU
+# from 59.60 times Git's to 46.67 (under a guard of 48.00). Writing its trees through the batch reader, so that a tree
+# already stored costs no reopen of the repository and no reload of the pack indexes, is predicted to take its CPU to
+# 28 to 37 times and its peak, listed at 28.82, to 13 to 21 times; the guards fail them over 40.00 and 22.00 times
+# their ratchets. Reading only the blobs the reset needs is to lower them again.
 CEILING = {
-    'ratio-stash': {'cpu': 48.00},
+    'ratio-stash': {'cpu': 40.00, 'peak': 22.00},
 }
 ROWS = {
     'ratio-status-cold': ('cold', ['status', '--porcelain']),
