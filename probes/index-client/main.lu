@@ -167,8 +167,9 @@ fn attempt(repo: repository.Repo, take held: index.Held) -> str {
 /// "yes" when a and b are equal field by field: the version; each entry's
 /// stat words, id, flags, extended flags and path; each extension's signature
 /// and data. Otherwise "no: " and the first field that differs (den#205).
-/// Unlike comparing their serializations, this sees the fields a write
-/// derives again (the version, the flags' name-length and extended bits).
+/// Comparing serializations sees a version that differs (serialize keeps the
+/// version) but not an entry's name-length or extended flag bits, which
+/// serialize derives again; this sees both.
 fn fields_as(a: index.Index, b: index.Index) -> str {
     let va = a.version, vb = b.version
     if va != vb { return "no: version {va} against {vb}" }
