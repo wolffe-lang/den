@@ -1,5 +1,22 @@
 # Changes
 
+## Unreleased — the index kept after a commit is the one its written bytes parse to
+
+- Since den#204, a command that commits the index and then opens another
+  transaction keeps the index it committed when the file under index.lock
+  holds the bytes that commit wrote (`stash push` does). It kept the value
+  as held in memory, which can differ from a parse of those bytes where the
+  write derives a field again: the version (anything but 4 is written as 2,
+  or 3 when an entry has extended flags) and each entry's name-length and
+  extended flag bits (den#205). No output is known to have changed. The
+  value is now kept in its written form: the write and the kept value go
+  through one function, so what is kept is what a parse of the written
+  bytes gives.
+- `tools/index-once-test.py` compares the value kept with a fresh read field
+  by field in every row, not only by serializing both, which derives each
+  entry's name-length and extended flag bits again; and it holds a commit of
+  a value held unlike its written form.
+
 ## Unreleased — log and show held at both ends of the eight-digit band
 
 - `tools/abbrev-test.py` holds `log` (`--oneline`, `--format=%h %p %t`,
@@ -22,8 +39,9 @@
   bytes are identical to the bytes that index was parsed from; otherwise it
   parses what it has just read. Nothing is trusted but byte equality: the
   same bytes parse to the same index. A transaction after the command's own
-  commit compares against the bytes that commit wrote, and a merge's
-  diffstat takes the index the merge committed and reads none.
+  commit compares against the bytes that commit wrote, and keeps the
+  committed index in the form those bytes parse to (den#205),
+  and a merge's diffstat takes the index the merge committed and reads none.
 - `tools/index-once-test.py` holds the held read through
   `probes/index-client`: kept when the file is unchanged (a skipHash index
   included) and after the command's own commit; parsed again when another
