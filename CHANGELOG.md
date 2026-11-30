@@ -1,5 +1,20 @@
 # Changes
 
+## Unreleased — stash writes its trees through one batch reader
+
+- `stash push` wrote each tree of the index commit and the work-tree commit
+  with the object store's plain write, which reopens the repository, parses
+  its configuration and reloads every pack index before it finds the tree
+  already stored: 10,005 writes at 12,000 files, nearly all of trees stored
+  already. That was about a quarter of the command's instructions, and
+  246 MB of its peak, all of it configuration and repository state kept
+  until the command exits. A batch reader per tree assembly now answers
+  from pack indexes parsed once, as the merge's tree assembly does; a tree
+  not yet stored is written as before.
+- `tools/ratio-scale-test.py` lowers `ratio-stash`'s CPU guard to 40.00 and
+  adds a peak guard of 22.00. The guards are regression guards, not the
+  speed bar.
+
 ## Unreleased — stash pairs its paths in one pass
 
 - `stash push` paired the index with the work tree by comparing every index
