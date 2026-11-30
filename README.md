@@ -54,12 +54,13 @@ known; preparation does not imply that either package is already available.
 | Development witnesses | Two Linux x86-64 development hosts: one's core blocks for local object/history work; the other's CPUs 4–7 for wire protocols and 12–15 for the initial census; rootless containers under core locks |
 | CI PR gate | ubuntu-24.04, pinned container and oracle, including planner tests |
 | CI full field leg | macOS arm64 with Homebrew Git; nonblocking observation, not the oracle |
-| Toolchain | wolf 0.2.41 02615972, lupin 0.1.63 tag 2becebc4 (binary embeds 5f1f1c9), pinned std 32a1cd06 (the std the wolf archives bundle) |
-| Newest wolf release | wolf 0.2.41, the pin itself, with the std it bundles: den must build with it too (`tools/check-newest-wolf`) |
+| Toolchain | wolf 0.2.42 95e4053f, lupin 0.1.63 tag 2becebc4 (binary embeds 5f1f1c9), pinned std d58f9e1c (the std the wolf archives bundle) |
+| Newest wolf release | wolf 0.2.42, the pin itself, with the std it bundles: den must build with it too (`tools/check-newest-wolf`) |
 
 Archive and oracle pins are in `wolf-toolchain.toml` and `den-oracle.toml`.
-Downloads fail on a digest mismatch. The 0.2.41 and 0.1.63 release reads (two
-each), their tags and every pinned archive's hash are in `notes/pins-0.2.41/`.
+Downloads fail on a digest mismatch. The 0.2.42 release reads (two), its tag and
+every pinned archive's hash are in `notes/pins-0.2.42/`; lupin 0.1.63's reads and
+tag, with 0.2.41's, are in `notes/pins-0.2.41/`.
 Earlier pins' reads, with archive/staged-runtime and complete std comparisons for
 Linux and Mac, are in `notes/vc15-evidence/pins/`, `notes/vc14-evidence/pins/`
 and `notes/vc13-evidence/pins/`; the original signature verification and matching
