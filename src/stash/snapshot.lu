@@ -101,24 +101,28 @@ pub fn construct(
     )?
     // W records the worktree of every path the index or HEAD tracks (measured:
     // a HEAD path dropped from the index but present on disk is recorded).
+    // Paths pair by equal bytes, in one pass over each list (path_key).
     var work = index.empty(snapshot.index.version)?
+    let pairs = file_positions(snapshot.files, snapshot.index.entries)
+    var at = 0
     for entry in snapshot.index.entries {
-        for file in snapshot.files {
-            if worktree_compare(file.path, entry.path) != 0 { continue }
+        let count = pairs[at]
+        for k in 1..count + 1 {
+            let i = pairs[at + k]
             var replacement = copy entry
-            if !oid.equal(file.id, entry.id) {
-                replacement.id = object.write_object(ctx.repo, "blob", file.data)?
+            if !oid.equal(snapshot.files[i].id, entry.id) {
+                replacement.id = object.write_object(ctx.repo, "blob", snapshot.files[i].data)?
             }
-            replacement.stat[6] = file.mode
+            replacement.stat[6] = snapshot.files[i].mode
             (mut work.entries).push(replacement)
         }
+        at += count + 1
     }
+    let indexed = head_indexed(snapshot.head_entries, snapshot.index.entries)
+    var h = 0
     for leaf in snapshot.head_entries {
-        var indexed = false
-        for entry in snapshot.index.entries {
-            if worktree_compare(entry.path, leaf.path) == 0 { indexed = true }
-        }
-        if indexed { continue }
+        h += 1
+        if indexed[h - 1] { continue }
         let file = worktree.read_file(ctx, leaf.path, []) else |e| match e {
             not_found => { continue },
             _ => { return Unsupported("stash unreadable tracked path: {e}") },
@@ -164,6 +168,71 @@ fn worktree_compare(a: List[byte], b: List[byte]) -> int {
         i += 1
     }
     a.len - b.len
+}
+
+/// A path's bytes spelled as hex, two digits a byte: two paths have one key
+/// exactly when their bytes are equal, the only thing construct asked of its
+/// former pairwise compare (0 at the same length and the same byte at every
+/// position). Nothing is folded or decoded, so case, Unicode normalisation and
+/// separators stay as distinct as they were, and any byte is allowed.
+fn path_key(path: List[byte]) -> str {
+    let digits = "0123456789abcdef".bytes()
+    var out = List[byte]()
+    for b in path {
+        (mut out).push(digits[b as int / 16])
+        (mut out).push(digits[b as int % 16])
+    }
+    str_from_utf8(out) else ""
+}
+
+/// For each index entry, in order, the positions in files of the files with
+/// its path, in the files' order, as one flat list: the first entry's count,
+/// then its positions, then the second entry's count, and so on. One pass
+/// over each list through a map, where construct compared every entry with
+/// every file. The map holds ints only (the first file with each path, and a
+/// chain to the next), lives in a region with its keys, and only the flat
+/// list leaves it.
+fn file_positions(files: List[worktree.FileState], entries: List[index.Entry]) -> List[int] {
+    var out = List[int]()
+    region pairing {
+        var first = Map[str, int]()
+        var later = List[int]()
+        for _ in 0..files.len { (mut later).push(-1) }
+        var back = files.len
+        while back > 0 {
+            back -= 1
+            let key = path_key(files[back].path)
+            let chained = first[key] else -1
+            later[back] = chained
+            first[key] = back
+        }
+        var flat = List[int]()
+        for entry in entries {
+            var found = List[int]()
+            var next = first[path_key(entry.path)] else -1
+            while next >= 0 {
+                (mut found).push(next)
+                next = later[next]
+            }
+            (mut flat).push(found.len)
+            for i in found { (mut flat).push(i) }
+        }
+        out = copy flat
+    }
+    out
+}
+
+/// For each HEAD entry, in order, whether the index has its path.
+fn head_indexed(head: List[worktree.FlatEntry], entries: List[index.Entry]) -> List[bool] {
+    var out = List[bool]()
+    region indexing {
+        var paths = Map[str, bool]()
+        for entry in entries { paths[path_key(entry.path)] = true }
+        var found = List[bool]()
+        for leaf in head { (mut found).push(paths[path_key(leaf.path)] else false) }
+        out = copy found
+    }
+    out
 }
 
 /// Publish a constructed entry: refs/stash (compare-and-swap against its
