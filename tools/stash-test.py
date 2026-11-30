@@ -123,9 +123,36 @@ def edge(repo, full):
     return ids
 
 
+def neighbours(repo):
+    """Paths on either side of the directory separator in byte order: a+b, a-b and a.b sort before a/b, a0 and ab
+    after it, while a tree orders the directory a as if it were 'a/'. stash pairs the index, the work tree and HEAD by
+    path; these pin that the pairing depends on equality alone, never on the order a list meets its paths in."""
+    repo.mkdir(); git(repo, 'init', '-q')
+    for path in ('a+b', 'a-b', 'a.b', 'a/b', 'a/b.c', 'a0', 'ab'):
+        write(repo, path, f'{path}\n')
+    git(repo, 'add', '.'); git(repo, 'commit', '-q', '-m', 'neighbours')
+
+
+def cased(repo):
+    """Two tracked paths that differ only in case. Pairing compares bytes: Case.txt and case.txt are two paths."""
+    repo.mkdir(); git(repo, 'init', '-q')
+    write(repo, 'Case.txt', 'upper\n'); write(repo, 'case.txt', 'lower\n'); write(repo, 'other.txt', 'other\n')
+    git(repo, 'add', '.'); git(repo, 'commit', '-q', '-m', 'cased')
+
+
+def folds_case(where):
+    """Whether the filesystem under where finds a name by another case (macOS's default does)."""
+    probe = where / 'CaseProbe'
+    probe.write_text('')
+    folded = (where / 'caseprobe').exists()
+    probe.unlink()
+    return folded
+
+
 FIXTURES = {
     'linear': linear, 'multiline': multiline, 'unborn': unborn, 'stashed': stashed,
     'noted': noted, 'fanned': fanned, 'edge': lambda r: edge(r, False), 'edge-full': lambda r: edge(r, True),
+    'neighbours': neighbours, 'cased': cased,
 }
 
 CASES = []
@@ -170,6 +197,17 @@ case('push-twice', 'linear', DIRTY_A, [['stash'], ['@write', 'b.txt', 'beta thir
 case('push-subdirectory', 'linear', [('write', 'dir/c.txt', 'gamma changed\n'), ('write', 'dir/d.txt', 'new in dir\n'), ('add', 'dir/d.txt')],
      [['stash'], ['stash', 'show'], ['stash', 'pop'], ['status', '--porcelain']])
 case('push-orig-head-present', 'linear', [('write', '.git/ORIG_HEAD', '0' * 40 + '\n'), *DIRTY_A], [['stash']])
+# Pairing by path: changed paths among their byte-order neighbours, and a HEAD path dropped from the index but kept on
+# disk (recorded in W from the work tree).
+PAIRING_STEPS = [['stash'], ['stash', 'show', '--name-only'], ['stash', 'show', '-p'], ['cat-file', '-p', 'stash@{0}'],
+                 ['status', '--porcelain'], ['stash', 'pop'], ['status', '--porcelain']]
+case('push-path-neighbours', 'neighbours', [('write', 'a/b', 'a/b changed\n'), ('write', 'a.b', 'a.b changed\n'),
+                                            ('git', 'rm', '-q', '--cached', 'a0')], PAIRING_STEPS)
+# Two names that differ only in case can both exist only where the filesystem keeps both; where it folds case (macOS's
+# default) the fixture cannot be made, and the case is not registered there.
+if not folds_case(root):
+    case('push-case-pair', 'cased', [('write', 'case.txt', 'lower changed\n'), ('git', 'rm', '-q', '--cached', 'Case.txt')],
+         PAIRING_STEPS)
 
 # Listing and display over oracle-made entries.
 case('list-oracle', 'stashed', [], [['stash', 'list'], ['stash', 'show'], ['stash', 'show', '1'], ['stash', 'show', '-p', '2'],
