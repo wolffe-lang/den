@@ -195,8 +195,9 @@ fn same_bytes(a: List[byte], b: List[byte]) -> bool {
 }
 
 /// What a finished transaction wrote, held for a later begin_from in the same
-/// command: its value and the bytes it wrote. Before a successful commit there
-/// is nothing written, and the Held holds nothing.
+/// command: its value, in the form a parse of the bytes it wrote gives, and
+/// those bytes. Before a successful commit there is nothing written, and the
+/// Held holds nothing.
 pub fn held_after(mut tx: Transaction) -> Held ! IndexErrors {
     if tx.active || tx.written.len == 0 { return unheld(2)? }
     var out = unheld(2)?
@@ -204,6 +205,9 @@ pub fn held_after(mut tx: Transaction) -> Held ! IndexErrors {
     let fresh = empty(2)?
     out.value = tx.value
     tx.value = fresh
+    // Kept as the written bytes parse (den#205), so a later begin_from that
+    // finds those bytes keeps what begin would have produced from them.
+    written_form(mut out.value)
     out.bytes = tx.written
     tx.written = List[byte]()
     out.present = true
