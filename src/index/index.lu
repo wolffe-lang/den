@@ -343,11 +343,29 @@ pub fn serialize_for_write(value: Index) -> List[byte] ! IndexErrors {
     check_version(value.version)?
     validate_entries(value.entries)?
     var selected = copy value
-    if selected.version != 4 { selected.version = 2 }
-    for i in 0..selected.entries.len {
-        selected.entries[i].flags = selected.entries[i].flags & 0xbfff
-    }
+    written_form(mut selected)
     serialize(selected)?
+}
+
+/// value as a parse of its written bytes gives it (den#205): the version and
+/// each entry's flags set to what serialize_for_write puts on disk. Version 4
+/// stays 4; any other is 2, or 3 when an entry has extended flags. Each
+/// entry's flags keep their assume-valid and stage bits, take the name-length
+/// bits from the path, and carry the extended bit exactly when the entry has
+/// extended flags. The write and a commit's kept value (held_after) both go
+/// through it, so what is kept is what is written.
+fn written_form(mut value: Index) {
+    if value.version != 4 {
+        value.version = 2
+        for i in 0..value.entries.len {
+            if value.entries[i].extended != 0 { value.version = 3 }
+        }
+    }
+    for i in 0..value.entries.len {
+        var flags = value.entries[i].flags & 0xb000 | name_flags(value.entries[i].path)
+        if value.entries[i].extended != 0 { flags = flags | 0x4000 }
+        value.entries[i].flags = flags
+    }
 }
 
 /// Compatibility boundary: flat v2, stage zero only. TREE is parsed but not used.
