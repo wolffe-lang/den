@@ -203,6 +203,15 @@ PAIRING_STEPS = [['stash'], ['stash', 'show', '--name-only'], ['stash', 'show', 
                  ['status', '--porcelain'], ['stash', 'pop'], ['status', '--porcelain']]
 case('push-path-neighbours', 'neighbours', [('write', 'a/b', 'a/b changed\n'), ('write', 'a.b', 'a.b changed\n'),
                                             ('git', 'rm', '-q', '--cached', 'a0')], PAIRING_STEPS)
+# HEAD's directory a becomes a file a, added, or untracked while a/b and a/b.c stay in the index: the path a and the
+# paths under a/ must never pair.
+DF_STEPS = [['stash'], ['stash', 'list'], ['status', '--porcelain']]
+case('push-path-directory-to-file', 'neighbours',
+     [('git', 'rm', '-q', '-r', 'a'), ('write', 'a', 'a is a file now\n'), ('add', 'a'), ('write', 'a.b', 'a.b changed\n')],
+     DF_STEPS)
+case('push-path-directory-to-untracked-file', 'neighbours',
+     [('git', 'rm', '-q', '-r', 'a'), ('git', 'reset', '-q', '--', 'a'), ('write', 'a', 'a is a file now\n'),
+      ('write', 'a.b', 'a.b changed\n')], DF_STEPS)
 # Two names that differ only in case can both exist only where the filesystem keeps both; where it folds case (macOS's
 # default) the fixture cannot be made, and the case is not registered there.
 if not folds_case(root):
