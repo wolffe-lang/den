@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """den#193: den against Git as a ratio, at 12,000 files.
 
-Eight rows, each den's CPU and peak over Git's, on the same fixture state, in the same takes:
+Nine rows, each den's CPU and peak over Git's, on the same fixture state, in the same takes:
 
   ratio-status-cold          status --porcelain, the first scan: every entry racily clean
   ratio-status-warm          status --porcelain, the refreshed index
@@ -11,20 +11,21 @@ Eight rows, each den's CPU and peak over Git's, on the same fixture state, in th
   ratio-diff-quiet-changed   diff --quiet, the same
   ratio-pull-ff              pull --no-rebase origin main, --moved commits behind
   ratio-pull-merge           the same, with one local commit
+  ratio-stash                stash, from a fresh copy of the changed checkout (one file changed early in path order)
 
 The fixture is pull-scale-test.py's, generated with Git's fast-import at --files (12,000): 1,000 directories of four
 subdirectories, 5,000 commits, the clones' objects in 44 packs. Status and diff run in place on three clones of it,
 read-only (tools/env turns optional locks off), never on copies: a copy changes every file's ctime and inode, so both
-tools would re-read every file (den#196). Each pull runs on a fresh copy of its seed, refreshed untimed before the
-measured run. Each state is witnessed before a row reads it, from file times and Git, and each status checkout's
+tools would re-read every file (den#196). Each pull runs on a fresh copy of its seed, and each stash on a fresh copy
+of the changed checkout, refreshed untimed before the measured run. Each state is witnessed before a row reads it, from file times and Git, and each status checkout's
 index must be byte-identical after its rows; a failed witness fails its row by name, and is never a pass.
 
 Both tools are started by tools/minimal-parent.c with --evict. CPU (user plus system) and peak resident set are each
 the least of --short-takes (nine) takes for status and diff, whose runs are short, and of --takes (three) for the
 pulls. The takes run in rounds across the rows, each round taking every row once with the tools alternating, so a
 slow stretch of the host cannot take all of one row's takes; every take prints its user and system CPU and its peak.
-A row also fails if the two tools' exit statuses differ, if a pull leaves different trees, or if the two outputs
-differ in any take; each row says whether they were the same, byte for byte, or different.
+A row also fails if the two tools' exit statuses differ, if a pull leaves different trees (a stash: different trees
+in the entry it saves), or if the two outputs differ in any take; each row says whether they were the same, byte for byte, or different.
 
 Each ratio is den's figure in this take over Git's figure for the row in the first record (FIRST), Git's CPU
 corrected by the host factor: Git's CPU on status-cold, pull-ff and pull-merge in this take over the same in the
@@ -43,6 +44,11 @@ read it: it prints KNOWN-OVER with the target and its listed ratio, and fails if
 times the listed one, or comes in at or under NEAR_GIT over its RATCHET while still listed (the list must then lose
 it). A listed ratio inside the band is said on its line, and may be delisted. A KNOWN-OVER pass never reads as near
 Git. A fix removes its row's entries.
+
+CEILING is a regression guard, not the speed bar: a fix that lowers a listed excess, without reaching the band,
+sets its row's ceiling under the listing, and the row then fails over its ceiling times its RATCHET whatever the
+listing allows. A later fix lowers the ceiling again; the listing stays the first record's reading until the row is
+delisted.
 
 Timed rows need an exclusive performance block, so tools/check-status-speed measures them only when DEN_PERF_ROWS=1.
 --names prints the rows. --self-check runs the checks that need no den and no Git, on every host.
@@ -73,6 +79,14 @@ KNOWN = {
     'ratio-diff-quiet-changed': {'cpu': 4.86, 'peak': 12.78},
     'ratio-pull-ff': {'cpu': 7.01, 'peak': 8.87},
     'ratio-pull-merge': {'cpu': 10.01, 'peak': 10.62},
+    'ratio-stash': {'cpu': 59.60, 'peak': 28.82},
+}
+# Regression guards under a listing (see the docstring). stash pairs its paths in one pass, where it compared every
+# pair (2n squared at n paths): its CPU, listed at 59.60 times Git's, is predicted at 35 to 50 times, and the guard
+# fails it over 48.00 times the ratchet. Writing its trees through the batch reader, and reading only the blobs the
+# reset needs, are each to lower the guard again.
+CEILING = {
+    'ratio-stash': {'cpu': 48.00},
 }
 ROWS = {
     'ratio-status-cold': ('cold', ['status', '--porcelain']),
@@ -83,6 +97,7 @@ ROWS = {
     'ratio-diff-quiet-changed': ('changed', ['diff', '--quiet']),
     'ratio-pull-ff': ('ff', ['pull', '--no-rebase', 'origin', 'main']),
     'ratio-pull-merge': ('merge', ['pull', '--no-rebase', 'origin', 'main']),
+    'ratio-stash': ('stash', ['stash']),
 }
 CHECKOUTS = ('cold', 'warm', 'changed')
 # The first record, den#193's discovery take (release build, both binaries evicted, the least of three takes): for each
@@ -96,6 +111,10 @@ FIRST = {
     'ratio-diff-quiet-changed': (73.8, 95316, 15.2, 7456),
     'ratio-pull-ff': (389.2, 136080, 55.5, 15348),
     'ratio-pull-merge': (971.2, 163576, 97.0, 15404),
+    # stash's first record is a later take (2026-11-30, trunk 0883972, release, the same parent and eviction, the least
+    # of five): den 4377.4 ms and 563576 KiB, Git 73.4 ms and 19556 KiB, at a host factor of 0.978 against the take
+    # above, so both CPU figures are divided by it to stand on that take's host.
+    'ratio-stash': (4475.9, 563576, 75.1, 19556),
 }
 HOST_ROWS = ('ratio-status-cold', 'ratio-pull-ff', 'ratio-pull-merge')
 HOST_RANGE = (0.80, 1.25)
@@ -125,10 +144,14 @@ def host_factor(git_ms):
     return sum(git_ms[r] for r in HOST_ROWS) / sum(FIRST[r][2] for r in HOST_ROWS)
 
 
-def judge(row, metric, value, known=None):
+def judge(row, metric, value, known=None, ceiling=None):
     """(passes, word, detail) for one metric of one row."""
     known = KNOWN if known is None else known
+    ceiling = CEILING if ceiling is None else ceiling
     listed = known.get(row, {}).get(metric)
+    guard = ceiling.get(row, {}).get(metric)
+    if guard is not None and value > guard * RATCHET[metric]:
+        return False, 'CEILING', f'a regression guard at {guard}, fails over {guard * RATCHET[metric]:.2f}'
     top, floor = NEAR_GIT * RATCHET[metric], NEAR_GIT / RATCHET[metric]
     if listed is None:
         if value <= NEAR_GIT:
@@ -143,7 +166,8 @@ def judge(row, metric, value, known=None):
     if value > limit:
         return False, 'GREW', f'listed {listed}, fails over {limit:.2f}'
     band = f'; inside the band to {top:.2f}, may be delisted' if value <= top else ''
-    return True, 'KNOWN-OVER', f'target {NEAR_GIT}, listed {listed}, fails over {limit:.2f}{band}'
+    held = f'; the regression guard at {guard} fails it over {guard * RATCHET[metric]:.2f}' if guard is not None else ''
+    return True, 'KNOWN-OVER', f'target {NEAR_GIT}, listed {listed}, fails over {limit:.2f}{band}{held}'
 
 
 def self_check():
@@ -157,11 +181,22 @@ def self_check():
     say(NEAR_GIT == 2.0, f'ratio-scale-target NEAR_GIT is 2.0 for CPU and peak ({NEAR_GIT})')
     say(RATCHET == {'cpu': 1.10, 'peak': 1.05},
         'ratio-scale-ratchet a listed CPU ratio may grow 10%, a listed peak 5%, no more')
-    say(len(ROWS) == 8 and all(n.startswith('ratio-') for n in ROWS), 'ratio-scale-names eight rows')
+    say(len(ROWS) == 9 and all(n.startswith('ratio-') for n in ROWS), 'ratio-scale-names nine rows')
     bad = [f'{r}.{m}' for r, metrics in KNOWN.items() for m, v in metrics.items()
            if r not in ROWS or m not in RATCHET or type(v) not in (int, float) or v <= NEAR_GIT * RATCHET[m]]
     say(not bad, 'ratio-scale-known every listed entry names a row and a metric, with a ratio over its band'
         + (': ' + ', '.join(bad) if bad else ''))
+    loose = [f'{r}.{m}' for r, metrics in CEILING.items() for m, v in metrics.items()
+             if m not in KNOWN.get(r, {}) or type(v) not in (int, float) or not NEAR_GIT * RATCHET[m] < v < KNOWN[r][m]]
+    say(not loose, 'ratio-scale-ceiling every regression guard names a listed metric and lies between the band and the '
+        'listing' + (': ' + ', '.join(loose) if loose else ''))
+    guarded, guard = {'r': {'cpu': 7.0}}, {'r': {'cpu': 5.0}}
+    say(judge('r', 'cpu', 5.5, guarded, guard)[:2] == (True, 'KNOWN-OVER')
+        and judge('r', 'cpu', 5.51, guarded, guard)[:2] == (False, 'CEILING')
+        and judge('r', 'cpu', 7.7, guarded, guard)[:2] == (False, 'CEILING')
+        and judge('r', 'cpu', 7.7, guarded, {})[:2] == (True, 'KNOWN-OVER'),
+        'ratio-scale-guard listed at 7.0 and guarded at 5.0: passes 5.5, fails 5.51 and 7.7, which the listing alone '
+        'passes')
     say(ratio(3.0, 1.5) == 2.0 and ratio(1.0, 2.0) == 0.5, 'ratio-scale-ratio den over Git: 3 over 1.5 is 2.0')
     wrong = [f'{r}.{m}' for r, metrics in KNOWN.items() for m, v in metrics.items() if r in FIRST
              and v != round(FIRST[r][0] / FIRST[r][2] if m == 'cpu' else FIRST[r][1] / FIRST[r][3], 2)]
@@ -293,9 +328,9 @@ def measure(a):
             return None if index < lo else f'cold: the index is {index - lo:+.1f} s from the oldest file, not before it'
         if index < hi + 1:
             return f'{state}: the index is {index - hi:+.1f} s from the newest file, not a second after it'
-        if state in ('warm', 'changed'):
+        if state in ('warm', 'changed', 'stash'):
             names = git_run(['diff', '--name-only'], cwd).stdout.decode().splitlines()
-            want = [first] if state == 'changed' else []
+            want = [first] if state in ('changed', 'stash') else []
             if names != want:
                 return f'{state}: {len(names)} paths differ, not {len(want)}'
         return None
@@ -306,7 +341,8 @@ def measure(a):
         work = out / f'work-{tool}'
         if work.exists():
             shutil.rmtree(work)
-        subprocess.run(['cp', '-a', str(fx / f'seed-{state}'), str(work)], check=True)
+        seed = st / 'changed' if state == 'stash' else fx / f'seed-{state}'
+        subprocess.run(['cp', '-a', str(seed), str(work)], check=True)
         git_run(['update-index', '-q', '--refresh'], work)
         return work
 
@@ -360,9 +396,10 @@ def measure(a):
                 b['file_state'].add(m['file_state'])
                 outs[tool] = m['stdout']
                 if state not in CHECKOUTS:
-                    trees[tool] = git_run(['rev-parse', 'HEAD^{tree}'], cwd).stdout.strip()
+                    saved = 'refs/stash^{tree}' if state == 'stash' else 'HEAD^{tree}'
+                    trees[tool] = git_run(['rev-parse', saved], cwd).stdout.strip()
             if len(set(trees.values())) > 1:
-                why[row].append(f'take {take + 1}: the pulls left different trees')
+                why[row].append(f'take {take + 1}: the two tools left different trees')
             if len(outs) == 2:
                 seen = report['rows'].setdefault(row, {}).setdefault('outputs', set())
                 seen.add(compare_output(outs['git'], outs['den']))
