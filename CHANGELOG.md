@@ -1,5 +1,12 @@
 # Changes
 
+## Unreleased — wolf 0.2.42
+
+- den is built with wolf 0.2.42 (95e4053) and the std it bundles (d58f9e1c);
+  lupin stays at 0.1.63 (2becebc4). The newest-release leaf builds with 0.2.42
+  too. The release was read twice from the release API, and every pinned archive
+  was hashed (`notes/pins-0.2.42/`).
+
 ## Unreleased — stash writes its trees through one batch reader
 
 - `stash push` wrote each tree of the index commit and the work-tree commit
