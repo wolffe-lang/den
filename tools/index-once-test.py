@@ -5,7 +5,10 @@ it. It keeps the held value only when the file's bytes are identical, length and
 was parsed from; otherwise it parses what it has just read. Nothing is trusted but byte equality.
 
 probes/index-client `once GITDIR MODE [FILE]` holds a read of GITDIR's index, lets a foreign writer act (MODE), then
-calls begin_from and prints the parses it made, what the transaction holds, and whether that equals a fresh read.
+calls begin_from and prints the parses it made, what the transaction holds, and whether that equals a fresh read:
+by serialization (same-as-fresh) and field by field (fields-as-fresh: the version, each entry's stat, id, flags,
+extended flags and path, each extension), which also sees the fields a write derives again. Every row that holds a
+value wants both.
 The index is one the pinned Git wrote with a full cache tree (60 files over three levels of directories).
 
   index-once-unchanged     the file untouched: 0 parses, the value a fresh read gives
@@ -20,6 +23,10 @@ The index is one the pinned Git wrote with a full cache tree (60 files over thre
   index-once-size          the trailer written twice: its last 20 bytes equal the held trailer, the size 20 more:
                            1 parse, begin's result
   index-once-after-commit  a transaction after this command's own commit, from what it wrote: 0 parses
+  index-once-after-commit-skewed
+                           the same after a commit of a value held unlike its written form (version 3 with no
+                           extended entry, flags without their name-length bits): 0 parses, and the value kept is
+                           what a fresh read gives, field by field (den#205)
   index-once-lock          a foreign index.lock: begin_from refuses with `exists` and leaves the lock; the writer
                            then installs a changed index, and begin_from parses once and holds the writer's entries,
                            never the held copy
@@ -103,7 +110,7 @@ def main():
 
     def held_ok(got, parses, count):
         return (got.get('parses') == str(parses) and got.get('begin_from') == f'ok {count}' and
-                got.get('same-as-fresh') == 'yes' and 'exit' not in got)
+                got.get('same-as-fresh') == 'yes' and got.get('fields-as-fresh') == 'yes' and 'exit' not in got)
 
     got, lines = once(fresh('unchanged'), 'none')
     row('index-once-unchanged', held_ok(got, 0, entries), f'{lines}; 0 parses and the fresh read wanted')
@@ -133,7 +140,7 @@ def main():
         result = ('begin_from ' + got['begin_from']) if 'begin_from' in got else ''
         same = result.replace('begin_from', 'begin', 1) == want
         if want.startswith('begin ok'):
-            same = same and got.get('same-as-fresh') == 'yes'
+            same = same and got.get('same-as-fresh') == 'yes' and got.get('fields-as-fresh') == 'yes'
         return got.get('parses') == '1' and same and 'exit' not in got, f'{lines}; 1 parse and `{want}` wanted'
 
     ok, detail = as_begin('damaged', damaged(original))
@@ -149,6 +156,10 @@ def main():
 
     got, lines = once(fresh('after-commit'), 'commit')
     row('index-once-after-commit', held_ok(got, 0, entries), f'{lines}; 0 parses after the command\'s own commit')
+
+    got, lines = once(fresh('after-commit-skewed'), 'commit-skewed')
+    row('index-once-after-commit-skewed', held_ok(got, 0, entries),
+        f'{lines}; 0 parses after a commit of a value held unlike its written form, and a fresh read\'s value kept')
 
     locked = fresh('lock')
     got, lines = once(locked, 'lock', changed)
