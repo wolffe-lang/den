@@ -1,5 +1,15 @@
 # Changes
 
+## Unreleased — log and show held at both ends of the eight-digit band
+
+- `tools/abbrev-test.py` holds `log` (`--oneline`, `--format=%h %p %t`,
+  `-p`) and `show` (`-s --oneline`, and the patch) at 16,384 packed objects
+  exactly and at 65,535, the two ends of the band where Git prints eight
+  digits (den#110). Each of these rows first requires every short name Git
+  prints to have eight digits, so a fixture that left the band would fail
+  rather than pass at another length. The patch rows of `log -p` and `show`
+  are held below 16,384 and over 65,536 as well.
+
 ## Unreleased — the index parsed once per command
 
 - A command that read the index and then opened an index transaction read
