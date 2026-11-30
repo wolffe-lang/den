@@ -164,6 +164,43 @@ fn attempt(repo: repository.Repo, take held: index.Held) -> str {
     "opened"
 }
 
+/// "yes" when a and b are equal field by field: the version; each entry's
+/// stat words, id, flags, extended flags and path; each extension's signature
+/// and data. Otherwise "no: " and the first field that differs (den#205).
+/// Unlike comparing their serializations, this sees the fields a write
+/// derives again (the version, the flags' name-length and extended bits).
+fn fields_as(a: index.Index, b: index.Index) -> str {
+    let va = a.version, vb = b.version
+    if va != vb { return "no: version {va} against {vb}" }
+    let na = a.entries.len, nb = b.entries.len
+    if na != nb { return "no: entries {na} against {nb}" }
+    for i in 0..na {
+        if a.entries[i].stat.len != b.entries[i].stat.len { return "no: entry {i} stat" }
+        for k in 0..a.entries[i].stat.len {
+            if a.entries[i].stat[k] != b.entries[i].stat[k] { return "no: entry {i} stat word {k}" }
+        }
+        if a.entries[i].id.algorithm != b.entries[i].id.algorithm ||
+            bytes_hex(a.entries[i].id.bytes) != bytes_hex(b.entries[i].id.bytes) {
+            return "no: entry {i} id"
+        }
+        let fa = a.entries[i].flags, fb = b.entries[i].flags
+        if fa != fb { return "no: entry {i} flags {fa} against {fb}" }
+        if a.entries[i].extended != b.entries[i].extended { return "no: entry {i} extended" }
+        if bytes_hex(a.entries[i].path) != bytes_hex(b.entries[i].path) {
+            return "no: entry {i} path"
+        }
+    }
+    let xa = a.extensions.len, xb = b.extensions.len
+    if xa != xb { return "no: extensions {xa} against {xb}" }
+    for i in 0..xa {
+        if a.extensions[i].signature != b.extensions[i].signature ||
+            bytes_hex(a.extensions[i].data) != bytes_hex(b.extensions[i].data) {
+            return "no: extension {i}"
+        }
+    }
+    "yes"
+}
+
 /// den#193, the index read once per command: hold a read of repo's index,
 /// let a foreign writer act as mode says, then begin_from the held read,
 /// printing the parses begin_from made and what the transaction holds.
@@ -187,11 +224,20 @@ fn once(args: List[str]) -> () ! index.IndexErrors {
         print("lock kept {if fs.exists("{repo.gitdir}/index.lock") then "yes" else "no"}")
         output("{repo.gitdir}/index.lock", repository.read_bytes(args[3], 1000000000)?)?
         fs_rename("{repo.gitdir}/index.lock", "{repo.gitdir}/index")?
-    } else if mode == "commit" {
+    } else if mode == "commit" || mode == "commit-skewed" {
         // This command's own commit, then a second transaction from what it wrote.
         if args.len != 3 { return invalid }
         var tx = index.begin_from(repo, 1000000000, 0, take held)?
         defer index.abort(mut tx)
+        if mode == "commit-skewed" {
+            // The committed value held unlike its written form (den#205): a
+            // version the write does not keep (3, with no entry extended) and
+            // flags without the name-length bits the write derives.
+            tx.value.version = 3
+            for i in 0..tx.value.entries.len {
+                tx.value.entries[i].flags = tx.value.entries[i].flags & 0xf000
+            }
+        }
         index.commit(mut tx)?
         held = index.held_after(mut tx)?
     } else if mode != "none" {
@@ -212,6 +258,7 @@ fn once(args: List[str]) -> () ! index.IndexErrors {
     }
     let same = bytes_hex(index.serialize(tx.value)?) == bytes_hex(index.serialize(fresh)?)
     print("same-as-fresh {if same then "yes" else "no"}")
+    print("fields-as-fresh {fields_as(tx.value, fresh)}")
 }
 
 fn work(args: List[str]) -> int ! index.IndexErrors {
