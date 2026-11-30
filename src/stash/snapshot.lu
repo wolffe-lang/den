@@ -47,12 +47,7 @@ pub fn title(ctx: worktree.Context, id: oid.Oid) -> List[byte] ! commit.CommitEr
 
 fn write_trees(ctx: worktree.Context, value: index.Index) -> oid.Oid ! commit.CommitErrors {
     let assembly = index.build_trees(value)?
-    // One batch reader answers whether each tree is stored, its pack indexes
-    // parsed once: write_object reopened the repository, parsed its
-    // configuration and reloaded every pack index for every tree. A tree not
-    // stored yet is written as write_object writes it.
-    let reader = object.reader_batch(ctx.repo)
-    for item in assembly.objects { let _ = object.write_loaded(reader, "tree", item.data)? }
+    for item in assembly.objects { let _ = object.write_object(ctx.repo, "tree", item.data)? }
     copy assembly.root
 }
 
