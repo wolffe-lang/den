@@ -1290,7 +1290,8 @@ workflows, CI, shared tools, pins or other cross-cutting paths change, and
 leave out the macOS observation when a run at the same commit, over the same
 tree, already ran it green (the plan names that run);
 module-only pushes run no CI. The nightly and default dispatch still run
-the full set. `ci/tiers-test.py` checks planning and final verdicts, and a
+the full set. `ci/tiers-test.py` checks planning and final verdicts, and that
+`den --version`, `src/wolf.pkg` and the CHANGELOG name one version; a
 failed nightly opens or updates a `nightly-red` issue. Portable implementation
 measurements use Linux containers. The separate live SSH leg builds on macOS
 arm64 and interoperates with pinned Git on a Linux x86-64 host.
