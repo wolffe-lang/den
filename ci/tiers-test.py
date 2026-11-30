@@ -33,6 +33,11 @@ lope cut it, cut again to den's workflow). python3 only.
       names its run; the wiring gives the plan its tree step, the runs to
       read and the token, and no job-level permission.
 
+  T20 one version: the version the program prints and src/wolf.pkg's always
+      agree, and the CHANGELOG's newest heading names the same version when
+      it names one (an Unreleased newest section, not yet cut, is allowed);
+      the rule is checked on hand-made inputs of both shapes first.
+
 Exit 0 when every check passes, 1 otherwise.
 """
 import json, os, re, shutil, subprocess, sys, tempfile
@@ -642,6 +647,55 @@ for n, label in T13_MAC.items():
         b = tb.get(n.split(" (", 1)[0], "")
         named.append("    runs-on: ${{ matrix.os }}\n" in b and not re.search(r"^    name: ", b, re.M))
 say(named and all(named), "T13 the macOS jobs a trunk push looks for are named as this workflow names them: %s" % sorted(T13_MAC))
+
+# T20, one version. The version the program prints (src/den.lu's literal) and
+# src/wolf.pkg's always agree. The CHANGELOG's newest `## ` heading must name the same version
+# when it names one; an Unreleased newest section (not yet cut) is allowed, so the release
+# prose is written at the cut, not forced here. The rule is checked on hand-made inputs of
+# both heading shapes first, then on this tree.
+def one_version(printed, manifest, changelog):
+    """None when the program, the manifest and the CHANGELOG agree under the rule, else why not."""
+    fields = re.findall(r'\bversion\s*:\s*"([^"]*)"', re.sub(r"//[^\n]*", "", manifest))
+    if len(printed) != 1:
+        return "the program writes %d version literals, not one" % len(printed)
+    if len(fields) != 1:
+        return "src/wolf.pkg has %d version fields, not one" % len(fields)
+    if printed[0] != fields[0]:
+        return "the program prints %s, src/wolf.pkg names %s" % (printed[0], fields[0])
+    top = next((line for line in changelog.splitlines() if line.startswith("## ")), None)
+    if top is None:
+        return "CHANGELOG.md has no ## heading"
+    m = re.match(r"## \[?([0-9]+\.[0-9]+\.[0-9]+)\]?(?:\s|$)", top)
+    if m and m.group(1) != fields[0]:
+        return "CHANGELOG.md's newest heading names %s, src/wolf.pkg %s" % (m.group(1), fields[0])
+    if not m and not re.match(r"## Unreleased\b", top, re.I):
+        return "CHANGELOG.md's newest heading is neither a version nor Unreleased: %r" % top
+    return None
+
+
+for what, printed, manifest, changelog, accepted in [
+        ("a version heading that agrees", ["1.2.3"], 'pkg { version: "1.2.3" }', "## 1.2.3 — 2026-01-01\n", True),
+        ("an Unreleased newest section", ["1.2.3"], 'pkg { version: "1.2.3" }', "## Unreleased\n\n## 1.2.2\n", True),
+        ("an Unreleased section with a topic", ["1.2.3"], 'pkg { version: "1.2.3" }', "## Unreleased — a topic\n", True),
+        ("a version heading that disagrees", ["1.2.3"], 'pkg { version: "1.2.3" }', "## 1.2.2 — 2026-01-01\n", False),
+        ("the printed literal against the manifest", ["1.2.4"], 'pkg { version: "1.2.3" }', "## Unreleased\n", False),
+        ("two manifest fields", ["1.2.3"], 'pkg { version: "1.2.3", version: "1.2.3" }', "## Unreleased\n", False),
+        ("two printed literals", ["1.2.3", "1.2.3"], 'pkg { version: "1.2.3" }', "## Unreleased\n", False),
+        ("a newest heading that is neither", ["1.2.3"], 'pkg { version: "1.2.3" }', "## Notes\n", False)]:
+    why = one_version(printed, manifest, changelog)
+    say((why is None) == accepted, "T20 the rule: %s is %s" % (what, "accepted" if accepted else "refused (%s)" % why))
+
+
+def _t20_read(rel):
+    with open(os.path.join(ROOT, rel), encoding="utf-8") as fh:
+        return fh.read()
+
+
+t20_printed = re.findall('print\\("den ([0-9]+\\.[0-9]+\\.[0-9]+) \\(built with', _t20_read('src/den.lu'))
+t20_why = one_version(t20_printed, _t20_read("src/wolf.pkg"), _t20_read("CHANGELOG.md"))
+say(t20_why is None, "T20 one version: %s" % (t20_why or "%s in src/den.lu, src/wolf.pkg and the CHANGELOG" % t20_printed[0]))
+if t20_why:
+    print("FAIL one-version " + t20_why)  # by name, for a record's plant evidence
 
 print("tiers-test: %s" % ("every check passes" if not fails else "%d check(s) FAILED" % fails))
 sys.exit(1 if fails else 0)
