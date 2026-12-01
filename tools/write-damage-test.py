@@ -92,7 +92,10 @@ EXPECT.update({
     'merge-damaged-stored-tree': {'stderr': ('fatal: invalid', 'den names no zlib error or object')},
     'merge-damaged-stored-blob': {'stderr': ('fatal: invalid', 'den names no zlib error or object'),
                                   'work': ('before', 'Git leaves dir/m.txt empty; den leaves it as it was')},
-    'stash-replaced-stored-tree': {'status': (128, GIT_CRASHES), 'stderr': ('fatal: bad_oid', GIT_CRASHES)},
+    # Git's death is a reading, never a requirement: den must refuse and leave the repository as before.
+    'stash-replaced-stored-tree': {'status': (128, GIT_CRASHES), 'stderr': ('fatal: bad_oid', GIT_CRASHES),
+                                   **{k: ('before', 'den leaves it as before; ' + GIT_CRASHES)
+                                      for k in ('head', 'index', 'refs', 'state', 'work')}},
 })
 READERS = {'blob': ['checkout', '--', 'f05.txt'], 'tree-as-blob': ['ls-tree', '{oid}'],
            'stored-tree': ['ls-tree', '{oid}'], 'stored-blob': ['cat-file', 'blob', '{oid}']}
@@ -204,9 +207,10 @@ def main():
             root_tree = g(repo, 'write-tree')
             oid = g(repo, 'rev-parse', f'{root_tree}:dir') if caller == 'commit' else root_tree
         g(repo, 'update-index', '-q', '--refresh')
+        original = run([git, 'cat-file', '-p', oid], repo).stdout
         if how:
             damage(repo, oid, how)
-        return oid
+        return oid, original
 
     def state(repo, p=None):
         digest = lambda f: hashlib.sha256(f.read_bytes()).hexdigest()
@@ -230,7 +234,7 @@ def main():
             continue
         rows += 1
         seed = out / name / 'seed'
-        oid = fixture(caller, shape, how, seed)
+        oid, original = fixture(caller, shape, how, seed)
         seen = {}
         for tool, binary in (('git', git), ('den', den)):
             repo = out / name / tool
@@ -245,12 +249,18 @@ def main():
         expect = EXPECT[name]
         why, named = [], []
         for k in FIELDS:
+            rule = expect.get(k) if expect != 'parity' else None
+            if rule and rule[0] == 'before':
+                # den must leave it as the seed did, whatever Git does.
+                if ds[k] != before[k]:
+                    why.append(f'den {k} {short(ds[k])}, not as before {short(before[k])}')
+                elif gs[k] != ds[k]:
+                    named.append(f'{k} differs from Git\'s, den\'s as before ({rule[1]})')
+                continue
             if gs[k] == ds[k]:
                 continue
-            if expect != 'parity' and k in expect:
-                want, reason = expect[k]
-                if want == 'before':
-                    want = before[k]
+            if rule:
+                want, reason = rule
                 if ds[k] != want:
                     why.append(f'den {k} {short(ds[k])}, not the named {short(want)}')
                 else:
@@ -258,6 +268,16 @@ def main():
             else:
                 why.append(f'{k}: git {short(gs[k])} den {short(ds[k])}')
         verdict = f'git exit {gs["status"]}, den exit {ds["status"]}'
+        if shape == 'stored-blob' and how == 'replaced':
+            # What following Git means here (the owner's ruling, an item before them): the stored object's bytes,
+            # not the merge's own result, land in dir/m.txt, and fsck names the object afterwards (below).
+            for t in ('git', 'den'):
+                m = out / name / t / 'dir/m.txt'
+                got = m.read_bytes() if m.is_file() else None
+                said = "the merge's own result" if got == original else \
+                    f"{oid[:12]}'s stored bytes (sha256 {hashlib.sha256(got).hexdigest()[:12]}), not the merge's own result" \
+                    if got is not None else 'no file'
+                verdict += f'; {t} dir/m.txt: {said}'
         if how in ('damaged', 'replaced', 'oversize') or shape == 'tree-as-blob':
             reader = [x.replace('{oid}', oid) for x in READERS[shape]]
             for argv in (['cat-file', '-p', oid], reader):
@@ -285,7 +305,7 @@ def main():
             verdict += '; named: ' + '; '.join(named)
         failures += bool(why)
         print(('FAIL ' if why else 'PASS ') + f'write-damage-{name}: `{" ".join(ARGV[caller])}` ' +
-              ('; '.join(why) if why else verdict), flush=True)
+              ('; '.join(why) + f' | readings: {verdict}' if why else verdict), flush=True)
         shutil.rmtree(out / name)
     print(f'write-damage: {rows} rows, {failures} failures', flush=True)
     return int(failures > 0)
