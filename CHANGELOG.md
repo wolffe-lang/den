@@ -1,5 +1,17 @@
 # Changes
 
+## Unreleased — the pinned image installs from a fixed snapshot of the archive
+
+- `ci/oracle.Containerfile` installed its packages from Ubuntu's live
+  archive, so a rebuild took whatever the archive held that day. When
+  openssl moved from 3.0.13-0ubuntu3.16 to 3.17, the HTTP rows, which pin
+  OpenSSL's binary and libraries by sha256, stopped at their digest check.
+  The image now installs from snapshot.ubuntu.com at 20261201T000000Z,
+  whose openssl is the one the rows pin, and prints the installed versions
+  of openssl, libssl3t64 and libssl-dev. The digest checks stay; moving the
+  snapshot is a change of its own. The image is amd64 only, as the snapshot
+  service serves no ports.
+
 ## Unreleased — stash builds its trees in a region; a transition its cache tree
 
 - `stash` built the index tree and the work tree in its own arena and kept
