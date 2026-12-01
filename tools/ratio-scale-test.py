@@ -16,7 +16,8 @@ Eleven rows, each den's CPU and peak over Git's, on the same fixture state, in t
   ratio-write-tree           write-tree, from the same staged copy
 
 ratio-commit and ratio-write-tree are MEASURE_ONLY (den#216): measured, their exits, trees and outputs checked as
-every row's are, and their ratios against Git in the same take printed, but not judged against a listing. They have
+every row's are, and their ratios against Git in the same take printed, but not judged against a listing or held to
+the host factor, which only a first record needs, so --filter can measure them alone. They have
 no first record yet; their bounds are frozen from the record after the change they measure, when they join FIRST and
 KNOWN like every other row.
 
@@ -442,7 +443,7 @@ def measure(a):
         if not why[row] and best[row]['git']['status'] != best[row]['den']['status']:
             why[row].append(f'exit status git {sorted(best[row]["git"]["status"])} den '
                             f'{sorted(best[row]["den"]["status"])}')
-        if host_why:
+        if host_why and row not in MEASURE_ONLY:
             why[row].append(host_why)
         if not why[row] and row not in MEASURE_ONLY:
             g = best[row]['git']
