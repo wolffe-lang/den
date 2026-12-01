@@ -216,6 +216,12 @@ fn loose_diagnostic(
         return false
     }
     if !d.whole {
+        // Past the header's 32 bytes zlib has a window, and Git's zlib was seen
+        // to read a distance too far back from it without refusing, and to
+        // stop later instead (den#222): which later refusal is not followed.
+        if d.why == "invalid distance too far back" {
+            return Unsupported("fsck diagnostics past a distance too far back")
+        }
         if d.why != "" { (mut messages).push("error: inflate: data stream error ({d.why})") }
         (mut messages).push("error: corrupt loose object '{name}'")
         (mut messages).push("error: unable to unpack contents of {path}")
