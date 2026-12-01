@@ -34,6 +34,9 @@ for tier in native release; do
     # Git where Git completes), beside the pinned Git; and rebase, whose commit
     # reads every blob in the index (a named refusal).
     tools/env python3 -I tools/hard-damage-test.py --tier "$tier"
+    # den#222: fsck over a damaged, malformed or wrong-type object names it
+    # as the pinned Git's does: exit, stdout and stderr, byte for byte.
+    tools/env python3 -I tools/fsck-damage-test.py --tier "$tier"
     # A warm diff --quiet's stat pass, counted: no path checked again after the
     # index read, and each path's bytes built once.
     tools/env python3 -I tools/path-work-test.py --tier "$tier" --wolf "$WOLF"
