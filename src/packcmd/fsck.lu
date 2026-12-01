@@ -177,7 +177,7 @@ fn loose_diagnostic(
     if !d.whole && d.data.len == 32 {
         return Unsupported("fsck compressed corruption diagnostics at the header's end")
     }
-    if !d.whole && d.data.len < 32 {
+    if !d.whole {
         if d.why != "" { (mut messages).push("error: inflate: data stream error ({d.why})") }
         (mut messages).push("error: unable to unpack header of {path}")
         return false
