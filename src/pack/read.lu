@@ -1123,6 +1123,16 @@ pub fn session_kind(s: Session, name: str) -> str ! PackErrors {
     not_found
 }
 
+/// Whether a loaded session's indexes name the object: a lookup in the parsed
+/// indexes, never a read of the pack. An unloaded session names nothing here.
+pub fn session_holds(s: Session, name: str) -> bool {
+    if !s.loaded { return false }
+    for index in s.indexes {
+        if slot_named(index, name) >= 0 { return true }
+    }
+    false
+}
+
 /// An unloaded session with no base cache: what a repository carries until
 /// its packs are opened (den#101). Listing nothing and reading nothing, it
 /// costs a command that never reads a packed object nothing.
