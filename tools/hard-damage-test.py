@@ -7,27 +7,32 @@ transition never writes it. The blob's loose object is either replaced by bytes 
 (damaged) or removed (missing). Each caller runs on a fresh fixture with its own change:
 
   reset-hard          a.txt changed in the work tree; `reset --hard`
-  checkout-f          a.txt changed; `checkout -f`
+  checkout-f          a.txt changed; `checkout -f main`, the branch checked out (den prints "Already on 'main'"
+                      for `checkout -f` with no operand, where Git prints nothing: a difference of its own)
   checkout-f-branch   a.txt changed; `checkout -f other` (other changes b.txt only)
   stash               a.txt changed; `stash`
   rebase              on topic (a.txt changed in one commit), `rebase main` (main changed b.txt since)
   submodule-update    the submodule's checkout at s1, the superproject recording s2 (x.txt changed);
                       `submodule update --force`
 
-den checks that such a blob exists and does not read it, as Git does not. So:
+The hard transition checks that such a blob exists and does not read it, as Git does not. So:
 
-- **damaged (six rows): parity.** den's exit status, stdout, stderr, HEAD, index, refs, operation state and work
-  tree (the submodule's too) equal Git's.
-- **missing (six rows): den refuses, by name.** den requires the blob to exist. Each row requires den's exit 128
-  and its exact stderr, and the state named below. It also requires Git's own answer, recorded beside it, so that
-  the row says exactly where den is stricter:
-  - Git completes under `reset --hard`, `checkout -f`, `checkout -f <branch>` and `submodule update --force`. There
-    den is stricter, and leaves the repository as it was.
-  - Git refuses (exit 1) under `stash` and `rebase`. Both refuse, with different messages.
-    - `stash`: den's entry is written before its reset refuses (den#212). Its refs are not compared; HEAD, the
-      index and the work tree are as they were.
-    - `rebase`: den stops in progress, as Git does, with the same HEAD, index, refs, state and work tree. Its
-      message names the wrong failure (den#213).
+- **damaged: parity, five rows.** den's exit status, stdout, stderr, HEAD, index, refs, operation state and work
+  tree (the submodule's too) equal Git's: `reset --hard`, `checkout -f main`, `checkout -f other`, `stash`,
+  `submodule update --force`.
+- **refused by name, seven rows.** Each requires den's exit 128, its exact stderr and the state named, and Git's
+  own answer, recorded beside it, so that the row says exactly where den is stricter.
+  - Missing blob: den requires it to exist.
+    - Git completes under `reset --hard`, `checkout -f main`, `checkout -f other` and `submodule update --force`;
+      there den is stricter, and leaves the repository as it was.
+    - Git refuses (exit 1) under `stash` and `rebase`; both refuse, with different messages. `stash`'s entry is
+      written before its reset refuses (den#212), so its refs are not compared, and HEAD, the index and the work
+      tree are as they were. `rebase` stops in progress as Git does, with the same HEAD, index, refs, state and
+      work tree; its message names the wrong failure (den#213).
+  - Damaged blob under `rebase`: the hard transition passes, but the replay's commit reads every blob in the index
+    (as den's `commit` and `write-tree` do; Git checks only that each exists), and refuses there. Git completes,
+    so den is stricter. It stops in progress before that commit: HEAD at main, the pick staged, so the index and
+    the work tree are Git's final ones.
 
 A fresh clone's checkout (clone, submodule add) has no index entry at any path, so no path is unchanged and the
 question cannot arise there.
@@ -43,21 +48,23 @@ GIT_SHA256 = 'c4848492938c4ebfffbefe1fbbaa68b9af90c86d1f6a20e76816c5ff37fcfa60'
 NOT_FOUND = 'fatal: not_found'
 CALLERS = {
     'reset-hard': ['reset', '--hard'],
-    'checkout-f': ['checkout', '-f'],
+    'checkout-f': ['checkout', '-f', 'main'],
     'checkout-f-branch': ['checkout', '-f', 'other'],
     'stash': ['stash'],
     'rebase': ['rebase', 'main'],
     'submodule-update': ['submodule', 'update', '--force'],
 }
-# Rows where den refuses: (den's stderr, Git's exit status, what den must leave).
+# Rows where den refuses, by (caller, damage): (den's stderr, Git's exit status, what den must leave).
 REFUSED = {
-    'reset-hard': (NOT_FOUND, 0, 'unchanged'),
-    'checkout-f': (NOT_FOUND, 0, 'unchanged'),
-    'checkout-f-branch': (NOT_FOUND, 0, 'unchanged'),
-    'submodule-update': ('fatal: submodule checkout: not_found', 0, 'unchanged'),
-    'stash': (NOT_FOUND, 1, 'unchanged but refs (den#212)'),
-    'rebase': ('Rebasing (1/1)\rfatal: not a git repository (or any of the parent directories): .git', 1,
-               'as Git leaves it (den#213)'),
+    ('reset-hard', 'missing'): (NOT_FOUND, 0, 'unchanged'),
+    ('checkout-f', 'missing'): (NOT_FOUND, 0, 'unchanged'),
+    ('checkout-f-branch', 'missing'): (NOT_FOUND, 0, 'unchanged'),
+    ('submodule-update', 'missing'): ('fatal: submodule checkout: not_found', 0, 'unchanged'),
+    ('stash', 'missing'): (NOT_FOUND, 1, 'unchanged but refs (den#212)'),
+    ('rebase', 'missing'): ('Rebasing (1/1)\rfatal: not a git repository (or any of the parent directories): .git', 1,
+                            'as Git leaves it (den#213)'),
+    ('rebase', 'damaged'): ('Rebasing (1/1)\rfatal: invalid', 0,
+                            'stopped before its commit, which reads every blob in the index'),
 }
 FIELDS = ('head', 'index', 'refs', 'state', 'work', 'sub')
 
@@ -190,14 +197,14 @@ def main():
                                   stderr=p.stderr.decode(errors='replace').strip())
             gs, ds = seen['git'], seen['den']
             why = []
-            if how == 'damaged':
+            if (caller, how) not in REFUSED:
                 for k in ('status', 'stdout', 'stderr'):
                     if gs[k] != ds[k]:
                         why.append(f'{k}: git {gs[k]!r:.120} den {ds[k]!r:.120}')
                 why += [f'{k} differs from Git' for k in FIELDS if gs['after'][k] != ds['after'][k]]
                 verdict = 'as Git: exit {}, the same output and the same repository'.format(gs['status'])
             else:
-                message, git_status, leave = REFUSED[caller]
+                message, git_status, leave = REFUSED[(caller, how)]
                 if gs['status'] != git_status:
                     why.append(f'Git exit {gs["status"]}, not the recorded {git_status}')
                 if ds['status'] != 128:
@@ -210,8 +217,16 @@ def main():
                     why += [f'den changed {k}' for k in FIELDS if ds['before'][k] != ds['after'][k]]
                 elif leave.startswith('unchanged but refs'):
                     why += [f'den changed {k}' for k in FIELDS if k != 'refs' and ds['before'][k] != ds['after'][k]]
-                else:
+                elif leave.startswith('as Git'):
                     why += [f'{k} differs from Git' for k in FIELDS if gs['after'][k] != ds['after'][k]]
+                else:
+                    main_id = next((l.split()[1] for l in ds['before']['refs'].decode().splitlines()
+                                    if l.split()[0] == 'refs/heads/main'), None)
+                    if ds['after']['head'].decode().strip() != main_id:
+                        why.append('den HEAD is not main')
+                    if 'rebase-merge' not in ds['after']['state']:
+                        why.append('den left no rebase in progress')
+                    why += [f'{k} differs from Git' for k in ('index', 'work') if gs['after'][k] != ds['after'][k]]
                 side = 'Git completes: den is stricter' if git_status == 0 else 'Git refuses too (exit 1)'
                 verdict = f'den refuses by name (exit 128, {message!r}), {leave}; {side}'
             failures += bool(why)

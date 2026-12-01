@@ -31,7 +31,8 @@ for tier in native release; do
     tools/env python3 -I tools/transition-obstruction-test.py --tier "$tier"
     # A hard transition over a path it does not change whose blob is damaged
     # (as Git: it is not read) or missing (den refuses by name; stricter than
-    # Git where Git completes), beside the pinned Git.
+    # Git where Git completes), beside the pinned Git; and rebase, whose commit
+    # reads every blob in the index (a named refusal).
     tools/env python3 -I tools/hard-damage-test.py --tier "$tier"
     # A warm diff --quiet's stat pass, counted: no path checked again after the
     # index read, and each path's bytes built once.
