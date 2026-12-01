@@ -1,5 +1,13 @@
 # Changes
 
+## Unreleased — stash push's reset reuses the scan's flattened HEAD
+
+- `stash push` flattened HEAD's tree twice: in the scan of the work tree,
+  and again for the reset after the stash was written, reading every tree
+  of HEAD a second time. The reset now takes the scan's list.
+- Every output, exit and object is unchanged. `ratio-stash`'s CPU guard
+  falls to 11.00.
+
 ## Unreleased — the pinned image installs from a fixed snapshot of the archive
 
 - `ci/oracle.Containerfile` installed its packages from Ubuntu's live
