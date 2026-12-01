@@ -274,14 +274,29 @@ fn transition_staged(
     if kind == 0 { return }
     value = next
     if kind == 1 { return }
-    let tree = index.build_trees(value)?
-    value.extensions = [index.Extension { signature: "TREE", data: copy tree.cache }]
+    // The cache tree is built in a region of its own, and only its bytes leave
+    // it: the build's assembly (every tree's bytes, its directories and
+    // entries) stayed in the caller's arena until the command exited. A
+    // failure inside runs again outside, where its error's message can leave.
+    var cache = List[List[byte]]()
+    region tree { cache = copy built_cache(value) }
+    if cache.len != 1 {
+        let tree = index.build_trees(value)?
+        cache = [copy tree.cache]
+    }
+    value.extensions = [index.Extension { signature: "TREE", data: copy cache[0] }]
     // A staged change kept through a switch, to a gitlink or a file, an
     // addition or a removal, leaves its trees invalid, as Git's does
     // (vc25 work and report rows).
     for path in stale {
         value = index.invalidate_tree(value, path)?
     }
+}
+
+// The index's cache-tree bytes, or nothing when the build fails.
+fn built_cache(value: index.Index) -> List[List[byte]] {
+    let tree = index.build_trees(value) else |_| { return List[List[byte]]() }
+    [copy tree.cache]
 }
 
 // prepare's Prepared pushed onto out, for transition_staged's region: from
