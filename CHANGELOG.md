@@ -1,5 +1,17 @@
 # Changes
 
+## Unreleased — stash builds its trees in a region; a transition its cache tree
+
+- `stash` built the index tree and the work tree in its own arena and kept
+  both assemblies (every tree's bytes, and the build's directories and
+  entries) until it exited: at 12,000 files about 74 MB of its 346 MB peak.
+  They are now built and written in a region that hands out only the root
+  id.
+- A switch, merge or hard transition builds the next index's cache tree the
+  same way, in a region that hands out only the cache tree's bytes.
+- Every output, exit and object is unchanged. `ratio-stash`'s peak guard
+  falls to 16.00.
+
 ## Unreleased — a hard reset checks that an unchanged path's blob exists, and does not read it
 
 - A hard transition (`reset --hard`, `checkout -f`, the reset inside `stash`,
