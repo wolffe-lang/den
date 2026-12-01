@@ -84,11 +84,11 @@ KNOWN = {
 # Regression guards under a listing (see the docstring). ratio-stash: pairing its paths in one pass took its CPU
 # from 59.60 times Git's to 46.67; writing its trees through the batch reader took it to 24.29 and its peak, listed at
 # 28.82, to 17.18; its hard reset checking that an unchanged path's blob exists, where it read the blob whole, took
-# its CPU to 12.44. Building its two trees in a region of their own, where they sat in the root arena until exit, is
-# predicted to take its peak to 12.9 to 14.3 times; the peak guard fails it over 16.00 times the ratchet, the CPU
-# guard over 20.00 times its own.
+# its CPU to 12.44; building its two trees in a region of their own took its peak to 12.81 (11.31 under wolf 0.2.42,
+# CPU 12.80). Its reset taking the scan's flattened HEAD, where it flattened HEAD again, is predicted to take its CPU
+# to 10.6 to 11.7 times; the CPU guard fails it over 11.00 times the ratchet, the peak guard over 16.00 times its own.
 CEILING = {
-    'ratio-stash': {'cpu': 20.00, 'peak': 16.00},
+    'ratio-stash': {'cpu': 11.00, 'peak': 16.00},
 }
 ROWS = {
     'ratio-status-cold': ('cold', ['status', '--porcelain']),
