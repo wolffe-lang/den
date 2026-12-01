@@ -37,6 +37,11 @@ for tier in native release; do
     # den#222: fsck over a damaged, malformed or wrong-type object names it
     # as the pinned Git's does: exit, stdout and stderr, byte for byte.
     tools/env python3 -I tools/fsck-damage-test.py --tier "$tier"
+    # A write over an object it does not change whose stored copy is damaged,
+    # replaced, oversize, of the wrong type or missing: commit, write-tree,
+    # stash and merge beside the pinned Git, each object still caught on read,
+    # and named by both tools' fsck (or a gap of den's, named).
+    tools/env python3 -I tools/write-damage-test.py --tier "$tier"
     # A warm diff --quiet's stat pass, counted: no path checked again after the
     # index read, and each path's bytes built once.
     tools/env python3 -I tools/path-work-test.py --tier "$tier" --wolf "$WOLF"
