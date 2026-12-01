@@ -145,18 +145,105 @@ fn corrupt_diagnostic(
         (mut messages).push("error: inflate: data stream error (incorrect header check)")
         (mut messages).push("error: unable to unpack header of {path}")
     } else {
-        let inflated = zlib.inflate(bytes, 16777344) else |_| {
-            return Unsupported("fsck compressed corruption diagnostics")
-        }
-        let actual = oid.digest("sha1", inflated.data)?
-        let _ = object.decode(bytes, actual, 16777216) else |_| {
-            return Unsupported("fsck malformed object diagnostics")
-        }
-        if oid.hex(actual)? == name { return Unsupported("fsck object read failure diagnostics") }
-        (mut messages).push("error: {oid.hex(actual)?}: hash-path mismatch, found at: {path}")
-        return
+        let whole = loose_diagnostic(repo, name, path, bytes, mut messages)?
+        if whole { return }
     }
     (mut messages).push("error: {name}: object corrupt or missing: {path}")
+}
+
+// Git's largest loose object read whole (core.bigFileThreshold's default);
+// past it Git streams the object and checks only its hash.
+fn big_file_threshold() -> int { 536870912 }
+
+// A loose object whose zlib header checks, as Git's fsck reads it (den#222):
+// its header first, from the first 32 bytes the stream makes, then its
+// contents. Pushes Git's lines for where and why it stops; true when the
+// stream is whole and the object is only another object than its name (a
+// hash-path mismatch, which Git does not follow with "corrupt or missing").
+// Shapes Git's text was not measured for keep a named refusal.
+fn loose_diagnostic(
+    repo: repository.Repo,
+    name: str,
+    path: str,
+    bytes: List[byte],
+    mut messages: List[str],
+) -> bool ! object.StoreErrors {
+    let d = zlib.inflate_diagnosed(bytes, 16777344) else |_| {
+        return Unsupported("fsck compressed corruption diagnostics past the read cap")
+    }
+    if d.dictionary { return Unsupported("fsck compressed corruption diagnostics with a dictionary") }
+    if !d.whole && d.data.len == 32 {
+        return Unsupported("fsck compressed corruption diagnostics at the header's end")
+    }
+    if !d.whole && d.data.len < 32 {
+        if d.why != "" { (mut messages).push("error: inflate: data stream error ({d.why})") }
+        (mut messages).push("error: unable to unpack header of {path}")
+        return false
+    }
+    let head = if d.data.len < 32 then d.data.len else 32
+    var nul = -1
+    for i in 0..head {
+        if d.data[i] as int == 0 { nul = i; break }
+    }
+    if nul < 0 {
+        (mut messages).push("error: unable to unpack header of {path}")
+        return false
+    }
+    let header = str_from_utf8(d.data[0..nul]) else |_| { return Unsupported("fsck object header bytes") }
+    var space = -1
+    for i in 0..header.len {
+        if header.bytes()[i] as int == 32 { space = i; break }
+    }
+    if space < 0 { return Unsupported("fsck malformed object diagnostics without a size") }
+    let kind = header[0..space]
+    if kind != "blob" && kind != "tree" && kind != "commit" && kind != "tag" {
+        (mut messages).push("error: unable to parse type from header '{header}' of {path}")
+        return false
+    }
+    let digits = header[space + 1..]
+    if digits.len == 0 || digits.len > 12 { return Unsupported("fsck malformed object size") }
+    var size = 0
+    for c in digits.bytes() {
+        if c as int < 48 || c as int > 57 { return Unsupported("fsck malformed object size") }
+        size = size * 10 + (c as int - 48)
+    }
+    let body = d.data.len - nul - 1
+    if size > big_file_threshold() {
+        if !d.whole || body == size || (repo.config["core.bigfilethreshold"] else "") != "" {
+            return Unsupported("fsck streamed object diagnostics")
+        }
+        (mut messages).push("error: hash mismatch for {path} (expected {name})")
+        return false
+    }
+    if !d.whole {
+        if d.why != "" { (mut messages).push("error: inflate: data stream error ({d.why})") }
+        (mut messages).push("error: corrupt loose object '{name}'")
+        (mut messages).push("error: unable to unpack contents of {path}")
+        return false
+    }
+    if d.consumed < bytes.len {
+        if d.data.len <= 32 { return Unsupported("fsck short object with trailing bytes") }
+        (mut messages).push("error: garbage at end of loose object '{name}'")
+        (mut messages).push("error: unable to unpack contents of {path}")
+        return false
+    }
+    if body > size { return Unsupported("fsck object longer than its header") }
+    if body < size {
+        // Git reads the declared size, the bytes the stream did not make left
+        // zero, and hashes that.
+        var padded = copy d.data
+        while padded.len < nul + 1 + size { (mut padded).push(0 as byte) }
+        let short = oid.digest("sha1", padded)?
+        (mut messages).push("error: {oid.hex(short)?}: hash-path mismatch, found at: {path}")
+        return true
+    }
+    let actual = oid.digest("sha1", d.data)?
+    let _ = object.decode(bytes, actual, 16777216) else |_| {
+        return Unsupported("fsck malformed object diagnostics")
+    }
+    if oid.hex(actual)? == name { return Unsupported("fsck object read failure diagnostics") }
+    (mut messages).push("error: {oid.hex(actual)?}: hash-path mismatch, found at: {path}")
+    true
 }
 
 fn checked_reflogs(
@@ -397,7 +484,8 @@ fn fsck(args: List[str]) -> int ! object.StoreErrors {
                 missing[name] = "blob"
                 status |= 2
             } else if (kinds[name] else "") != "blob" {
-                return Unsupported("fsck index object diagnostics")
+                // Git names it and leaves the exit status alone (den#222).
+                (mut messages).push("error: object {name} is a {kinds[name] else ""}, not a blob")
             }
             roots[name] = true
         }
