@@ -29,6 +29,10 @@ for tier in native release; do
     # den#185: a transition refuses or completes as Git does, never half-applied:
     # what stands in a new path's way, beside the pinned Git (den follows Git).
     tools/env python3 -I tools/transition-obstruction-test.py --tier "$tier"
+    # A hard transition over a path it does not change whose blob is damaged
+    # (as Git: it is not read) or missing (den refuses by name; stricter than
+    # Git where Git completes), beside the pinned Git.
+    tools/env python3 -I tools/hard-damage-test.py --tier "$tier"
     # A warm diff --quiet's stat pass, counted: no path checked again after the
     # index read, and each path's bytes built once.
     tools/env python3 -I tools/path-work-test.py --tier "$tier" --wolf "$WOLF"
