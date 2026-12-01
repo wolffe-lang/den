@@ -45,7 +45,25 @@ pub fn title(ctx: worktree.Context, id: oid.Oid) -> List[byte] ! commit.CommitEr
     out
 }
 
+// The trees are built and written in a region of their own, and only the
+// root id leaves it: the assembly (every tree's bytes, and the build's
+// directories and entries) sat in the caller's arena until stash exited, and
+// held a fifth of its peak. A failure inside runs again outside, where its
+// error's message can leave.
 fn write_trees(ctx: worktree.Context, value: index.Index) -> oid.Oid ! commit.CommitErrors {
+    var root = List[oid.Oid]()
+    region trees { root = copy written_root(ctx, value) }
+    if root.len == 1 { return copy root[0] }
+    write_assembly(ctx, value)
+}
+
+// write_assembly's root, or nothing when it fails.
+fn written_root(ctx: worktree.Context, value: index.Index) -> List[oid.Oid] {
+    let id = write_assembly(ctx, value) else |_| { return List[oid.Oid]() }
+    [id]
+}
+
+fn write_assembly(ctx: worktree.Context, value: index.Index) -> oid.Oid ! commit.CommitErrors {
     let assembly = index.build_trees(value)?
     // One batch reader answers whether each tree is stored, its pack indexes
     // parsed once: write_object reopened the repository, parsed its
