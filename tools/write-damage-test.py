@@ -82,6 +82,7 @@ ARGV = {
     'stash': ['stash'],
     'merge': ['merge', '--no-edit', 'other'],
 }
+REPLACED_BLOB = b'other bytes under this name\n'
 FIELDS = ('status', 'stdout', 'stderr', 'head', 'index', 'refs', 'state', 'work')
 # What each row requires of den against Git. 'parity': every field equal. Otherwise the fields allowed to differ,
 # each with den's exact value ('before': as the seed left it) and why; every other field must equal Git's.
@@ -159,7 +160,7 @@ def main():
         else:
             # A valid object of the same type and other content: for a blob, other bytes; for a tree, HEAD's root
             # tree's own entries.
-            body = b'other bytes under this name\n' if kind == 'blob' else \
+            body = REPLACED_BLOB if kind == 'blob' else \
                 run([git, 'cat-file', 'tree', 'HEAD^{tree}'], repo).stdout
             p.write_bytes(zlib.compress(f'{kind} {len(body)}\0'.encode() + body))
 
@@ -274,9 +275,10 @@ def main():
             for t in ('git', 'den'):
                 m = out / name / t / 'dir/m.txt'
                 got = m.read_bytes() if m.is_file() else None
-                said = "the merge's own result" if got == original else \
-                    f"{oid[:12]}'s stored bytes (sha256 {hashlib.sha256(got).hexdigest()[:12]}), not the merge's own result" \
-                    if got is not None else 'no file'
+                said = ("the merge's own result" if got == original else
+                        f"{oid[:12]}'s stored bytes, not the merge's own result" if got == REPLACED_BLOB else
+                        'neither (as before the merge)' if got == (out / name / 'seed/dir/m.txt').read_bytes() else
+                        'other bytes' if got is not None else 'no file')
                 verdict += f'; {t} dir/m.txt: {said}'
         if how in ('damaged', 'replaced', 'oversize') or shape == 'tree-as-blob':
             reader = [x.replace('{oid}', oid) for x in READERS[shape]]
