@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """den#193: den against Git as a ratio, at 12,000 files.
 
-Nine rows, each den's CPU and peak over Git's, on the same fixture state, in the same takes:
+Eleven rows, each den's CPU and peak over Git's, on the same fixture state, in the same takes:
 
   ratio-status-cold          status --porcelain, the first scan: every entry racily clean
   ratio-status-warm          status --porcelain, the refreshed index
@@ -12,6 +12,13 @@ Nine rows, each den's CPU and peak over Git's, on the same fixture state, in the
   ratio-pull-ff              pull --no-rebase origin main, --moved commits behind
   ratio-pull-merge           the same, with one local commit
   ratio-stash                stash, from a fresh copy of the changed checkout (one file changed early in path order)
+  ratio-commit               commit -q -m ratio, from a fresh copy of the changed checkout with that file staged
+  ratio-write-tree           write-tree, from the same staged copy
+
+ratio-commit and ratio-write-tree are MEASURE_ONLY (den#216): measured, their exits, trees and outputs checked as
+every row's are, and their ratios against Git in the same take printed, but not judged against a listing. They have
+no first record yet; their bounds are frozen from the record after the change they measure, when they join FIRST and
+KNOWN like every other row.
 
 The fixture is pull-scale-test.py's, generated with Git's fast-import at --files (12,000): 1,000 directories of four
 subdirectories, 5,000 commits, the clones' objects in 44 packs. Status and diff run in place on three clones of it,
@@ -90,6 +97,8 @@ KNOWN = {
 CEILING = {
     'ratio-stash': {'cpu': 11.00, 'peak': 16.00},
 }
+# Measured, checked for exits, trees and outputs, not yet judged (see the docstring).
+MEASURE_ONLY = ('ratio-commit', 'ratio-write-tree')
 ROWS = {
     'ratio-status-cold': ('cold', ['status', '--porcelain']),
     'ratio-status-warm': ('warm', ['status', '--porcelain']),
@@ -100,6 +109,8 @@ ROWS = {
     'ratio-pull-ff': ('ff', ['pull', '--no-rebase', 'origin', 'main']),
     'ratio-pull-merge': ('merge', ['pull', '--no-rebase', 'origin', 'main']),
     'ratio-stash': ('stash', ['stash']),
+    'ratio-commit': ('staged', ['commit', '-q', '-m', 'ratio']),
+    'ratio-write-tree': ('staged', ['write-tree']),
 }
 CHECKOUTS = ('cold', 'warm', 'changed')
 # The first record, den#193's discovery take (release build, both binaries evicted, the least of three takes): for each
@@ -183,7 +194,9 @@ def self_check():
     say(NEAR_GIT == 2.0, f'ratio-scale-target NEAR_GIT is 2.0 for CPU and peak ({NEAR_GIT})')
     say(RATCHET == {'cpu': 1.10, 'peak': 1.05},
         'ratio-scale-ratchet a listed CPU ratio may grow 10%, a listed peak 5%, no more')
-    say(len(ROWS) == 9 and all(n.startswith('ratio-') for n in ROWS), 'ratio-scale-names nine rows')
+    say(len(ROWS) == 11 and all(n.startswith('ratio-') for n in ROWS), 'ratio-scale-names eleven rows')
+    say(all(r in ROWS and r not in FIRST and r not in KNOWN and r not in CEILING for r in MEASURE_ONLY),
+        'ratio-scale-measure-only every measure-only row is a row with no first record, listing or guard yet')
     bad = [f'{r}.{m}' for r, metrics in KNOWN.items() for m, v in metrics.items()
            if r not in ROWS or m not in RATCHET or type(v) not in (int, float) or v <= NEAR_GIT * RATCHET[m]]
     say(not bad, 'ratio-scale-known every listed entry names a row and a metric, with a ratio over its band'
@@ -202,8 +215,9 @@ def self_check():
     say(ratio(3.0, 1.5) == 2.0 and ratio(1.0, 2.0) == 0.5, 'ratio-scale-ratio den over Git: 3 over 1.5 is 2.0')
     wrong = [f'{r}.{m}' for r, metrics in KNOWN.items() for m, v in metrics.items() if r in FIRST
              and v != round(FIRST[r][0] / FIRST[r][2] if m == 'cpu' else FIRST[r][1] / FIRST[r][3], 2)]
-    say(sorted(FIRST) == sorted(ROWS) and not wrong, 'ratio-scale-first every row has its first record, and every '
-        'listed ratio is den\'s over Git\'s there' + (': ' + ', '.join(wrong) if wrong else ''))
+    say(sorted(FIRST) == sorted(r for r in ROWS if r not in MEASURE_ONLY) and not wrong, 'ratio-scale-first every '
+        'judged row has its first record, and every listed ratio is den\'s over Git\'s there'
+        + (': ' + ', '.join(wrong) if wrong else ''))
     first_git = {r: FIRST[r][2] for r in HOST_ROWS}
     say(host_factor(first_git) == 1.0 and host_factor({r: 0.9 * v for r, v in first_git.items()}) == 0.9
         and HOST_RANGE == (0.80, 1.25) and GIT_RANGE == (0.75, 1.33),
@@ -266,7 +280,8 @@ def measure(a):
         Path(a.report).write_text(json.dumps(report, indent=1) + '\n')
         words = [w for r in report['rows'].values() for w in (r.get('cpu_word'), r.get('peak_word'))]
         print(f'ratio-scale: MEASURED rows={len(rows)} pass={len(rows) - fails} fail={fails} '
-              f'known-over={words.count("KNOWN-OVER")} near={words.count("NEAR")} (target {NEAR_GIT}; band to '
+              f'known-over={words.count("KNOWN-OVER")} near={words.count("NEAR")} '
+              f'measure-only={sum(r in MEASURE_ONLY for r in rows)} (target {NEAR_GIT}; band to '
               f'{NEAR_GIT * RATCHET["cpu"]:.2f} CPU, {NEAR_GIT * RATCHET["peak"]:.2f} peak; ratchet '
               f'{RATCHET["cpu"]} CPU, {RATCHET["peak"]} peak)', flush=True)
         return int(fails > 0)
@@ -330,11 +345,15 @@ def measure(a):
             return None if index < lo else f'cold: the index is {index - lo:+.1f} s from the oldest file, not before it'
         if index < hi + 1:
             return f'{state}: the index is {index - hi:+.1f} s from the newest file, not a second after it'
-        if state in ('warm', 'changed', 'stash'):
+        if state in ('warm', 'changed', 'stash', 'staged'):
             names = git_run(['diff', '--name-only'], cwd).stdout.decode().splitlines()
             want = [first] if state in ('changed', 'stash') else []
             if names != want:
                 return f'{state}: {len(names)} paths differ, not {len(want)}'
+        if state == 'staged':
+            staged = git_run(['diff', '--cached', '--name-only'], cwd).stdout.decode().splitlines()
+            if staged != [first]:
+                return f'staged: {len(staged)} paths staged, not 1'
         return None
 
     def place(state, tool):
@@ -343,9 +362,11 @@ def measure(a):
         work = out / f'work-{tool}'
         if work.exists():
             shutil.rmtree(work)
-        seed = st / 'changed' if state == 'stash' else fx / f'seed-{state}'
+        seed = st / 'changed' if state in ('stash', 'staged') else fx / f'seed-{state}'
         subprocess.run(['cp', '-a', str(seed), str(work)], check=True)
         git_run(['update-index', '-q', '--refresh'], work)
+        if state == 'staged':
+            git_run(['add', first], work)
         return work
 
     parent = out / 'minimal-parent'
@@ -423,7 +444,7 @@ def measure(a):
                             f'{sorted(best[row]["den"]["status"])}')
         if host_why:
             why[row].append(host_why)
-        if not why[row]:
+        if not why[row] and row not in MEASURE_ONLY:
             g = best[row]['git']
             for name, got, ref in (('CPU', g['cpu'] * 1000, FIRST[row][2] * host), ('peak', g['kib'], FIRST[row][3])):
                 if not GIT_RANGE[0] <= got / ref <= GIT_RANGE[1]:
@@ -440,9 +461,15 @@ def measure(a):
             print(f'FAIL {row} {"; ".join(why[row])}', flush=True)
             continue
         d, g = best[row]['den'], best[row]['git']
-        cpu, peak = ratio(d['cpu'] * 1000, FIRST[row][2] * host), ratio(d['kib'], FIRST[row][3])
         take_cpu, take_peak = ratio(d['cpu'], g['cpu']), ratio(d['kib'], g['kib'])
-        (cpu_ok, cpu_word, cpu_why), (peak_ok, peak_word, peak_why) = judge(row, 'cpu', cpu), judge(row, 'peak', peak)
+        if row in MEASURE_ONLY:
+            cpu, peak = take_cpu, take_peak
+            unjudged = 'against Git in this take; not judged until its first record'
+            (cpu_ok, cpu_word, cpu_why), (peak_ok, peak_word, peak_why) = \
+                (True, 'MEASURE-ONLY', unjudged), (True, 'MEASURE-ONLY', unjudged)
+        else:
+            cpu, peak = ratio(d['cpu'] * 1000, FIRST[row][2] * host), ratio(d['kib'], FIRST[row][3])
+            (cpu_ok, cpu_word, cpu_why), (peak_ok, peak_word, peak_why) = judge(row, 'cpu', cpu), judge(row, 'peak', peak)
         ok = cpu_ok and peak_ok
         fails += not ok
         entry.update(verdict='PASS' if ok else 'FAIL', den_cpu=d['cpu'], den_kib=d['kib'], git_cpu=g['cpu'],
