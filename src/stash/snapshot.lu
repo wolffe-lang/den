@@ -52,7 +52,7 @@ pub fn title(ctx: worktree.Context, id: oid.Oid) -> List[byte] ! commit.CommitEr
 // error's message can leave.
 fn write_trees(ctx: worktree.Context, value: index.Index) -> oid.Oid ! commit.CommitErrors {
     var root = List[oid.Oid]()
-    region trees { root = copy written_root(ctx, value) }
+    root = written_root(ctx, value)
     if root.len == 1 { return copy root[0] }
     write_assembly(ctx, value)
 }
