@@ -1,5 +1,25 @@
 # Changes
 
+## Unreleased — a hard reset checks that an unchanged path's blob exists, and does not read it
+
+- A hard transition (`reset --hard`, `checkout -f`, the reset inside `stash`,
+  `rebase`, `submodule update --force`) read the blob of every path it
+  targets before writing anything. That included paths where the index and
+  the work tree already hold the target's blob, which nothing writes. For
+  `stash` at 12,000 files that was every blob, read whole and inflated,
+  more than half of the command's instructions. Such a path is now checked
+  to exist (a lookup in the parsed pack indexes, then the loose path), as
+  Git checks, when no attribute rule is possible.
+- So a damaged blob at a path the transition does not change no longer
+  stops it, as it does not stop Git. A missing one still refuses as before
+  (`fatal: not_found`), where Git completes under `reset --hard`,
+  `checkout -f` and `submodule update`: den is stricter there.
+- `tools/hard-damage-test.py` holds both cases for each caller beside the
+  pinned Git: parity where the blob is damaged, and den's named refusal,
+  with Git's answer beside it, where it is missing. `rebase` over a damaged
+  blob still refuses at its commit, which reads every blob in the index.
+- `ratio-stash`'s CPU guard falls to 20.00.
+
 ## Unreleased — stash writes its trees through one batch reader
 
 - `stash push` wrote each tree of the index commit and the work-tree commit
