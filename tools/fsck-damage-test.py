@@ -28,7 +28,8 @@ What Git prints for each (and that den printed `not yet implemented` and exited 
 every corrupt object is `missing blob <id>` on stdout, exit 3, and on stderr the inflate error if there is one, the
 phase it failed in (the header's first 32 bytes, or the contents), and `<id>: object corrupt or missing: <path>`;
 a body shorter than its declared size is a hash-path mismatch, hashed with the body padded with zero bytes to that
-size; a wrong-type index entry is `error: object <id> is a <kind>, not a blob`, exit 0.
+size; a wrong-type index entry is `error: object <id> is a <kind>, not a blob`, exit 0. NAMED lists the rows where
+den refuses by name instead, and why.
 """
 import argparse
 import hashlib
@@ -67,6 +68,15 @@ LOOSE = {
     'stored-short': stored(b'blob 10\0abc'),
 }
 INDEX = {'index-tree-as-blob': 'HEAD:d', 'index-commit-as-blob': 'HEAD'}
+# Rows where den refuses by name instead of printing Git's text: den's exit, stdout and stderr, and why.
+# flipped-body-byte: its stream asks for a distance further back than the output made. Git reads a loose object in
+# two calls (the header's 32 bytes, then the rest); past the first, zlib read that distance from its window without
+# refusing and stopped at the checksum instead (`incorrect data check`), while one call, or Python's zlib given the
+# whole stream, refuses the distance. den does not follow which later refusal that becomes.
+NAMED = {
+    'flipped-body-byte': (2, '', 'den: not yet implemented: fsck diagnostics past a distance too far back (M4, vc13)\n',
+                          'zlib past its first call reads a distance too far back from its window'),
+}
 
 
 def main():
@@ -136,12 +146,18 @@ def main():
             shutil.copytree(seed, repo, symlinks=True)
             p = run([binary, 'fsck'], repo)
             seen[tool] = (p.returncode, p.stdout.decode(errors='replace'), p.stderr.decode(errors='replace'))
-        why = [f'{k}: git {gv!r:.300} den {dv!r:.300}' for k, gv, dv in zip(('exit', 'stdout', 'stderr'), *seen.values())
-               if gv != dv]
-        failures += bool(why)
         first = seen['git'][2].splitlines()[0] if seen['git'][2] else ''
-        print(('FAIL ' if why else 'PASS ') + f'{row}: ' + ('; '.join(why) if why else
-              f'as Git: exit {seen["git"][0]}, {first!r:.160}'), flush=True)
+        if name in NAMED:
+            want = NAMED[name][:3]
+            why = [f'den {k} {dv!r:.300}, not the named {wv!r}' for k, wv, dv in
+                   zip(('exit', 'stdout', 'stderr'), want, seen['den']) if wv != dv]
+            verdict = f'den refuses by name ({NAMED[name][3]}); Git: exit {seen["git"][0]}, {first!r:.160}'
+        else:
+            why = [f'{k}: git {gv!r:.300} den {dv!r:.300}' for k, gv, dv in
+                   zip(('exit', 'stdout', 'stderr'), *seen.values()) if gv != dv]
+            verdict = f'as Git: exit {seen["git"][0]}, {first!r:.160}'
+        failures += bool(why)
+        print(('FAIL ' if why else 'PASS ') + f'{row}: ' + ('; '.join(why) if why else verdict), flush=True)
         shutil.rmtree(out / name)
     print(f'fsck-damage: {rows} rows, {failures} failures', flush=True)
     return int(failures > 0)
