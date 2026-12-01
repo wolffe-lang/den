@@ -182,7 +182,9 @@ fn push(args: List[str], start: int, mode: str) -> int ! commit.CommitErrors {
         exists => { eprint("Cannot save the current status"); return 1 },
         _ => { return Fatal("cannot update refs/stash: {e}") },
     }
-    let tree = worktree.flatten_tree(ctx.repo, entry.head)?
+    // The scan flattened this commit's tree already (entry.head is the scan's
+    // HEAD): flattening it again read every tree of HEAD a second time.
+    let tree = copy scan.head_entries
     var tx = index.begin_from(
         ctx.repo,
         1000000000,
