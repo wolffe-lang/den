@@ -1,5 +1,23 @@
 # Changes
 
+## Unreleased — fsck names a damaged, malformed or wrong-type object
+
+- `den fsck` stopped with exit 2 ("not yet implemented") on a loose object
+  whose stream does not inflate, on one whose header does not decode, and
+  on an index entry naming a tree or a commit under a blob's mode. It now
+  prints what Git's fsck prints and exits as Git's does: the inflate error
+  in zlib's words, whether the object stopped in its header's first 32
+  bytes or in its contents, `<id>: object corrupt or missing`, and
+  `missing blob <id>` (exit 3); a body shorter than its header says, as the
+  hash-path mismatch of the object padded with zero bytes to that size; and
+  `object <id> is a tree, not a blob` with the exit status left alone.
+  Shapes whose text was not measured keep a named refusal, among them a
+  distance too far back past the header: Git's zlib, reading the object in
+  two calls, was seen to read that distance from its window and stop later
+  instead. The inflater records each refusal's reason as a number, written
+  only as it refuses (den#222).
+  `tools/fsck-damage-test.py`: 15 rows beside the pinned Git.
+
 ## Unreleased — the pinned image installs from a fixed snapshot of the archive
 
 - `ci/oracle.Containerfile` installed its packages from Ubuntu's live
