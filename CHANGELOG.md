@@ -1,5 +1,13 @@
 # Changes
 
+## Unreleased — stash push's reset reuses the scan's flattened HEAD
+
+- `stash push` flattened HEAD's tree twice: in the scan of the work tree,
+  and again for the reset after the stash was written, reading every tree
+  of HEAD a second time. The reset now takes the scan's list.
+- Every output, exit and object is unchanged. `ratio-stash`'s CPU guard
+  falls to 11.00.
+
 ## Unreleased — stash builds its trees in a region; a transition its cache tree
 
 - `stash` built the index tree and the work tree in its own arena and kept
