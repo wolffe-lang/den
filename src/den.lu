@@ -1,5 +1,6 @@
 //! member: false
 
+use std.env
 use blame
 use commit
 use diff
@@ -42,13 +43,64 @@ fn compiler_provenance() -> str {
     "unrecorded compiler; local source build"
 }
 
-fn main() -> int {
-    var args = env_args()
-    // git(1): --no-optional-locks before the command is GIT_OPTIONAL_LOCKS=0.
-    while args.len > 0 && args[0] == "--no-optional-locks" {
-        env_set("GIT_OPTIONAL_LOCKS", "0") else |_| {}
-        args = args[1..args.len]
+error GlobalOptionErrors = {GlobalOptionExit(int)}
+
+fn global_usage() {
+    eprint(
+        "usage: git [-v | --version] [-h | --help] [-C <path>] [-c <name>=<value>]\n           [--exec-path[=<path>]] [--html-path] [--man-path] [--info-path]\n           [-p | --paginate | -P | --no-pager] [--no-replace-objects] [--no-lazy-fetch]\n           [--no-optional-locks] [--no-advice] [--bare] [--git-dir=<path>]\n           [--work-tree=<path>] [--namespace=<name>] [--config-env=<name>=<envvar>]\n           <command> [<args>]",
+    )
+}
+
+// git(1): only the prefix belongs to the global parser. Config parameters
+// retain implicit booleans and survive local child invocation in Git's own
+// quoted environment representation, without rewriting an inherited COUNT.
+fn global_options(args: List[str]) -> List[str] ! GlobalOptionErrors {
+    var at = 0
+    while at < args.len {
+        let arg = args[at]
+        if arg == "--no-optional-locks" {
+            env.set("GIT_OPTIONAL_LOCKS", "0") else |_| { return GlobalOptionExit(128) }
+            at += 1
+            continue
+        }
+        if arg != "-C" && arg != "-c" { break }
+        if at + 1 == args.len {
+            eprint(
+                if arg == "-C" {
+                    "no directory given for '-C' option"
+                } else {
+                    "-c expects a configuration string"
+                },
+            )
+            global_usage()
+            return GlobalOptionExit(129)
+        }
+        let value = args[at + 1]
+        if arg == "-C" {
+            if value != "" {
+                env.set_cwd(value) else |e| {
+                    let reason = match e {
+                        not_found => "No such file or directory",
+                        denied => "Permission denied",
+                        io => if os_error() == 20 then "Not a directory" else "Input/output error",
+                    }
+                    eprint("fatal: cannot change to '{value}': {reason}")
+                    return GlobalOptionExit(128)
+                }
+            }
+        } else {
+            let prior = env.get("GIT_CONFIG_PARAMETERS") else ""
+            let quoted = "'" + value.replace("'", "'\\''") + "'"
+            let next = if prior == "" then quoted else "{prior} {quoted}"
+            env.set("GIT_CONFIG_PARAMETERS", next) else |_| { return GlobalOptionExit(128) }
+        }
+        at += 2
     }
+    args[at..]
+}
+
+fn main() -> int {
+    let args = global_options(env_args()) else |GlobalOptionExit(code)| { return code }
     if args.len == 1 && args[0] == "--version" {
         print("den 0.1.0 (built with {compiler_provenance()})")
         return 0

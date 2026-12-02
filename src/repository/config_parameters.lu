@@ -1,0 +1,79 @@
+// Command-scope parameter quoting, measured through Git's environment only.
+// No shell is started: these words are data, never executable commands.
+
+fn parameter_format() -> str {
+    "error: bogus format in GIT_CONFIG_PARAMETERS\nfatal: unable to parse command-line config"
+}
+
+fn parameter_space(b: byte) -> bool {
+    b == 32 as byte || b as int >= 9 && b as int <= 13
+}
+
+fn parameter_word(data: List[byte], start: int) -> (str, int) ! ConfigReadErrors {
+    var at = start
+    var value = List[byte]()
+    loop {
+        if at >= data.len || data[at] != 39 as byte {
+            return ConfigDiagnostic(parameter_format())
+        }
+        at += 1
+        while at < data.len && data[at] != 39 as byte {
+            (mut value).push(data[at])
+            at += 1
+        }
+        if at == data.len { return ConfigDiagnostic(parameter_format()) }
+        at += 1
+        if at + 1 < data.len &&
+            data[at] == 92 as byte &&
+            (data[at + 1] == 39 as byte || data[at + 1] == 33 as byte) {
+            (mut value).push(data[at + 1])
+            at += 2
+        } else {
+            break
+        }
+    }
+    let text = str_from_utf8(value) else |_| { return ConfigDiagnostic(parameter_format()) }
+    (text, at)
+}
+
+/// Both observed encodings: 'key=value' and 'key'='value'; a word with no
+/// equals sign is an implicit boolean. Order and empty values are retained.
+pub fn command_parameters(input: str) -> List[ConfigEntry] ! ConfigReadErrors {
+    let data = input.bytes()
+    var entries = List[ConfigEntry]()
+    var at = 0
+    while at < data.len {
+        while at < data.len && parameter_space(data[at]) { at += 1 }
+        if at == data.len { break }
+        let (word, next) = parameter_word(data, at)?
+        at = next
+        var raw = word, value = "true", implicit = true
+        if at < data.len && data[at] == 61 as byte {
+            let (parsed, end) = parameter_word(data, at + 1)?
+            value = parsed
+            implicit = false
+            at = end
+        } else {
+            let equal = word.find("=") else -1
+            if equal >= 0 {
+                raw = word[0..equal]
+                value = word[equal + 1..]
+                implicit = false
+            }
+        }
+        if at < data.len && !parameter_space(data[at]) {
+            return ConfigDiagnostic(parameter_format())
+        }
+        let key = config_key(raw) else |_| {
+            let problem = if raw.contains(".") {
+                "error: invalid key: {raw}"
+            } else {
+                "error: key does not contain a section: {raw}"
+            }
+            return ConfigDiagnostic("{problem}\nfatal: unable to parse command-line config")
+        }
+        config_include(key)?
+        (mut entries).push(ConfigEntry { key: key, value: value, implicit: implicit })
+    }
+    entries
+}
