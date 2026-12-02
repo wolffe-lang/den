@@ -1,6 +1,17 @@
 # Changes
 
-## Unreleased — commit, write-tree, stash and merge check that an unchanged object exists, as Git does
+## 0.1.0 — 2026-11-20
+
+- First 0.1.0 preview of Git-compatible objects, local history, worktree operations and experimental transports. This is not a complete replacement for Git.
+- Align the package and CLI release version. Release builds record the compiler observed at build time; local source builds report unrecorded provenance.
+- Require every gate leaf at the exact tag before staging macOS arm64 and Linux x86-64 archives with SHA-256 sidecars. Releases remain drafts until explicitly published.
+- Pull, merge, diff and commit handle files up to 1,000,000,000 bytes where they stopped at 16 MiB; a fast-forward pull of one commit takes about 2 to 3 times Git's CPU, and the diff and pull speed rows carry ceilings checked on every gate take.
+- Reading the index of a large tree takes near-linear time, adding thousands of files is held to Git's index and a memory bound, and change summaries count lines with no bound on differing lines.
+- Follow symbolic links in pulls, read clones Git made, pull a week's work, and end a fetch from a remote that stops sending with a named line (30 seconds without pack data, 120 before the first byte).
+- Read local time zones and identities as Git does, name directories the walk cannot open, and handle submodules and the everyday wire gaps over smart HTTP.
+- The entries below, headed Unreleased, give the detail of each part of this release.
+
+### Unreleased — commit, write-tree, stash and merge check that an unchanged object exists, as Git does
 
 - `commit` and `write-tree` read every staged object whole to write past
   it: 12,000 reads at 12,000 files, and a reopening of the repository for
@@ -22,7 +33,7 @@
   until their bounds are frozen from a record. `tools/write-damage-test.py`
   holds 16 rows beside the pinned Git.
 
-## Unreleased — fsck names a damaged, malformed or wrong-type object
+### Unreleased — fsck names a damaged, malformed or wrong-type object
 
 - `den fsck` stopped with exit 2 ("not yet implemented") on a loose object
   whose stream does not inflate, on one whose header does not decode, and
@@ -40,7 +51,7 @@
   only as it refuses (den#222).
   `tools/fsck-damage-test.py`: 15 rows beside the pinned Git.
 
-## Unreleased — stash push's reset reuses the scan's flattened HEAD
+### Unreleased — stash push's reset reuses the scan's flattened HEAD
 
 - `stash push` flattened HEAD's tree twice: in the scan of the work tree,
   and again for the reset after the stash was written, reading every tree
@@ -48,7 +59,7 @@
 - Every output, exit and object is unchanged. `ratio-stash`'s CPU guard
   falls to 11.00.
 
-## Unreleased — the pinned image installs from a fixed snapshot of the archive
+### Unreleased — the pinned image installs from a fixed snapshot of the archive
 
 - `ci/oracle.Containerfile` installed its packages from Ubuntu's live
   archive, so a rebuild took whatever the archive held that day. When
@@ -60,7 +71,7 @@
   snapshot is a change of its own. The image is amd64 only, as the snapshot
   service serves no ports.
 
-## Unreleased — stash builds its trees in a region; a transition its cache tree
+### Unreleased — stash builds its trees in a region; a transition its cache tree
 
 - `stash` built the index tree and the work tree in its own arena and kept
   both assemblies (every tree's bytes, and the build's directories and
@@ -72,14 +83,14 @@
 - Every output, exit and object is unchanged. `ratio-stash`'s peak guard
   falls to 16.00.
 
-## Unreleased — wolf 0.2.42
+### Unreleased — wolf 0.2.42
 
 - den is built with wolf 0.2.42 (95e4053) and the std it bundles (d58f9e1c);
   lupin stays at 0.1.63 (2becebc4). The newest-release leaf builds with 0.2.42
   too. The release was read twice from the release API, and every pinned archive
   was hashed (`notes/pins-0.2.42/`).
 
-## Unreleased — a hard reset checks that an unchanged path's blob exists, and does not read it
+### Unreleased — a hard reset checks that an unchanged path's blob exists, and does not read it
 
 - A hard transition (`reset --hard`, `checkout -f`, the reset inside `stash`,
   `rebase`, `submodule update --force`) read the blob of every path it
@@ -99,7 +110,7 @@
   blob still refuses at its commit, which reads every blob in the index.
 - `ratio-stash`'s CPU guard falls to 20.00.
 
-## Unreleased — stash writes its trees through one batch reader
+### Unreleased — stash writes its trees through one batch reader
 
 - `stash push` wrote each tree of the index commit and the work-tree commit
   with the object store's plain write, which reopens the repository, parses
@@ -114,7 +125,7 @@
   adds a peak guard of 22.00. The guards are regression guards, not the
   speed bar.
 
-## Unreleased — stash pairs its paths in one pass
+### Unreleased — stash pairs its paths in one pass
 
 - `stash push` paired the index with the work tree by comparing every index
   entry with every work-tree file, and found which HEAD paths the index
@@ -137,7 +148,7 @@
   times Git: writing stash's trees through the batch reader, and reading only
   the blobs its reset needs, are each to lower it again.
 
-## Unreleased — the index kept after a commit is the one its written bytes parse to
+### Unreleased — the index kept after a commit is the one its written bytes parse to
 
 - Since den#204, a command that commits the index and then opens another
   transaction keeps the index it committed when the file under index.lock
@@ -154,7 +165,7 @@
   entry's name-length and extended flag bits again; and it holds a commit of
   a value held unlike its written form.
 
-## Unreleased — log and show held at both ends of the eight-digit band
+### Unreleased — log and show held at both ends of the eight-digit band
 
 - `tools/abbrev-test.py` holds `log` (`--oneline`, `--format=%h %p %t`,
   `-p`) and `show` (`-s --oneline`, and the patch) at 16,384 packed objects
@@ -164,7 +175,7 @@
   rather than pass at another length. The patch rows of `log -p` and `show`
   are held below 16,384 and over 65,536 as well.
 
-## Unreleased — the index parsed once per command
+### Unreleased — the index parsed once per command
 
 - A command that read the index and then opened an index transaction read
   it again under index.lock: a diff whose refresh runs read it twice, and a
@@ -186,7 +197,7 @@
   byte, or lengthened it behind the same trailer; and a writer holding
   index.lock is refused as before, its index, once installed, the one held.
 
-## Unreleased — the cache-tree extension parsed once per index read, at most about 2 MB of it held
+### Unreleased — the cache-tree extension parsed once per index read, at most about 2 MB of it held
 
 - An index's cache-tree extension was parsed again and again, and every
   parse was kept until the command exited: at 12,000 files about 12.5 M
@@ -209,7 +220,7 @@
   `probes/index-client`. `tools/index-damage-test.py` holds sixteen
   index-reading commands on a damaged cache tree.
 
-## Unreleased — abbreviated names at Git's length, unique, with `core.abbrev=auto`
+### Unreleased — abbreviated names at Git's length, unique, with `core.abbrev=auto`
 
 - Every abbreviated name now starts where Git's does. With `core.abbrev` unset
   or `auto` that is seven digits below 16,384 packed objects, and one more at
@@ -232,7 +243,7 @@
   pin. The ratio rows' output check loses its den#197 exception, and a row
   whose output differs from Git's now fails.
 
-## Unreleased — an abbreviated name is found by search, not by scanning every packed name
+### Unreleased — an abbreviated name is found by search, not by scanning every packed name
 
 - To find which objects start with a hex prefix, den hex-encoded and tested
   every name in every pack index. Every abbreviated id den prints, and every
@@ -251,7 +262,7 @@
   the names examined against a bound read from the fixture's own indexes, and
   checks two damaged indexes against Git.
 
-## Unreleased — the ratio rows' peaks ratchet at 5%; NEAR_GIT is settled
+### Unreleased — the ratio rows' peaks ratchet at 5%; NEAR_GIT is settled
 
 - `NEAR_GIT` is 2.0 for CPU and peak, no longer provisional.
 - A listed peak may now grow 5% past its first-record ratio, not 10%. CPU
@@ -261,7 +272,7 @@
   read 0.5% over its listed figure, so a peak regression of about 5% now
   fails.
 
-## Unreleased — den against Git as a ratio at 12,000 files
+### Unreleased — den against Git as a ratio at 12,000 files
 
 - den's near-Git result holds at a few hundred files. At 12,000 files the
   release build is 1.8 to 10 times Git's CPU and 6 to 13 times its peak
@@ -283,7 +294,7 @@
   never on copies, each state witnessed first; the pulls run on refreshed
   copies.
 
-## Unreleased — peaks are read with the measured binary evicted from the page cache
+### Unreleased — peaks are read with the measured binary evicted from the page cache
 
 - A peak read through `tools/minimal-parent.c` counts the file pages the
   kernel maps in for the measured program, and the kernel maps more of a file
@@ -303,7 +314,7 @@
   parent leaves the measured file cached. macOS has no `posix_fadvise`: there
   the parent says so and runs the command, and the residency rows skip.
 
-## Unreleased — a transport helper that cannot start answers as Git does
+### Unreleased — a transport helper that cannot start answers as Git does
 
 - A clone, fetch, pull, push or ls-remote whose local helper (`git-upload-pack`
   or `git-receive-pack`, found on PATH or named by `--upload-pack=`,
@@ -325,7 +336,7 @@
   both tiers, with shell syntax in the repository path and in the program
   word, a helper that starts and exits run once, and the helpers present.
 
-## Unreleased — a transition refuses or completes as Git does, never half-applied
+### Unreleased — a transition refuses or completes as Git does, never half-applied
 
 - A merge, checkout, switch, cherry-pick or `reset --hard` whose target adds a
   path found its checks blind to what stood where that path needs a directory.
@@ -372,7 +383,7 @@
   with den's `not yet implemented: merge safety: io` where Git says
   `cannot stat '…': File name too long`.
 
-## Unreleased — a transition's scratch freed before its cache tree
+### Unreleased — a transition's scratch freed before its cache tree
 
 - A pull's merge or fast-forward moves the work tree in a transition. At
   its end the transition builds the next index's cache tree, and the
@@ -396,7 +407,7 @@
 - No row bounds the merge's or the fast-forward's peak yet. One bounds-only
   change, from this change's readings and the merge-base walk's, follows.
 
-## Unreleased — a pull's ancestry walks stop at the merge base
+### Unreleased — a pull's ancestry walks stop at the merge base
 
 - A pull asks two questions before it merges: is HEAD an ancestor of
   upstream (a fast-forward), and is upstream an ancestor of HEAD (already up
@@ -427,7 +438,7 @@
   answers where history is incomplete or shallow. The merge-base rows add
   skewed, wide, deep and unrelated graphs, each printed with its seed.
 
-## Unreleased — a merge pull row dated as a clock gives it
+### Unreleased — a merge pull row dated as a clock gives it
 
 - The pull rows run every Git command under `tools/env`, whose clock is
   pinned at 1700000000, while the generated history is dated by fast-import
@@ -438,7 +449,7 @@
   second after the remote's tip, as a commit made now is. The merge row is
   unchanged beside it.
 
-## Unreleased — an index validated once per value
+### Unreleased — an index validated once per value
 
 - A scan of the work tree checks the index it is given, as `index.serialize`
   does: the version, every entry, the extensions and the cache tree's spans.
@@ -459,7 +470,7 @@
   `scan-validations` rows hold them: none for a held value, one for any other,
   and a value whose cache tree its entries disagree with still refused.
 
-## Unreleased — a merge's transitions release what they read
+### Unreleased — a merge's transitions release what they read
 
 - A pull or merge moves the work tree and the index in a transition. A
   transition scans the work tree, reads the target's trees and builds the
@@ -474,7 +485,7 @@
 - No row bounds the merge's peak yet. The pull rows print it beside Git's,
   and a bound follows from held readings.
 
-## Unreleased — wolf 0.2.41
+### Unreleased — wolf 0.2.41
 
 - den is built with wolf 0.2.41 (0261597), the std it bundles (32a1cd06) and
   lupin 0.1.63 (2becebc4); the newest-release leaf builds with 0.2.41 too. Every
@@ -500,7 +511,7 @@
   can be downloaded by a workflow's own token, so hosted CI builds them too, which
   it could not do for the candidate.
 
-## Unreleased — a pull's trees and merge plan without scans
+### Unreleased — a pull's trees and merge plan without scans
 
 - A pull that moves the work tree builds the index's trees, and a merge pull
   plans each path against three sides. Both scanned. Building the trees
@@ -529,7 +540,7 @@
   plan are the same. The pull rows print den's and Git's user and system CPU
   and their ratio as a reading; they gate no ratio.
 
-## Unreleased — an index read as Git reads it
+### Unreleased — an index read as Git reads it
 
 - den refused an index whose trailing checksum was not the SHA-1 of its
   content. Git reads an index without checking that checksum, and where
@@ -559,7 +570,7 @@
   is now copied in one copy. A string's bytes still go through the byte copy,
   which wolf-lang#927 requires.
 
-## Unreleased — an entry's end from its own stream
+### Unreleased — an entry's end from its own stream
 
 - A read found an entry's end from the next entry's offset, so the first read
   from a pack ordered every entry by offset (a radix sort over the whole index)
@@ -634,7 +645,7 @@
   - `tools/read-scale-test.py`: a 16 MiB blob, incompressible and
     compressible, read beside Git, its CPU and peak bounded against Git's.
 
-## Unreleased — status beside a large pack
+### Unreleased — status beside a large pack
 
 - Opening a pack index read the file 64 KiB at a time and copied every byte
   into one list. It parsed each entry into a list of its own, copied the
@@ -685,7 +696,7 @@
   - `tools/status-scale-test.py`'s objects bounds are now 10 times Git's CPU
     plus 0.06 s, and 3 times Git's peak plus 40 MiB.
 
-## Unreleased — the next wolf builds den's test programs too
+### Unreleased — the next wolf builds den's test programs too
 
 - `tools/check-candidate-wolf` built only what den ships (den and the five
   index-check programs), not what den tests, so an E1010 in a test program, or
@@ -698,7 +709,7 @@
   depend on the tier. The leaf holds that on the programs it builds on both:
   their E1010 counts must agree (`candidate-wolf-tier-independent`).
 
-## Unreleased — den builds with the next wolf
+### Unreleased — den builds with the next wolf
 
 - The next wolf refuses a `?` that hands its caller an error whose payload
   was built inside a `region` block (E1010): the block's memory is freed
@@ -730,7 +741,7 @@
   compiler's checked machine renders as `<value>`; that entry fails once the
   pin moves or the machine renders the row correctly.
 
-## Unreleased — status stops copying what it is done with
+### Unreleased — status stops copying what it is done with
 
 - A warm `status` on the speed rows' fixture (454 tracked files) made about
   11,500 deep list copies, each list costing 46 bytes before its contents in a
@@ -748,7 +759,7 @@
 - `tools/http-live-stall-test.py` also checks that the live rows' pause is
   60 s when `DEN_LIVE_UNREACHABLE_PAUSE` is not set.
 
-## Unreleased — a live row runs once more when the host is out of reach
+### Unreleased — a live row runs once more when the host is out of reach
 
 - The live clone rows (the HTTP leaf's read, identity and self rows, and the
   submodule leaf's clone rows) failed at once when the pinned Git could not
@@ -767,7 +778,7 @@
   live-wolf-web. The live leaf checks its rule on Git's words from that
   outage each time it starts.
 
-## Unreleased — status refreshes the index as Git's does
+### Unreleased — status refreshes the index as Git's does
 
 - `status` writes the index again when an entry it read was stat-dirty with
   its content and mode unchanged, with the stat words Git's status writes. The
@@ -786,7 +797,7 @@
   the lock already held, and holds the variable's values to Git's reading.
 - The README states that the timed speed rows run with optional locks off.
 
-## Unreleased — status finds each path among its own directory's entries
+### Unreleased — status finds each path among its own directory's entries
 
 - `status` looked each path its walk visited up by a binary search of the
   whole index, and looked each file up again the same way to tell tracked
@@ -817,7 +828,7 @@
 - `tools/status-lookups-test.py` makes its probe's directory itself, so it
   runs in a checkout no build has touched.
 
-## Unreleased — a warm diff --quiet without the duplicate work
+### Unreleased — a warm diff --quiet without the duplicate work
 
 - A diff of the worktree against the index no longer runs its autoRefreshIndex
   step when every entry was stat-clean and nothing was hashed: that step took
@@ -839,7 +850,7 @@
 - The warm `diff --quiet` ceilings are 4.5 (native) and 4 (release), from 7
   and 6.
 
-## Unreleased — den builds with the newest wolf release
+### Unreleased — den builds with the newest wolf release
 
 - The newest wolf release, 0.2.40, refused to compile den (E1010 at the two
   calls of the fetch closure walk's `follow`, `src/wiregit/objects.lu`), while
@@ -861,7 +872,7 @@
   through a reader whose packs are not loaded, one region each, and requires
   each kind and the packs still unloaded after every call.
 
-## Unreleased — the speed rows' sampling and band
+### Unreleased — the speed rows' sampling and band
 
 - The four speed rows whose Git side takes about a millisecond of CPU or less
   (warm `status`, warm `diff --quiet`, and `diff --cached --quiet` cold and
@@ -886,18 +897,7 @@
   (`tools/speed-summary.py`, held by `tools/speed-summary-test.py`).
 - Den's own speed and memory are unchanged: these are the measuring tools.
 
-## 0.1.0 — 2026-11-20
-
-- First 0.1.0 preview of Git-compatible objects, local history, worktree operations and experimental transports. This is not a complete replacement for Git.
-- Align the package and CLI release version. Release builds record the compiler observed at build time; local source builds report unrecorded provenance.
-- Require every gate leaf at the exact tag before staging macOS arm64 and Linux x86-64 archives with SHA-256 sidecars. Releases remain drafts until explicitly published.
-- Pull, merge, diff and commit handle files up to 1,000,000,000 bytes where they stopped at 16 MiB; a fast-forward pull of one commit takes about 2 to 3 times Git's CPU, and the diff and pull speed rows carry ceilings checked on every gate take.
-- Reading the index of a large tree takes near-linear time, adding thousands of files is held to Git's index and a memory bound, and change summaries count lines with no bound on differing lines.
-- Follow symbolic links in pulls, read clones Git made, pull a week's work, and end a fetch from a remote that stops sending with a named line (30 seconds without pack data, 120 before the first byte).
-- Read local time zones and identities as Git does, name directories the walk cannot open, and handle submodules and the everyday wire gaps over smart HTTP.
-- The entries below, headed Unreleased, give the detail of each part of this release.
-
-## Unreleased — fast-forward pull
+### Unreleased — fast-forward pull
 
 - A fast-forward `pull` of one commit over `file://` on the 454-file speed
   fixture takes about 2 to 3 times Git's CPU where it took 5 to 23 times
@@ -944,7 +944,7 @@
   the spread between takes of so short a row is wider than the fifth the
   ceilings leave. No other ceiling rises.
 
-## Unreleased — blobs past 16 MiB
+### Unreleased — blobs past 16 MiB
 
 - `pull`, `merge`, `diff` (with `--stat`, `--cached` and between commits), a
   rename's score and `commit`'s summary read and count a file as large as an
@@ -987,7 +987,7 @@
   so a probe that builds the module as a path dependency was the first to
   find `commit` using `difftext` unlisted.
 
-## Unreleased — speed rows for diff and pull
+### Unreleased — speed rows for diff and pull
 
 - `tools/check-status-speed` measures sixteen rows where it measured two:
   `status --porcelain`, `diff --quiet`, `diff --cached --quiet` and a
@@ -1006,7 +1006,7 @@
   `tools/speed-rows-test.py` fails if a workflow or the container wrapper
   sets the switch.
 
-## Unreleased — symbolic links in pulls
+### Unreleased — symbolic links in pulls
 
 - `pull` and `merge` carry symbolic links (mode 120000) as Git does: a link's
   blob is its target, so it is compared, counted in the change summary and
@@ -1019,7 +1019,7 @@
   link alone, retargets one, adds one and removes one, and a true merge that
   retargets a link on one side.
 
-## Unreleased — change summaries of any size
+### Unreleased — change summaries of any size
 
 - A stat, numstat or shortstat, and the change summary a pull or merge prints
   after it moves HEAD, count a file's lines with no bound on differing lines
@@ -1034,7 +1034,7 @@
   as Git puts it; with a count of four or more digits beside it, den's row
   differed from Git's.
 
-## Unreleased — pulls of a week's work
+### Unreleased — pulls of a week's work
 
 - A pull, merge, checkout or reset puts the index entries it writes in path
   order without copying them, and a diff puts its changes in path order the
@@ -1047,7 +1047,7 @@
   took 9.6 s (release; Git 0.9 s). `tools/pull-memory-test.py` holds such a
   pull, with and without its summary, to a multiple of Git's peak.
 
-## Unreleased — clones Git made
+### Unreleased — clones Git made
 
 - `pull`, `merge`, `commit`, `branch`, `tag`, `switch`, `checkout`, `reset`,
   `revert`, `cherry-pick` and `rebase` work in a clone Git made with its
@@ -1062,7 +1062,7 @@
   (`samples-message`) hold a fast-forward pull and a commit in such a clone to
   the pinned Git, with the pinned Git's own samples.
 
-## Unreleased — status of large trees
+### Unreleased — status of large trees
 
 - Reading an index checks its cache tree against the entries in near-linear
   time. Each directory's record was tested against every entry, and the
@@ -1100,7 +1100,7 @@
   A status that must hash its files gains the same. `tools/hash-scale-test.py`
   holds `hash-object` to Git's CPU time and peak memory.
 
-## Unreleased — adding thousands of files
+### Unreleased — adding thousands of files
 
 - Repositories whose `.gitattributes` say `* text=auto eol=lf`, mark files
   `binary` or `-diff`, or name diff and merge drivers no longer make status,
@@ -1148,7 +1148,7 @@
   Its `commit -a` rows, over 1000 and 2000 tracked files, must equal Git's
   index and grow linearly; commit's own per-file memory is a later change.
 
-## Unreleased — a remote that stops sending (den#118)
+### Unreleased — a remote that stops sending (den#118)
 
 - A fetch from a remote that stops sending now ends with a named line
   instead of waiting until something outside kills it. Every read of an
@@ -1166,7 +1166,7 @@
   against a local remote, plain and TLS, that stops mid-pack: silent, sending
   keepalives, sending progress, or before any pack data.
 
-## Unreleased — local time zones
+### Unreleased — local time zones
 
 - `commit` no longer refuses a `TZ` other than UTC (den#84). A date den is
   not given takes the offset in force at that instant in the local zone, as
@@ -1191,7 +1191,7 @@
 - `tools/zone-test.py` holds stamped, dated, wall-clock, amended,
   every-verb, shell-startup and seeded-corpus rows to the pinned Git.
 
-## Unreleased — directories the walk cannot open
+### Unreleased — directories the walk cannot open
 
 - `status`, `add -A`, `add .`, `add -u` and `commit -a` no longer stop with a
   bare `fatal: denied` at a directory they may not open (den#80). As Git
@@ -1207,7 +1207,7 @@
   refusal for `add` and `commit -a`.
 - `tools/denied-test.py` holds 100 unprivileged rows to the pinned Git.
 
-## Unreleased — identities as Git reads them
+### Unreleased — identities as Git reads them
 
 - Clone, fetch, push, `upload-pack` and `receive-pack` validate no author,
   committer or tagger line, as Git's defaults do: a history holding
@@ -1236,7 +1236,7 @@
   `tools/identity-census.py` runs the checker, a clone and the readers over
   real histories; the live row clones i3's public repository.
 
-## Unreleased — submodules
+### Unreleased — submodules
 
 - Every reader knows a gitlink: `ls-tree` and `ls-files -s` (new, bounded),
   diff's `Subproject commit <id>` pseudo-blob with `-dirty`,
@@ -1291,7 +1291,7 @@
 - `tools/check-submodule` runs the units and every row family natively and
   in release; the gate runs it after the everyday step.
 
-## Unreleased — everyday wire gaps
+### Unreleased — everyday wire gaps
 
 - Push places a short destination as git-push(1) does (den#71): each source
   resolves first by gitrevisions(7)'s order (`src refspec X does not match
@@ -1353,7 +1353,7 @@
   `tools/rev-parse-test.py` holds rev-parse. The oracle's `rev-parse` case is a parity row and
   `rev-parse-parseopt` keeps the strict not-yet witness.
 
-## Unreleased — den clones itself
+### Unreleased — den clones itself
 
 - Clone and fetch stream the fetch response to a temporary under
   `objects/pack` and index it there, as `git index-pack` does: no response,
@@ -1381,7 +1381,7 @@
   intermittent commit rows were a snapshot catching the detached child's
   `objects/maintenance.lock` (den#66). The pinned environment is unchanged.
 
-## Unreleased — smart HTTP
+### Unreleased — smart HTTP
 
 - Clone, fetch and push over smart HTTP and HTTPS: `info/refs` discovery,
   protocol v2 `ls-refs` and `fetch` POSTs, receive-pack push with the status
@@ -1408,7 +1408,7 @@
 - Keep test PKI out of the uploaded evidence, and check at the end of both gates
   that every uploaded file is readable by another user and holds no private key.
 
-## Unreleased — daily use
+### Unreleased — daily use
 
 - Plan remaining generated inputs before pruning, with a red-first runner
   regression for clients shared by reviewed and strict reports.
@@ -1425,7 +1425,7 @@
 - Gate retained config bytes, terminal/pipe output, no-database containers and
   actual-checked config-writer units alongside the inherited regression suite.
 
-## Unreleased — M1 loose objects
+### Unreleased — M1 loose objects
 
 - Pin wolf 0.2.36, lupin 0.1.58 and the bundled std `78b9d3cb`;
   `den --version` names the wolf that builds it.
