@@ -432,7 +432,10 @@ pub fn config_key_error(name: str) -> str {
 /// The Repo representation remains the compatible last-value scalar map.
 pub fn config_values(entries: List[ConfigEntry]) -> Map[str, str] {
     var values = Map[str, str]()
-    for entry in entries { values[entry.key] = entry.value }
+    for entry in entries {
+        let prior = values[entry.key] else "\0"
+        if prior == "\0" { values[entry.key] = entry.value }
+    }
     values
 }
 
