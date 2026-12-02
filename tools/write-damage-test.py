@@ -37,8 +37,9 @@ repository as the seed left it) and why. What the pinned Git does, read beside i
   merge leaves dir/m.txt empty; den leaves it as it was.
 - **A stored tree replaced by another valid tree:** Git's stash reports the hash mismatch and dies on signal 11; den
   refuses (`fatal: bad_oid`) and leaves the repository as before. **A stored blob replaced by another valid blob:**
-  Git's merge completes and writes the other bytes to dir/m.txt; den refuses (`bad_oid`): red at trunk until den,
-  like Git, only checks that the result exists.
+  Git's merge completes and writes the other bytes to dir/m.txt. den's write only checks that the result exists
+  (contract 23), but its checkout reads the blob and checks its hash, and refuses (`bad_oid`) with the repository
+  as before: den is stricter on read here, and the row names it (ruled).
 
 After each row whose object is damaged, oversize, replaced or of the wrong type, both tools read it in their own
 repository: `cat-file -p`, and the first command that reads it (`checkout -- f05.txt` with the file removed,
@@ -87,12 +88,17 @@ FIELDS = ('status', 'stdout', 'stderr', 'head', 'index', 'refs', 'state', 'work'
 # What each row requires of den against Git. 'parity': every field equal. Otherwise the fields allowed to differ,
 # each with den's exact value ('before': as the seed left it) and why; every other field must equal Git's.
 GIT_CRASHES = 'Git dies on signal 11 after reporting the hash mismatch'
+DEN_READ = 'den refuses on reading it, as it checks the hash; Git writes the other bytes'
 EXPECT = {name: 'parity' for name in ROWS}
 EXPECT.update({
     'stash-damaged-stored-tree': {'stderr': ('fatal: invalid', 'den names no zlib error or object')},
     'merge-damaged-stored-tree': {'stderr': ('fatal: invalid', 'den names no zlib error or object')},
     'merge-damaged-stored-blob': {'stderr': ('fatal: invalid', 'den names no zlib error or object'),
                                   'work': ('before', 'Git leaves dir/m.txt empty; den leaves it as it was')},
+    # den refuses on reading the replaced blob for its checkout (it checks the hash); Git reads without checking and
+    # writes the other bytes. The write side follows Git (contract 23); the read is den's own, ruled kept.
+    'merge-replaced-stored-blob': {'status': (128, DEN_READ), 'stdout': ('', DEN_READ), 'stderr': ('fatal: bad_oid', DEN_READ),
+                                   **{k: ('before', DEN_READ) for k in ('head', 'index', 'refs', 'state', 'work')}},
     # Git's death is a reading, never a requirement: den must refuse and leave the repository as before.
     'stash-replaced-stored-tree': {'status': (128, GIT_CRASHES), 'stderr': ('fatal: bad_oid', GIT_CRASHES),
                                    **{k: ('before', 'den leaves it as before; ' + GIT_CRASHES)
