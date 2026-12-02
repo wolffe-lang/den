@@ -74,6 +74,44 @@ fn write_assembly(ctx: worktree.Context, value: index.Index) -> oid.Oid ! commit
     copy assembly.root
 }
 
+// Git's stash reads the index tree it wrote back whole, to build the work
+// tree's tree from it, so a stored tree of that name that does not inflate,
+// or holds other bytes, is refused there, before any stash object or ref names
+// it (contract 23, ruling 1). The write only checked that each tree exists;
+// here each tree of the index tree is read once, in a region of its own, and a
+// read that fails runs again outside, where its error leaves.
+fn read_index_trees(ctx: worktree.Context, root: oid.Oid) -> () ! commit.CommitErrors {
+    let reader = object.reader_batch(ctx.repo)
+    var pending = [copy root]
+    while pending.len > 0 {
+        let next = (mut pending).pop() else |_| { return invalid_tree }
+        var found = List[oid.Oid](), failed = false
+        region tree {
+            let stored = object.read_loaded(reader, next, 1000000000) else |_| {
+                failed = true
+                object.Object { kind: "", data: List[byte]() }
+            }
+            var subtrees = List[oid.Oid]()
+            if !failed {
+                let children = object.parse_tree(stored.data, "sha1") else |_| {
+                    failed = true
+                    List[object.TreeEntry]()
+                }
+                for child in children {
+                    if child.mode == 0o40000 { (mut subtrees).push(copy child.id) }
+                }
+            }
+            if !failed { found = copy subtrees }
+        }
+        if failed {
+            let stored = object.read_loaded(reader, next, 1000000000)?
+            let _ = object.parse_tree(stored.data, "sha1")?
+            return invalid_tree
+        }
+        for id in found { (mut pending).push(copy id) }
+    }
+}
+
 /// True when the scanned tracked state differs from HEAD in the index or the
 /// worktree. Untracked and ignored rows never count (no -u/-a in scope).
 pub fn changed(snapshot: worktree.Snapshot) -> bool {
@@ -107,6 +145,7 @@ pub fn construct(
     var plain = index.empty(snapshot.index.version)?
     plain.entries = copy snapshot.index.entries
     let index_tree = write_trees(ctx, plain)?
+    read_index_trees(ctx, index_tree)?
     var index_message = owned("index on {branch}: ")
     add(mut index_message, heading)
     (mut index_message).push(10 as byte)
