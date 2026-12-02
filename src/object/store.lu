@@ -448,6 +448,7 @@ pub fn write_loaded(r: Reader, kind: str, data: List[byte]) -> oid.Oid ! StoreEr
 /// kept, and its first reader refuses it. Before, den read it whole and
 /// compared it (bad_oid on other bytes); that read would come back here alone.
 fn stored_for_write(r: Reader, id: oid.Oid) -> bool ! StoreErrors {
+    if has_loaded(r, id)? { let _ = read_loaded(r, id, 1000000000)? }
     has_loaded(r, id)?
 }
 
