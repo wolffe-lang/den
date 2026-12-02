@@ -1,6 +1,7 @@
 //! member: false
 
 use std.env
+use std.fs
 use blame
 use commit
 use diff
@@ -51,11 +52,28 @@ fn global_usage() {
     )
 }
 
+// set_cwd's io row coarsens ENOTDIR, and this pin does not retain its errno.
+// Inspect only a failed path and its ancestors; the successful path pays none
+// of these stats. A file in the middle is the same refusal as a final file.
+fn global_directory_io(path: str) -> str {
+    var at = copy path
+    loop {
+        if fs.exists(at) {
+            return if fs.is_dir(at) then "Input/output error" else "Not a directory"
+        }
+        let parent = fs.parent(at) else |_| { break }
+        if parent == at { break }
+        at = parent
+    }
+    "Input/output error"
+}
+
 // git(1): only the prefix belongs to the global parser. Config parameters
 // retain implicit booleans and survive local child invocation in Git's own
 // quoted environment representation, without rewriting an inherited COUNT.
 fn global_options(args: List[str]) -> List[str] ! GlobalOptionErrors {
     var at = 0
+    var parameters = List[byte]()
     while at < args.len {
         let arg = args[at]
         if arg == "--no-optional-locks" {
@@ -82,19 +100,31 @@ fn global_options(args: List[str]) -> List[str] ! GlobalOptionErrors {
                     let reason = match e {
                         not_found => "No such file or directory",
                         denied => "Permission denied",
-                        io => if os_error() == 20 then "Not a directory" else "Input/output error",
+                        io => global_directory_io(value),
                     }
                     eprint("fatal: cannot change to '{value}': {reason}")
                     return GlobalOptionExit(128)
                 }
             }
         } else {
-            let prior = env.get("GIT_CONFIG_PARAMETERS") else ""
-            let quoted = "'" + value.replace("'", "'\\''") + "'"
-            let next = if prior == "" then quoted else "{prior} {quoted}"
-            env.set("GIT_CONFIG_PARAMETERS", next) else |_| { return GlobalOptionExit(128) }
+            if parameters.len > 0 { (mut parameters).push(32 as byte) }
+            (mut parameters).push(39 as byte)
+            for b in value.bytes() {
+                if b == 39 as byte {
+                    for escaped in [39, 92, 39, 39] { (mut parameters).push(escaped as byte) }
+                } else {
+                    (mut parameters).push(b)
+                }
+            }
+            (mut parameters).push(39 as byte)
         }
         at += 2
+    }
+    if parameters.len > 0 {
+        let encoded = str_from_utf8(parameters) else |_| { return GlobalOptionExit(128) }
+        let prior = env.get("GIT_CONFIG_PARAMETERS") else ""
+        let next = if prior == "" then encoded else "{prior} {encoded}"
+        env.set("GIT_CONFIG_PARAMETERS", next) else |_| { return GlobalOptionExit(128) }
     }
     args[at..]
 }
