@@ -529,8 +529,16 @@ pub fn inflate_diagnosed(src: List[byte], max_output: int) -> Diagnosis ! {limit
         truncated => { d.data = out; return d },
         bad_header => { d.data = out; return d },
         dictionary => { d.data = out; return d },
-        checksum => { d.data = out; d.why = reason(st.why); return d },
-        invalid => { d.data = out; d.why = reason(st.why); return d },
+        checksum => {
+            d.data = out
+            d.why = reason(st.why)
+            return d
+        },
+        invalid => {
+            d.data = out
+            d.why = reason(st.why)
+            return d
+        },
     }
     d.data = out
     d.consumed = consumed
