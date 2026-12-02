@@ -1,5 +1,27 @@
 # Changes
 
+## Unreleased — commit, write-tree, stash and merge check that an unchanged object exists, as Git does
+
+- `commit` and `write-tree` read every staged object whole to write past
+  it: 12,000 reads at 12,000 files, and a reopening of the repository for
+  each tree written. They now check that each exists through one batch
+  reader, as Git does, and write trees through that reader. A missing
+  object is named in Git's words (`error: invalid object <mode> <id> for
+  '<path>'`; commit exits 1, write-tree 128). A damaged, oversize or
+  wrong-type object is no longer refused there; its first reader refuses
+  it, and `fsck` names it.
+- `write_loaded` (stash's and merge's trees and blobs) checks that an
+  object of the name exists, where it read the stored copy and compared
+  it. Where Git reads such a tree again in the same command, den does too:
+  stash reads the index tree it wrote, as Git's stash does, and merge reads
+  the result's trees where they differ from HEAD's, as Git's checkout does,
+  so a damaged or replaced stored tree is still refused before anything
+  moves. A merge whose result blob is stored with other bytes is refused
+  when den reads the blob for its checkout, where Git writes those bytes.
+- `ratio-commit` and `ratio-write-tree` join the ratio rows, measure-only
+  until their bounds are frozen from a record. `tools/write-damage-test.py`
+  holds 16 rows beside the pinned Git.
+
 ## Unreleased — fsck names a damaged, malformed or wrong-type object
 
 - `den fsck` stopped with exit 2 ("not yet implemented") on a loose object
