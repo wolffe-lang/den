@@ -119,8 +119,10 @@ case('global-C-not-directory', ['-C', str(repo / 'a'), 'rev-parse', 'HEAD'], exp
 case('global-config-value', ['-c', 'test.value=command', 'config', '--get', 'test.value'],
      expect=0, value=b'command\n')
 # A consumer of Repo.config's scalar map, not only config's ordered-entry listing.
-case('global-config-last-wins', ['-c', 'core.bare=true', '-c', 'core.bare=false',
-                               'rev-parse', '--is-bare-repository'], expect=0, value=b'false\n')
+case('global-config-last-wins', ['-c', 'core.abbrev=12', '-c', 'core.abbrev=9',
+                               'rev-parse', '--short', 'HEAD'], expect=0, value=head[:9] + b'\n')
+case('global-config-many-overrides', [part for i in range(128) for part in ('-c', f'test.value={i}')]
+     + ['config', '--get', 'test.value'], expect=0, value=b'127\n')
 case('global-config-ordered-values', ['-c', 'test.value=first', '-c', 'test.value=last',
                                     'config', '--list', '--show-scope', '--show-origin'], expect=0)
 case('global-config-file-env-cli-precedence', ['-c', 'test.value=cli', 'config', '--get', 'test.value'],
@@ -144,7 +146,7 @@ case('global-options-interleaved', ['-c', 'test.value=interleaved', '-C', str(re
                                   '--no-optional-locks', '-C', '', 'config', '--get', 'test.value'],
      cwd=out, expect=0, value=b'interleaved\n')
 # `-c` is config's key value here, not another global option.
-case('global-options-subcommand-boundary', ['config', '--get', 'test.absent'], expect=1, value=b'')
+case('global-options-subcommand-boundary', ['config', '--get', '-c'], expect=1, value=b'')
 case('global-config-not-persisted', ['config', '--get', 'test.value'], expect=0, value=b'local\n')
 case('global-no-options-control', ['rev-parse', 'HEAD'], expect=0, value=head)
 # Git clears command-local scope for remote helpers: it must not leak to a peer.
