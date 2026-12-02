@@ -55,6 +55,7 @@ def setup(args):
 
 setup(['init', '-q', '-b', 'main', '--template=' + str(empty)])
 (repo / 'a').write_text('one\n')
+(repo / '-C').write_text('[test]\nvalue=not-option\n')
 (repo / 'sub').mkdir()
 setup(['add', 'a'])
 setup(['commit', '-qm', 'one'])
@@ -145,8 +146,9 @@ case('global-config-parameters-invalid', ['config', '--list'],
 case('global-options-interleaved', ['-c', 'test.value=interleaved', '-C', str(repo),
                                   '--no-optional-locks', '-C', '', 'config', '--get', 'test.value'],
      cwd=out, expect=0, value=b'interleaved\n')
-# `-c` is config's key value here, not another global option.
-case('global-options-subcommand-boundary', ['config', '--get', '-c'], expect=1, value=b'')
+# -C is config's filename here, not another global directory option.
+case('global-options-subcommand-boundary', ['config', '--file', '-C', '--list'],
+     expect=0, value=b'test.value=not-option\n')
 case('global-config-not-persisted', ['config', '--get', 'test.value'], expect=0, value=b'local\n')
 case('global-no-options-control', ['rev-parse', 'HEAD'], expect=0, value=head)
 # Git clears command-local scope for remote helpers: it must not leak to a peer.
