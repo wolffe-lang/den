@@ -586,7 +586,12 @@ fn dispatch(args: List[str]) -> int ! Errors {
         "write-tree" => {
             if args.len != 1 { return Unsupported("write-tree options") }
             let repo = repository.discover(".")?
-            print(oid.hex(index.write_tree(repo, 16777216)?)?)
+            let written = index.write_tree_checked(repo, 16777216)?
+            if written.missing != "" {
+                eprint(written.missing)
+                return Fatal("git-write-tree: error building trees")
+            }
+            print(oid.hex(written.root)?)
             0
         },
         _ => { return Unsupported(args[0]) },
