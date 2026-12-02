@@ -101,7 +101,11 @@ for size in (454, 12000):
     subprocess.run([g, 'init', '-q', '-b', 'main', '--template=' + str(empty)], cwd=repo,
                    env=env, check=True)
     for i in range(size):
-        (repo / f'f{i:05d}').write_text('shared body\n')
+        path = repo / f'f{i:05d}'
+        path.write_text('shared body\n')
+        # A deterministic old mtime prevents same-second racy entries; add
+        # records the file's actual inode/ctime before the untimed refresh.
+        os.utime(path, (1700000000, 1700000000))
     subprocess.run([g, 'add', '.'], cwd=repo, env=env, check=True)
     subprocess.run([g, 'commit', '-qm', 'fixture'], cwd=repo, env=env, check=True)
     subprocess.run([g, 'update-index', '--refresh'], cwd=repo, env=env, check=True)
@@ -128,6 +132,9 @@ for size in (454, 12000):
         delta = ({metric: stats['den'][metric] / stats['base'][metric]
                   for metric in ('cpu', 'peak_kib')} if 'base' in stats else None)
         row = dict(name=name, files=size, readings=readings, statistics=stats,
+                   fixture=dict(index_mtime_ns=(repo / '.git/index').stat().st_mtime_ns,
+                                file_mtime_ns=(repo / 'f00000').stat().st_mtime_ns,
+                                placement='in-place, untimed index refresh'),
                    den_over_git=ratios, head_over_base=delta)
         report['rows'].append(row)
         (out / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
