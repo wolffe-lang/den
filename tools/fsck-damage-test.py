@@ -29,11 +29,12 @@ every corrupt object is `missing blob <id>` on stdout, exit 3, and on stderr the
 phase it failed in (the header's first 32 bytes, or the contents), and `<id>: object corrupt or missing: <path>`;
 a body shorter than its declared size is a hash-path mismatch, hashed with the body padded with zero bytes to that
 size; a wrong-type index entry is `error: object <id> is a <kind>, not a blob`, exit 0. NAMED lists the rows where
-den refuses by name instead, and why.
+den refuses by name instead, and why. SHORT lists the rows whose Git id is its uninitialized buffer's (see there).
 """
 import argparse
 import hashlib
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -74,10 +75,24 @@ INDEX = {'index-tree-as-blob': 'HEAD:d', 'index-commit-as-blob': 'HEAD'}
 # two calls (the header's 32 bytes, then the rest); past the first, zlib read that distance from its window without
 # refusing and stopped at the checksum instead (`incorrect data check`), while one call, or Python's zlib given the
 # whole stream, refuses the distance. den does not follow which later refusal that becomes.
-# A body shorter than its declared size: Git reads the declared size into a buffer it does not clear, and hashes it.
-# On macOS MallocScribble fills that buffer with 0xaa, so Git's id there follows the allocator, not the object.
+# A body shorter than its declared size: Git reads the declared size into a buffer it does not clear, and hashes it,
+# so the id it prints is not the object's. It varied over five runs of each row on the pool's Linux (den#223's first
+# record); on macOS MallocScribble fills the buffer with 0xaa. These rows compare Git's text with that id masked;
+# den's id is the hash of the object padded with zero bytes to its declared size (what Git prints when its buffer
+# comes back cleared). On macOS, where the fill is known, Git's id must be the hash padded with 0xaa: the witness that
+# the id is the buffer's. Elsewhere Git's id is printed as a reading.
 SHORT = ('size-mismatch', 'stored-short')
 GIT_FILL = {'MallocScribble': '1'} if sys.platform == 'darwin' else {}
+FILL_BYTE = 0xaa if GIT_FILL else None
+MISMATCH = re.compile(r'^error: ([0-9a-f]{40}): hash-path mismatch, found at: ', re.M)
+
+
+def padded_id(stream, fill):
+    """The id of a short loose object read to its declared size, the rest filled with fill."""
+    data = zlib.decompress(stream)
+    nul = data.index(b'\0')
+    size = int(data[:nul].split(b' ')[1])
+    return hashlib.sha1(data + bytes([fill]) * (nul + 1 + size - len(data))).hexdigest()
 NAMED = {
     'flipped-body-byte': (2, '', 'den: not yet implemented: fsck diagnostics past a distance too far back (M4, vc13)\n',
                           'zlib past its first call reads a distance too far back from its window'),
@@ -152,7 +167,23 @@ def main():
             p = run([binary, 'fsck'], repo, GIT_FILL if tool == 'git' and name in SHORT else None)
             seen[tool] = (p.returncode, p.stdout.decode(errors='replace'), p.stderr.decode(errors='replace'))
         first = seen['git'][2].splitlines()[0] if seen['git'][2] else ''
-        if name in NAMED:
+        if name in SHORT:
+            ids = {t: MISMATCH.findall(seen[t][2]) for t in seen}
+            masked = {t: (seen[t][0], seen[t][1], MISMATCH.sub('error: <id>: hash-path mismatch, found at: ', seen[t][2]))
+                      for t in seen}
+            why = [f'{k} (id masked): git {gv!r:.300} den {dv!r:.300}' for k, gv, dv in
+                   zip(('exit', 'stdout', 'stderr'), masked['git'], masked['den']) if gv != dv]
+            zero = padded_id(LOOSE[name], 0)
+            if ids['den'] != [zero]:
+                why.append(f'den\'s id {ids["den"]}, not the zero-padded {zero}')
+            if FILL_BYTE is not None and ids['git'] != [padded_id(LOOSE[name], FILL_BYTE)]:
+                why.append(f'Git\'s id {ids["git"]} under {GIT_FILL}, not the {FILL_BYTE:#x}-padded '
+                           f'{padded_id(LOOSE[name], FILL_BYTE)}: its buffer is not what this row says')
+            witness = (f'Git\'s id under {GIT_FILL} is the {FILL_BYTE:#x}-padded hash' if FILL_BYTE is not None else
+                       f'Git\'s id {ids["git"][0][:12] if ids["git"] else "none"} is its buffer\'s (a reading)')
+            verdict = (f'as Git with the id masked: exit {seen["git"][0]}; den\'s id the zero-padded {zero[:12]}; '
+                       f'{witness}')
+        elif name in NAMED:
             want = NAMED[name][:3]
             why = [f'den {k} {dv!r:.300}, not the named {wv!r}' for k, wv, dv in
                    zip(('exit', 'stdout', 'stderr'), want, seen['den']) if wv != dv]
