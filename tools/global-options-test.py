@@ -8,7 +8,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 
@@ -94,8 +93,8 @@ def case(name, args, *, cwd=None, changes=None, expect=None, value=None, child=F
         problems.append('Git fixture did not reach expected exit')
     if value is not None and bytes.fromhex(expected['stdout']) != value:
         problems.append('Git fixture did not produce expected value')
-    if child and expected['child'] != b'from command\n'.hex():
-        problems.append('Git helper did not inherit command scope')
+    if child and expected['child'] != b''.hex():
+        problems.append('Git remote helper did not isolate command scope')
     row = dict(name=name, argv=args, cwd=str(actual_cwd), changes=changes or {},
                git_version=version, git_sha256=digest, mode=mode, captures=captures,
                problems=problems)
@@ -148,12 +147,13 @@ case('global-options-interleaved', ['-c', 'test.value=interleaved', '-C', str(re
 case('global-options-subcommand-boundary', ['config', '--get', 'test.absent'], expect=1, value=b'')
 case('global-config-not-persisted', ['config', '--get', 'test.value'], expect=0, value=b'local\n')
 case('global-no-options-control', ['rev-parse', 'HEAD'], expect=0, value=head)
-# A local protocol child observes scope through Git itself; no network or token.
+# Git clears command-local scope for remote helpers: it must not leak to a peer.
+# A pre-existing local configuration value was already checked above.
 helper = out / 'upload-pack'
 helper.write_text('#!/bin/sh\n"' + git + '" config --get test.child > "$GLOBAL_CHILD_CAPTURE"\n'
                   'exec "' + git + '" upload-pack "$@"\n')
 helper.chmod(0o755)
-case('global-config-child-inheritance', ['-c', 'test.child=from command', 'ls-remote',
+case('global-config-child-isolation', ['-c', 'test.child=from command', 'ls-remote',
                                        '--upload-pack=' + str(helper), 'file://' + str(repo)],
      expect=0, child=True)
 if not rows:
