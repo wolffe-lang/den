@@ -178,6 +178,91 @@ fn assembled_trees(
     copy out[0]
 }
 
+struct TreePair { ours: oid.Oid, has_ours: bool, theirs: oid.Oid }
+
+// Git's checkout of a merge reads the result's trees where they differ from
+// HEAD's, HEAD's beside them, so a stored result tree that does not inflate,
+// or holds other bytes, is refused there, before HEAD or the work tree move
+// (contract 23, ruling 2). The write only checked that each tree exists; here
+// the result is read as that checkout reads it, each tree in a region of its
+// own, and a read that fails runs again outside, where its error leaves.
+fn read_changed_trees(
+    ctx: worktree.Context,
+    head: oid.Oid,
+    root: oid.Oid,
+) -> () ! commit.CommitErrors {
+    let reader = object.reader_batch(ctx.repo)
+    let stored = object.read_loaded(reader, head, 1000000000)?
+    var head_tree = List[oid.Oid]()
+    for field in object.parse_commit(stored.data, "sha1")?.fields {
+        if field.key == "tree" {
+            (mut head_tree).push(oid.parse("sha1", str_from_utf8(field.value)?)?)
+            break
+        }
+    }
+    if head_tree.len != 1 { return invalid_header }
+    var pending = [TreePair { ours: copy head_tree[0], has_ours: true, theirs: copy root }]
+    while pending.len > 0 {
+        let next = (mut pending).pop() else |_| { return invalid_tree }
+        if next.has_ours && oid.equal(next.ours, next.theirs) { continue }
+        var found = List[TreePair](), failed = false
+        region tree {
+            var pairs = List[TreePair]()
+            let theirs = read_tree_entries(reader, next.theirs) else |_| {
+                failed = true
+                List[object.TreeEntry]()
+            }
+            var ours = List[object.TreeEntry]()
+            if next.has_ours {
+                ours = read_tree_entries(reader, next.ours) else |_| {
+                    failed = true
+                    List[object.TreeEntry]()
+                }
+            }
+            if !failed {
+                for entry in theirs {
+                    if entry.mode != 0o40000 { continue }
+                    var pair = TreePair {
+                        ours: copy entry.id,
+                        has_ours: false,
+                        theirs: copy entry.id,
+                    }
+                    for other in ours {
+                        if other.mode == 0o40000 && same_name(other.name, entry.name) {
+                            pair.ours = copy other.id
+                            pair.has_ours = true
+                            break
+                        }
+                    }
+                    (mut pairs).push(pair)
+                }
+                found = copy pairs
+            }
+        }
+        if failed {
+            let _ = read_tree_entries(reader, next.theirs)?
+            if next.has_ours { let _ = read_tree_entries(reader, next.ours)? }
+            return invalid_tree
+        }
+        for pair in found { (mut pending).push(copy pair) }
+    }
+}
+
+fn same_name(a: List[byte], b: List[byte]) -> bool {
+    if a.len != b.len { return false }
+    for i in 0..a.len { if a[i] != b[i] { return false } }
+    true
+}
+
+fn read_tree_entries(
+    reader: object.Reader,
+    id: oid.Oid,
+) -> List[object.TreeEntry] ! commit.CommitErrors {
+    let stored = object.read_loaded(reader, id, 1000000000)?
+    if stored.kind != "tree" { return invalid_tree }
+    object.parse_tree(stored.data, "sha1")?
+}
+
 fn tree_list(
     ctx: worktree.Context,
     files: List[diff.File],
@@ -574,6 +659,7 @@ fn merge_command_with(args: List[str], reflog: str, label: str) -> int ! commit.
     }
     var assembled = List[index.TreeAssembly]()
     if !fast { (mut assembled).push(assembled_trees(ctx, plan.files)?) }
+    if !fast { read_changed_trees(ctx, head.commits[0], assembled[0].root)? }
     // A fast-forward writes nothing between its checks and its transition, so
     // the transition takes the checks' scan of the work tree.
     var refused = false, scanned = List[worktree.Snapshot]()
