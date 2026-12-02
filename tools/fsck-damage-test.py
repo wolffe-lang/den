@@ -37,6 +37,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import zlib
 
 GIT_SHA256 = 'c4848492938c4ebfffbefe1fbbaa68b9af90c86d1f6a20e76816c5ff37fcfa60'
@@ -73,6 +74,10 @@ INDEX = {'index-tree-as-blob': 'HEAD:d', 'index-commit-as-blob': 'HEAD'}
 # two calls (the header's 32 bytes, then the rest); past the first, zlib read that distance from its window without
 # refusing and stopped at the checksum instead (`incorrect data check`), while one call, or Python's zlib given the
 # whole stream, refuses the distance. den does not follow which later refusal that becomes.
+# A body shorter than its declared size: Git reads the declared size into a buffer it does not clear, and hashes it.
+# On macOS MallocScribble fills that buffer with 0xaa, so Git's id there follows the allocator, not the object.
+SHORT = ('size-mismatch', 'stored-short')
+GIT_FILL = {'MallocScribble': '1'} if sys.platform == 'darwin' else {}
 NAMED = {
     'flipped-body-byte': (2, '', 'den: not yet implemented: fsck diagnostics past a distance too far back (M4, vc13)\n',
                           'zlib past its first call reads a distance too far back from its window'),
@@ -104,9 +109,9 @@ def main():
                GIT_AUTHOR_DATE='1700000000 +0000', GIT_COMMITTER_DATE='1700000000 +0000', LC_ALL='C', TZ='UTC',
                SHELL='/bin/sh')
 
-    def run(argv, cwd):
-        return subprocess.run([str(x) for x in argv], cwd=cwd, env=env, capture_output=True, timeout=120,
-                              stdin=subprocess.DEVNULL)
+    def run(argv, cwd, extra=None):
+        return subprocess.run([str(x) for x in argv], cwd=cwd, env=dict(env, **(extra or {})), capture_output=True,
+                              timeout=120, stdin=subprocess.DEVNULL)
 
     def g(cwd, *args):
         p = run([git, *args], cwd)
@@ -144,7 +149,7 @@ def main():
         for tool, binary in (('git', git), ('den', den)):
             repo = out / name / tool
             shutil.copytree(seed, repo, symlinks=True)
-            p = run([binary, 'fsck'], repo)
+            p = run([binary, 'fsck'], repo, GIT_FILL if tool == 'git' and name in SHORT else None)
             seen[tool] = (p.returncode, p.stdout.decode(errors='replace'), p.stderr.decode(errors='replace'))
         first = seen['git'][2].splitlines()[0] if seen['git'][2] else ''
         if name in NAMED:
