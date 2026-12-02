@@ -115,27 +115,24 @@ fn prepare_commit_index(
     install_now: bool,
 ) -> () ! CommitErrors {
     let entries = owned_entries(tx.value.entries)
+    // Each staged object is only checked to exist, as Git checks it (contract
+    // 23): its body is not read, so neither its bytes nor its type are judged
+    // here; its first reader does. One batch reader answers every check and
+    // writes every tree, where each write reopened the repository.
+    let reader = object.reader_batch(ctx.repo)
     for entry in entries {
         if entry.extended & 0x2000 != 0 { continue }
         // A gitlink names a commit in its submodule, never this store (vc25).
         if entry.stat[6] == 0o160000 { continue }
-        // One blob's body at a time: each read is reclaimed before the next,
-        // where every body read stayed until the commit ended (den#145). A
-        // read that fails runs again outside, where its message can leave.
-        var blob = true, failed = false
-        region verify {
-            let stored = object.read_object(ctx.repo, entry.id, 1000000000) else |_| {
-                failed = true
-                object.Object { kind: "blob", data: List[byte]() }
-            }
-            blob = stored.kind == "blob"
+        if !object.has_loaded(reader, entry.id)? {
+            // Git's words, the line twice as Git prints it, and its exit 1.
+            let line = index.invalid_object_line(entry)?
+            return Failure("{line}\n{line}\nerror: Error building trees")
         }
-        if failed { let _ = object.read_object(ctx.repo, entry.id, 1000000000)? }
-        if !blob { return invalid_index }
     }
     for tree in trees.objects {
         let data = owned(tree.data)
-        let written = object.write_object(ctx.repo, "tree", data)?
+        let written = object.write_loaded(reader, "tree", data)?
         if !oid.equal(written, tree.id) { return bad_oid }
     }
     install_cache(mut tx.value, trees.cache)
