@@ -1,5 +1,14 @@
 # Changes
 
+## Unreleased — the Linux every-gate job has 240 minutes
+
+- The Linux job that runs every gate leaf had a 180-minute limit, and its
+  runs had grown to 170 to 179 minutes. A labelled run was cancelled at the
+  limit while still passing rows, with no row failed. The limit is now 240
+  minutes in `ci.yml` and in the release gate generated from it. The rows
+  that pin it, `T4-linux-budget` in `ci/tiers-test.py` and the job's copy in
+  `ci/local-gate-baseline.json`, read 240.
+
 ## Unreleased — fsck names a damaged, malformed or wrong-type object
 
 - `den fsck` stopped with exit 2 ("not yet implemented") on a loose object
