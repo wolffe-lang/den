@@ -15,11 +15,12 @@ Eleven rows, each den's CPU and peak over Git's, on the same fixture state, in t
   ratio-commit               commit -q -m ratio, from a fresh copy of the changed checkout with that file staged
   ratio-write-tree           write-tree, from the same staged copy
 
-ratio-commit and ratio-write-tree are MEASURE_ONLY (den#216): measured, their exits, trees and outputs checked as
-every row's are, and their ratios against Git in the same take printed, but not judged against a listing or held to
-the host factor, which only a first record needs, so --filter can measure them alone. They have
-no first record yet; their bounds are frozen from the record after the change they measure, when they join FIRST and
-KNOWN like every other row.
+A row in MEASURE_ONLY is measured, its exits, trees and outputs checked as every row's are, and its ratios against
+Git in the same take printed, but it is not judged against a listing or held to the host factor, which only a first
+record needs, so --filter can measure it alone. Its bounds are frozen from the record after the change it measures,
+when it joins FIRST and KNOWN like every other row. ratio-commit and ratio-write-tree (den#216) were measure-only
+until the record after commit and write-tree stopped reading every staged object: they are listed at trunk's take
+before that change, and guarded from the record after it. No row is measure-only now.
 
 The fixture is pull-scale-test.py's, generated with Git's fast-import at --files (12,000): 1,000 directories of four
 subdirectories, 5,000 commits, the clones' objects in 44 packs. Status and diff run in place on three clones of it,
@@ -88,8 +89,15 @@ KNOWN = {
     'ratio-pull-ff': {'cpu': 7.01, 'peak': 8.87},
     'ratio-pull-merge': {'cpu': 10.01, 'peak': 10.62},
     'ratio-stash': {'cpu': 59.60, 'peak': 28.82},
+    'ratio-commit': {'cpu': 71.56, 'peak': 25.91},
+    'ratio-write-tree': {'cpu': 1109.38, 'peak': 21.87},
 }
-# Regression guards under a listing (see the docstring). ratio-stash: pairing its paths in one pass took its CPU
+# Regression guards under a listing (see the docstring). ratio-commit and ratio-write-tree: checking that each staged
+# object exists, where each was read whole, and writing their trees through one batch reader, where each tree write
+# reopened the repository, took commit from 71.56 times Git's CPU to 18.66 and its peak from 25.91 to 16.98, and
+# write-tree from 1109.38 to 9.00 and from 21.87 to 8.42, against this first record in that change's record (19.48,
+# 16.73, 9.61 and 8.32 against Git in the same take). Their guards fail commit over 19.00 times the ratchet for CPU
+# and 16.50 for peak, and write-tree over 10.00 and 8.50. ratio-stash: pairing its paths in one pass took its CPU
 # from 59.60 times Git's to 46.67; writing its trees through the batch reader took it to 24.29 and its peak, listed at
 # 28.82, to 17.18; its hard reset checking that an unchanged path's blob exists, where it read the blob whole, took
 # its CPU to 12.44; building its two trees in a region of their own took its peak to 12.81 (11.31 under wolf 0.2.42,
@@ -97,9 +105,11 @@ KNOWN = {
 # to 10.6 to 11.7 times; the CPU guard fails it over 11.00 times the ratchet, the peak guard over 16.00 times its own.
 CEILING = {
     'ratio-stash': {'cpu': 11.00, 'peak': 16.00},
+    'ratio-commit': {'cpu': 19.00, 'peak': 16.50},
+    'ratio-write-tree': {'cpu': 10.00, 'peak': 8.50},
 }
-# Measured, checked for exits, trees and outputs, not yet judged (see the docstring).
-MEASURE_ONLY = ('ratio-commit', 'ratio-write-tree')
+# Measured, checked for exits, trees and outputs, not yet judged (see the docstring). None is, now.
+MEASURE_ONLY = ()
 ROWS = {
     'ratio-status-cold': ('cold', ['status', '--porcelain']),
     'ratio-status-warm': ('warm', ['status', '--porcelain']),
@@ -129,6 +139,13 @@ FIRST = {
     # of five): den 4377.4 ms and 563576 KiB, Git 73.4 ms and 19556 KiB, at a host factor of 0.978 against the take
     # above, so both CPU figures are divided by it to stand on that take's host.
     'ratio-stash': (4475.9, 563576, 75.1, 19556),
+    # commit's and write-tree's first record is trunk's take before they stopped reading every staged object
+    # (2026-12-01, 4016a5a, release, the same parent and eviction, the least of five): commit den 1414.6 ms and
+    # 228392 KiB, Git 19.77 ms and 8816 KiB; write-tree den 6740.6 ms and 178032 KiB, Git 6.08 ms and 8140 KiB; at a
+    # host factor of 0.963 against the take above, so each CPU figure is divided by it. Git's CPU keeps two decimals:
+    # at 6 to 20 ms, one decimal would move each ratio by up to 1%.
+    'ratio-commit': (1469.1, 228392, 20.53, 8816),
+    'ratio-write-tree': (7000.2, 178032, 6.31, 8140),
 }
 HOST_ROWS = ('ratio-status-cold', 'ratio-pull-ff', 'ratio-pull-merge')
 HOST_RANGE = (0.80, 1.25)
