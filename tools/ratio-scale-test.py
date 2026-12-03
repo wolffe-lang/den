@@ -23,7 +23,8 @@ until the record after commit and write-tree stopped reading every staged object
 before that change, and guarded from the record after it. No row is measure-only now.
 
 The fixture is pull-scale-test.py's, generated with Git's fast-import at --files (12,000): 1,000 directories of four
-subdirectories, 5,000 commits, the clones' objects in 44 packs. Status and diff run in place on three clones of it,
+subdirectories, 5,000 commits. The pull seeds hold their objects in 44 packs, as many fetches leave them; the three
+checkouts (cold, warm and changed) are plain clones of the origin, one pack each. Status and diff run in place on them,
 read-only (tools/env turns optional locks off), never on copies: a copy changes every file's ctime and inode, so both
 tools would re-read every file (den#196). Each pull runs on a fresh copy of its seed, and each stash on a fresh copy
 of the changed checkout, refreshed untimed before the measured run. Each state is witnessed before a row reads it, from file times and Git, and each status checkout's
