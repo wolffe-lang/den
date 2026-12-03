@@ -124,6 +124,9 @@ fn prepare_commit_index(
         if entry.extended & 0x2000 != 0 { continue }
         // A gitlink names a commit in its submodule, never this store (vc25).
         if entry.stat[6] == 0o160000 { continue }
+        let _ = object.read_loaded(reader, entry.id, 1000000000) else |_| {
+            object.Object { kind: "", data: List[byte]() }
+        }
         if !object.has_loaded(reader, entry.id)? {
             // Git's words, the line twice as Git prints it, and its exit 1.
             let line = index.invalid_object_line(entry)?
