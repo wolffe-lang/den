@@ -11,6 +11,19 @@
 - Read local time zones and identities as Git does, name directories the walk cannot open, and handle submodules and the everyday wire gaps over smart HTTP.
 - The entries below, headed Unreleased, give the detail of each part of this release.
 
+### Unreleased — commit and write-tree held to their ratios against Git
+
+- `ratio-commit` and `ratio-write-tree` are judged like every other ratio
+  row. Each is listed at trunk's take before commit and write-tree stopped
+  reading every staged object (commit 71.56 times Git's CPU and 25.91 times
+  its peak, write-tree 1109.38 and 21.87), with a regression guard from the
+  record after that change: commit fails over 19.00 times Git's CPU and
+  16.50 times its peak (each times the ratchet), write-tree over 10.00 and
+  8.50.
+- `tools/ratio-scale-test.py` says which of its repositories hold 44 packs:
+  the pull seeds. The status, diff, stash, commit and write-tree checkouts
+  are plain clones, one pack each.
+
 ### Unreleased — commit, write-tree, stash and merge check that an unchanged object exists, as Git does
 
 - `commit` and `write-tree` read every staged object whole to write past
