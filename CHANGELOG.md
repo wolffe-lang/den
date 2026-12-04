@@ -11,6 +11,23 @@
 - Read local time zones and identities as Git does, name directories the walk cannot open, and handle submodules and the everyday wire gaps over smart HTTP.
 - The entries below, headed Unreleased, give the detail of each part of this release.
 
+### Unreleased — the release gate completes after a planned skip; the field leg is information
+
+- The release workflows call the shared release infrastructure at
+  `3b8c9e75`, and the release gate is regenerated from `ci.yml` by its
+  adapter. Its `complete` job now runs when `verify` and `tier` succeed,
+  whatever an earlier job was planned to do. Before, a job the plan skipped
+  by design skipped `complete` too, and a tag would have made no draft.
+  `ci/local-gate-test.py` checks this from the gate's own needs.
+- The macOS Homebrew git field leg is information, not a verdict. The full
+  tier still runs it, but `tier` no longer needs it and `ci/tiers.py`'s
+  verdict does not judge it. Its job continues on error, and each step has
+  a limit that leaves the job time, so a Homebrew outage or a hang can no
+  longer fail or cancel the gate (`ci/tiers-test.py`, T22).
+- No test holds den's version line: `tools/oracle.py` and
+  `tools/vc03-counts.py` read it from `src/wolf.pkg` (`ci/tiers-test.py`,
+  T21).
+
 ### Unreleased — wolf 0.2.44 and literal transport helper failures
 
 - Build with wolf 0.2.44 and its bundled standard library, keeping lupin
