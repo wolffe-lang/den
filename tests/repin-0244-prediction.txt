@@ -1,0 +1,27 @@
+Predictions for the compiler re-pin
+
+An independent release-identity row rejects the old compiler pin, accepts
+the verified 0.2.44 pin and rejects an old archive digest under that new
+version. Compiler version/revision, archive digests, bundled standard
+library and newest/pin agreement are checked together.
+
+A literal transport helper path through a regular file must have Git's
+exit, output and complete repository state on both tiers. Existing missing,
+quoting, already-started and successful-helper rows remain unchanged. A
+bare name's PATH search remains unchanged. The old compiler may already
+produce the right CLI diagnostic through the shell-report fallback despite
+its wrong internal not_found/2 tag. If so, preserve that baseline green;
+the new compiler with the old transport handler is the natural regression
+red before the narrow io/20 compatibility correction.
+
+Capture os_error before descriptor cleanup. Recognize only io with errno
+20 as Not a directory; other io failures remain io. Measure the pinned Git
+or the explicitly identified development Git before writing that mapping.
+The deliberate transport plant disables only the errno-20 branch; the
+literal-parent row must then fail even while ordinary missing helpers pass.
+
+Compiler changes do not relax CPU or peak-memory bounds. Every final-head
+gate leaf, both compiler tiers, all ratio rows and the packaged executable's
+older-glibc floor remain required. A modern-host build or gate cannot prove
+the glibc floor. The old packaged artifact must fail on Ubuntu 21.10 before
+the new packaged artifact's success is accepted there.
