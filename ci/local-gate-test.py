@@ -35,6 +35,53 @@ def expression(expr, event, labels=(), cancelled=False):
     return eval(expr, {"__builtins__": {}}, {})
 
 
+def job_needs(body):
+    """The ids a job block needs, inline (`needs: [a, b]`, `needs: a`) or listed."""
+    m = re.search(r"^    needs:[ \t]*(\S[^\n]*)?\n((?:      - [^\n]*\n)*)", body, re.M)
+    if not m:
+        return []
+    return re.findall(r"[A-Za-z0-9_-]+", (m[1] or "") + " " + m[2].replace("      - ", " "))
+
+
+def ancestors(jobs, job):
+    seen, todo = [], list(job_needs(jobs[job]))
+    while todo:
+        j = todo.pop(0)
+        if j not in seen:
+            seen.append(j)
+            todo += job_needs(jobs[j])
+    return seen
+
+
+def starts(jobs, job, results, cancelled=False):
+    """Whether GitHub starts `job`, given each earlier job's result. With no `if:`, the
+    implied success() needs every ancestor, direct or not, to have succeeded; with one,
+    its expression decides, reading needs.<id>.result for the jobs it names."""
+    m = re.search(r"^    if: (.*)$", jobs[job], re.M)
+    if not m:
+        return not cancelled and all(results[j] == "success" for j in ancestors(jobs, job))
+    expr = m[1].strip().removeprefix("${{").removesuffix("}}").strip()
+    expr = re.sub(r"needs\.([A-Za-z0-9_-]+)\.result", lambda n: repr(results[n[1]]), expr)
+    expr = expr.replace("!cancelled()", repr(not cancelled))
+    expr = expr.replace("&&", " and ").replace("||", " or ")
+    expr = re.sub(r"!(?!=)", " not ", expr)
+    return eval(expr, {"__builtins__": {}}, {})
+
+
+def complete_rows(jobs):
+    """complete's cases: each ancestor its plan may skip, skipped while the rest succeed
+    (complete runs); verify, the final job, or the run itself not succeeding (it does not)."""
+    up = ancestors(jobs, "complete")
+    final = [j for j in job_needs(jobs["complete"]) if j != "verify"]
+    green = {j: "success" for j in up}
+    rows = [("a planned skip of %s" % j, dict(green, **{j: "skipped"}), False, True)
+            for j in up if j not in ["verify", "plan"] + final]
+    rows += [("verify %s" % r, dict(green, verify=r), False, False) for r in ("failure", "skipped")]
+    rows += [("%s %s" % (f, r), dict(green, **{f: r}), False, False) for f in final for r in ("failure", "cancelled")]
+    rows += [("the run cancelled", green, True, False)]
+    return rows if len(rows) > 6 else []
+
+
 def on_block(text, event):
     header = text.split("\non:\n", 1)[1].split("\njobs:\n", 1)[0]
     m = re.search(r"^  " + event + r":[^\n]*\n(.*?)(?=^  [A-Za-z_]+:|^[A-Za-z_]+:|\Z)", header, re.M | re.S)
@@ -133,6 +180,20 @@ class Gate(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             for key, value in BASE["full"].items():
                 self.assertEqual(json.loads(result.stdout)[key], value)
+
+    def test_release_complete_runs_after_a_planned_skip(self):
+        # boreutils' v0.1.0 tag: its gate's `complete` had no `if:`, so GitHub's implied
+        # success() asked every ancestor, direct or not, to have succeeded. A job the plan
+        # skipped by design skipped `complete`, the tested SHA was empty and no draft was
+        # made. `complete` must run when `verify` and the final job succeeded, whatever an
+        # earlier job was planned to do, and must not run when either did not.
+        gate = blocks((ROOT / ".github/workflows/release-gate.yml").read_text())
+        rows = complete_rows(gate)
+        self.assertTrue(rows, "no ancestor of complete for the plan to skip")
+        for what, results, cancelled, want in rows:
+            with self.subTest(what):
+                self.assertEqual(starts(gate, "complete", results, cancelled), want,
+                                 "complete-after-planned-skip: %s" % what)
 
     def test_nightly_release_and_commands_preserved(self):
         for name, old_jobs in BASE["workflows"].items():
