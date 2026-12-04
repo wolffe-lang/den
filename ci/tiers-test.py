@@ -37,6 +37,10 @@ lope cut it, cut again to den's workflow). python3 only.
       agree, and the CHANGELOG's newest heading names the same version when
       it names one (an Unreleased newest section, not yet cut, is allowed);
       the rule is checked on hand-made inputs of both shapes first.
+  T22 the field leg is information, not a verdict: the full tier still runs
+      the macOS Homebrew git leg, but `tier` does not need it and the verdict
+      reads green whether it failed, ended at its limit or was skipped; its
+      job continues on error and its steps' limits leave the job time.
 
 Exit 0 when every check passes, 1 otherwise.
 """
@@ -189,6 +193,43 @@ say(verdict(n) == 1, "T6 a failed plan")
 n = needs_for("pr", PR)
 n["plan"]["outputs"]["tier"] = ""
 say(verdict(n) == 1, "T6 a plan with no tier")
+# T22 the field leg is information, not a verdict. The macOS leg runs den beside a git
+# the runner installs from Homebrew; it is no oracle. The full tier still runs it, but
+# `tier` does not need it and the verdict does not judge it. Its job continues on error,
+# and its steps' limits, summed, leave the job time to spare, so no hang ends it at the
+# job's limit: a job ended at its limit leaves the whole run cancelled even when `tier`
+# is green (boreutils run 47328525889), and at a tag that run is the release gate.
+INFO = ["macos"]
+t22_tier = WF.split("\n  tier:\n", 1)[1].split("\n    runs-on:", 1)[0]
+t22_needs = re.findall(r"^      - ([a-z-]+)$", t22_tier, re.M)
+say(t22_needs == ["plan"] + [j for j in ALL if j not in INFO],
+    "T22-field-needs tier needs the plan and each judged job, not the field leg: %s" % t22_needs)
+say(plan(event="workflow_dispatch")["jobs"] == ALL, "T22-field-runs the full tier still runs the field leg")
+
+
+def wired_needs(tier, chosen, results):
+    """`needs` as this workflow's tier job is given it: the plan, then each job it needs."""
+    n = {"plan": {"result": "success", "outputs": {"tier": tier, "jobs": json.dumps(chosen)}}}
+    for j in t22_needs[1:]:
+        n[j] = {"result": results.get(j, "success" if j in chosen else "skipped")}
+    return n
+
+
+for what, result in (("failed", "failure"), ("ended at its limit", "cancelled"), ("was skipped", "skipped")):
+    say(verdict(wired_needs("full", ALL, {"macos": result})) == 0,
+        "T22-field-verdict a full run whose field leg %s reads green" % what)
+say(verdict(wired_needs("full", ALL, {"linux": "failure", "macos": "failure"})) == 1,
+    "T22-field-verdict a judged job's failure still reads red")
+t22_job = WF.split("\n  macos:\n", 1)[1].split("\n  tier:\n", 1)[0]
+say(re.search(r"^    continue-on-error: true$", t22_job, re.M) is not None,
+    "T22-field-job the field leg's job continues on error")
+t22_limit = re.search(r"^    timeout-minutes: ([0-9]+)$", t22_job, re.M)
+t22_steps = re.split(r"^      - ", t22_job.split("\n    steps:\n", 1)[1], flags=re.M)[1:]
+t22_each = [re.search(r"^        timeout-minutes: ([0-9]+)$", s, re.M) for s in t22_steps]
+say(t22_limit is not None and t22_steps and all(t22_each)
+    and sum(int(m[1]) for m in t22_each) + 5 <= int(t22_limit[1]),
+    "T22-field-limits each field-leg step has a limit, and together they leave the job 5 minutes: %s of %s" % (
+        [m[1] if m else None for m in t22_each], t22_limit[1] if t22_limit else None))
 # T8
 RED = os.path.join(ROOT, "ci", "nightly-red.sh")
 WORKFLOW_NAME = "ci"
