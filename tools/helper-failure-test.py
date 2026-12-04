@@ -16,6 +16,8 @@ Rows:
                          remote.origin.uploadpack / receivepack), over file://: clone, clone -q, fetch -q URL
                          SRC:DST, fetch -q origin with and without an earlier FETCH_HEAD, pull --ff-only, push -q
                          URL, push -q origin, ls-remote URL and ls-remote with a plain path
+  helper-file-parent-not-directory  the explicit helper's parent component is a regular file, not a directory;
+                         the same ten commands, full output/status/tree comparisons on both tiers
   helper-file-default    the same commands with no helper on PATH; Git runs on a private copy of its exec path
                          without git-upload-pack and git-receive-pack
   helper-ssh-url         the same commands (without the plain path) over ssh://localhost/..., no ssh on PATH
@@ -40,6 +42,7 @@ tools/minimal-parent.c, beside that parent's floor: a reading, not a bound.
 """
 import argparse
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -64,6 +67,7 @@ def main():
     parser.add_argument('--tier', choices=('native', 'release'), default='native')
     parser.add_argument('--den', help="another den binary to hold to Git (default: the tier's build)")
     parser.add_argument('--observe', action='store_true', help='print every cell as read')
+    parser.add_argument('--only', choices=('helper-file-parent-not-directory',))
     a = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     den = a.den or str(root / 'target' / a.tier / 'den')
@@ -105,8 +109,12 @@ def main():
                                stdout=o, stderr=e, timeout=120)
         assert p.returncode == 0, ('minimal parent', p.returncode)
         status, maxrss, user, system, _ = report.read_text().split()
-        return dict(exit=int(status), stdout=(trees / 'o.tmp').read_bytes(), stderr=(trees / 'e.tmp').read_bytes(),
-                    cpu=float(user) + float(system), kib=int(maxrss))
+        result = dict(exit=int(status), stdout=(trees / 'o.tmp').read_bytes(), stderr=(trees / 'e.tmp').read_bytes(),
+                      cpu=float(user) + float(system), kib=int(maxrss))
+        with (out / 'captures.jsonl').open('a') as capture:
+            capture.write(json.dumps(dict(argv=argv, cwd=str(cwd), **{
+                k: v.hex() if isinstance(v, bytes) else v for k, v in result.items()})) + '\n')
+        return result
 
     floor = min(measured(['/bin/true'], trees, full)['kib'] for _ in range(3))
 
@@ -158,12 +166,14 @@ def main():
         else:
             def url(name):
                 return 'localhost:' + str(work / name)
-        explicit = case == 'file-explicit'
-        up = ['--upload-pack=' + MISSING_UP] if explicit else []
-        rp = ['--receive-pack=' + MISSING_RP] if explicit else []
+        explicit = case in ('file-explicit', 'file-parent-not-directory')
+        missing_up = str(work / 'notdir/git-upload-pack') if case == 'file-parent-not-directory' else MISSING_UP
+        missing_rp = str(work / 'notdir/git-receive-pack') if case == 'file-parent-not-directory' else MISSING_RP
+        up = ['--upload-pack=' + missing_up] if explicit else []
+        rp = ['--receive-pack=' + missing_rp] if explicit else []
         cfg = {'remote.origin.url': url('src.git')}
         if explicit:
-            cfg.update({'remote.origin.uploadpack': MISSING_UP, 'remote.origin.receivepack': MISSING_RP})
+            cfg.update({'remote.origin.uploadpack': missing_up, 'remote.origin.receivepack': missing_rp})
         rows = [('clone-q', '.', ['clone', '-q', *up, url('src.git'), 'out'], {}, False),
                 ('clone', '.', ['clone', *up, url('src.git'), 'out'], {}, False),
                 ('fetch-url', 'clone', ['fetch', '-q', *up, url('src.git'), 'refs/heads/main:refs/remotes/origin/main'],
@@ -213,7 +223,9 @@ def main():
         failed += bool(notes)
 
     for case, name in (('file-explicit', 'file-explicit'), ('file-default', 'file-default'), ('ssh-url', 'ssh-url'),
-                       ('ssh-scp', 'ssh-scp')):
+                       ('ssh-scp', 'ssh-scp'), ('file-parent-not-directory', 'file-parent-not-directory')):
+        if a.only and 'helper-' + name != a.only:
+            continue
         notes, costs, cells = [], [], 0
         for index, (command, cwd, _, _, _) in enumerate(commands(case, Path('/x'))):
             got = {}
@@ -221,6 +233,8 @@ def main():
                 work = trees / 'cells' / f'{case}.{command}.{tool}'
                 _, _, args, cfg, fetch_head = commands(case, work)[index]
                 prepare(work, cfg, fetch_head)
+                if case == 'file-parent-not-directory':
+                    (work / 'notdir').write_text('a regular file, not a directory\n')
                 before = tree(work)
                 r = measured([exe, *args], work / cwd, env_for(True, tool, case == 'file-default'))
                 got[tool] = (r, work, before)
@@ -229,6 +243,11 @@ def main():
             costs.append((g, d))
             cells += 1
         row(name, notes, cells, costs)
+
+    if a.only:
+        (out / 'summary.txt').write_text('\n'.join(summary) + '\n')
+        print('helper-failure %s: %d/%d rows pass' % (a.tier, len(summary) - failed, len(summary)), flush=True)
+        raise SystemExit(1 if failed else 0)
 
     # quoting, the repository path: equal to Git's, no sentinel
     notes, costs, cells = [], [], 0

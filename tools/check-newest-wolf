@@ -29,6 +29,8 @@ cd "$DEN_ROOT"
 # caught up with is retired. Its rows are this leaf's too.
 pins=0
 python3 -I tools/toolchain-pins-test.py || pins=1
+python3 -I tools/toolchain-release-test.py --selftest || pins=1
+python3 -I tools/toolchain-release-test.py || pins=1
 tools/fetch-newest-wolf
 wolf=$DEN_ROOT/.wolf-newest/wolf
 want=$(toml_value wolf-newest version_line)
