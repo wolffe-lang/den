@@ -10,8 +10,9 @@ lope cut it, cut again to den's workflow). python3 only.
       prose alone is noop; prose beside code is pr.
   T3  full wins: a path no rule names; changed paths that cannot be read.
   T4  the wiring of .github/workflows/ci.yml: every job but `plan` needs
-      it and runs only when the plan names it; `tier` needs every job,
-      runs on `!cancelled()` and calls the verdict; cancel-in-progress is
+      it and runs only when the plan names it; `tier` needs every judged
+      job (all but the field leg, T22), runs on `!cancelled()` and calls
+      the verdict; cancel-in-progress is
       for pull requests only; the trunk push, the nightly, the label and
       the dispatch input are there; macos is no pull-request job.
   T6  the verdict: green for a full, a pr, a noop and a partial run; red
@@ -52,6 +53,8 @@ WF = open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8"
 KEYS = ("EVENT", "ACTION", "LABEL", "LABELS", "HEAD_SHA", "IN_JOBS", "NEEDS")
 fails = 0
 ALL = ["plan-test", "linux", "macos"]
+# The jobs `tier` needs and the verdict judges: ALL less the information-only field leg (T22).
+JUDGED = ["plan-test", "linux"]
 PR = ["plan-test", "linux"]
 
 
@@ -87,7 +90,7 @@ def verdict(needs):
 
 def needs_for(tier, chosen, results=None):
     n = {"plan": {"result": "success", "outputs": {"tier": tier, "jobs": json.dumps(chosen)}}}
-    for j in ALL:
+    for j in JUDGED:
         n[j] = {"result": (results or {}).get(j, "success" if j in chosen else "skipped")}
     return n
 
@@ -173,8 +176,8 @@ for j in ALL:
     say("needs: plan" in blk and "contains(fromJSON(needs.plan.outputs.jobs || '[]'), '%s')" % j in blk,
         "T4 %s needs the plan and runs only when it is named" % j)
 tblk = WF.split("\n  tier:\n", 1)[1]
-say(all("- %s" % j in tblk for j in ["plan"] + ALL) and "!cancelled()" in tblk and "ci/tiers.py verdict" in tblk,
-    "T4 tier needs every job, runs unless cancelled, checks the verdict")
+say(all("- %s" % j in tblk for j in ["plan"] + JUDGED) and "!cancelled()" in tblk and "ci/tiers.py verdict" in tblk,
+    "T4 tier needs every judged job, runs unless cancelled, checks the verdict")
 say("cancel-in-progress: ${{ github.event_name == 'pull_request' }}" in WF, "T4 cancel-in-progress for pull requests only")
 say("branches: [trunk]" in WF and "schedule:" in WF and "labeled" in WF and "inputs:" in WF,
     "T4 the trunk push, the nightly, the label and the dispatch input")
@@ -185,7 +188,7 @@ say(verdict(needs_for("noop", [])) == 0, "T6 a green noop")
 say(verdict(needs_for("partial", ["linux"])) == 0, "T6 a green partial")
 say(verdict(needs_for("pr", PR, {"linux": "failure"})) == 1, "T6 a chosen job failed")
 say(verdict(needs_for("pr", PR, {"linux": "skipped"})) == 1, "T6 a chosen job skipped")
-say(verdict(needs_for("pr", PR, {"macos": "success"})) == 1, "T6 a job that ran unasked")
+say(verdict(needs_for("partial", ["linux"], {"plan-test": "success"})) == 1, "T6 a job that ran unasked")
 say(verdict(needs_for("full", PR)) == 1, "T6 a full that chose less")
 n = needs_for("pr", PR)
 n["plan"]["result"] = "failure"
@@ -311,7 +314,7 @@ T13_LINUX = ["linux", "plan-test"]
 ENV_KEYS = KEYS
 WORKFLOW_FILE = "ci.yml"
 wf = WF
-EVERY = list(ALL)
+EVERY = list(JUDGED)  # the jobs tier needs: its verdict reads no other result
 
 
 def t13_verdict(needs):

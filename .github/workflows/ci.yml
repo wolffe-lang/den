@@ -165,19 +165,33 @@ jobs:
     needs: plan
     if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-matrix') || contains(github.event.pull_request.labels.*.name, 'ci') || contains(github.event.pull_request.labels.*.name, 'release-matrix')) && (contains(fromJSON(needs.plan.outputs.jobs || '[]'), 'macos')) }}
     runs-on: macos-latest
+    # Information, not a verdict: `tier` does not need this job. It continues on
+    # error, and its steps' limits leave the job time, so no hang ends it at the
+    # job's limit, which would leave the whole run (at a tag, the release gate)
+    # cancelled.
     timeout-minutes: 30
+    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 3
       - run: brew install git
+        id: git
+        timeout-minutes: 8
+        continue-on-error: true
       - name: field observation, not oracle parity
         id: field
+        if: ${{ steps.git.outcome == 'success' }}
+        timeout-minutes: 10
         continue-on-error: true
         run: tools/field
       - name: record field result
         if: ${{ !cancelled() }}
-        run: echo 'Homebrew field result ${{ steps.field.outcome }}' >> "$GITHUB_STEP_SUMMARY"
+        timeout-minutes: 1
+        run: echo 'Homebrew field result ${{ steps.git.outcome }} ${{ steps.field.outcome }}' >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        continue-on-error: true
         with:
           name: macos-field-evidence
           path: target/runs
@@ -189,7 +203,6 @@ jobs:
       - plan
       - plan-test
       - linux
-      - macos
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
