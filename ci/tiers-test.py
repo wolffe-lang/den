@@ -39,8 +39,9 @@ lope cut it, cut again to den's workflow). python3 only.
       it names one (an Unreleased newest section, not yet cut, is allowed);
       the rule is checked on hand-made inputs of both shapes first.
   T21 no literal version in a test: no file under tools/, ci/, tests/ or
-      probes/ holds den's version line; the oracle reads src/wolf.pkg's
-      version, which must be the one src/den.lu prints.
+      probes/ holds den's version line, read from the filesystem with no git
+      (the container's git refuses the checkout); the oracle reads
+      src/wolf.pkg's version, which must be the one src/den.lu prints.
   T22 the field leg is information, not a verdict: the full tier still runs
       the macOS Homebrew git leg, but `tier` does not need it and the verdict
       reads green whether it failed, ended at its limit or was skipped; its
@@ -765,9 +766,19 @@ for what, data, found in [
 
 
 def t21_files():
-    """The files the rule reads: every file under tools/, ci/, tests/ and probes/."""
-    return subprocess.run(["git", "-C", ROOT, "ls-files", "tools", "ci", "tests", "probes"],
-                          capture_output=True, text=True, check=True).stdout.splitlines()
+    """The files the rule reads: every regular file under tools/, ci/, tests/ and probes/,
+    walked from the filesystem. The gate runs this inside its container, where git refuses
+    the mounted checkout, so no git is asked. A symbolic link is a fixture, not code, and
+    __pycache__ holds no source."""
+    out = []
+    for top in ("tools", "ci", "tests", "probes"):
+        for dirpath, dirnames, filenames in os.walk(os.path.join(ROOT, top)):
+            dirnames[:] = sorted(d for d in dirnames if d != "__pycache__")
+            for f in sorted(filenames):
+                path = os.path.join(dirpath, f)
+                if os.path.isfile(path) and not os.path.islink(path):
+                    out.append(os.path.relpath(path, ROOT))
+    return out
 
 
 def t21_refusing_git():
