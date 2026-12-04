@@ -33,7 +33,9 @@ THE TIERS. A job is a job of .github/workflows/ci.yml other than `plan`,
 
 PROSE: the CHANGELOG, CLAUDE.md, README.md, docs/ and notes/ (no gate
 reads them). `verdict` exits 0 when the plan succeeded, the jobs it chose
-are the tier's, every chosen job succeeded and every other was skipped.
+are the tier's, every chosen job succeeded and every other was skipped. An
+INFORMATION job (the macOS Homebrew git leg) is chosen like any other but
+judged by no one: `tier` does not need it, so its result is not read.
 """
 import argparse
 import json
@@ -49,6 +51,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORKFLOW = ".github/workflows/ci.yml"
 FULL_LABEL = "full-matrix"
 NOT_SELECTABLE = ("plan", "tier", "nightly-red")
+# Information, not a verdict: the plan still chooses these jobs (the full tier runs
+# them), but `tier` does not need them and the verdict does not judge their results.
+# The macOS Homebrew git leg observes den beside a git the runner installs; it is no
+# oracle, and a hang or an outage there must not fail or cancel the gate.
+INFORMATION = ("macos",)
 # The jobs of a pull-request run. A job the workflow gains is the full
 # tier's alone until it is named here.
 PR_JOBS = ("plan-test", "linux")
@@ -233,13 +240,14 @@ def verdict(needs):
         print("tier: the plan's list of jobs cannot be read (%r)" % out.get("jobs"))
         return 1
     every = [j for j in needs if j != "plan"]
+    planned = every + [j for j in INFORMATION if j not in every]
     bad = 0
     try:
-        covered = read_covered(out, tier, jobs_of(tier, every))
+        covered = read_covered(out, tier, jobs_of(tier, planned))
     except ValueError as e:
         print("tier: %s" % e)
         return 1
-    want_jobs = [j for j in jobs_of(tier, every) if j not in [c["job"] for c in covered.values() if c["leg"] is None]]
+    want_jobs = [j for j in jobs_of(tier, planned) if j not in [c["job"] for c in covered.values() if c["leg"] is None]]
     if tier == "partial":
         if not chosen:
             print("tier: a partial run that chose no job")
@@ -257,7 +265,10 @@ def verdict(needs):
         ok = got == want
         bad += not ok
         print("  %-18s %-9s %s" % (job, got, "ok" if ok else "WANTED " + want))
-    missing = [j for j in chosen if j not in every]
+    for job in INFORMATION:
+        if job in chosen:
+            print("  %-18s %-9s %s" % (job, "-", "information, not judged"))
+    missing = [j for j in chosen if j not in planned]
     if missing:
         print("tier: chosen, but the tier job does not need it: %s" % " ".join(missing))
         bad += 1
