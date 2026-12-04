@@ -11,6 +11,16 @@
 - Read local time zones and identities as Git does, name directories the walk cannot open, and handle submodules and the everyday wire gaps over smart HTTP.
 - The entries below, headed Unreleased, give the detail of each part of this release.
 
+### Unreleased — wolf 0.2.44 and literal transport helper failures
+
+- Build with wolf 0.2.44 and its bundled standard library, keeping lupin
+  0.1.63. Retain the release identities and checked archive hashes; an
+  independent identity row refuses an old archive digest under the new version.
+- A literal helper path through a regular file now keeps the compiler's
+  `io` / ENOTDIR result. Preserve its errno before closing pipes, then report
+  the failed local service through the existing shell diagnostic, as Git does.
+  Missing helpers and bare-name PATH lookup keep their existing behavior.
+
 ### Unreleased — the Linux every-gate job has 240 minutes
 
 - The Linux job that runs every gate leaf had a 180-minute limit, and its
