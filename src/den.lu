@@ -1,5 +1,7 @@
 //! member: false
 
+use std.env
+use std.fs
 use blame
 use commit
 use diff
@@ -42,13 +44,93 @@ fn compiler_provenance() -> str {
     "unrecorded compiler; local source build"
 }
 
-fn main() -> int {
-    var args = env_args()
-    // git(1): --no-optional-locks before the command is GIT_OPTIONAL_LOCKS=0.
-    while args.len > 0 && args[0] == "--no-optional-locks" {
-        env_set("GIT_OPTIONAL_LOCKS", "0") else |_| {}
-        args = args[1..args.len]
+error GlobalOptionErrors = {GlobalOptionExit(int)}
+
+fn global_usage() {
+    eprint(
+        "usage: git [-v | --version] [-h | --help] [-C <path>] [-c <name>=<value>]\n           [--exec-path[=<path>]] [--html-path] [--man-path] [--info-path]\n           [-p | --paginate | -P | --no-pager] [--no-replace-objects] [--no-lazy-fetch]\n           [--no-optional-locks] [--no-advice] [--bare] [--git-dir=<path>]\n           [--work-tree=<path>] [--namespace=<name>] [--config-env=<name>=<envvar>]\n           <command> [<args>]",
+    )
+}
+
+// set_cwd's io row coarsens ENOTDIR, and this pin does not retain its errno.
+// Inspect only a failed path and its ancestors; the successful path pays none
+// of these stats. A file in the middle is the same refusal as a final file.
+fn global_directory_io(path: str) -> str {
+    var at = copy path
+    loop {
+        if fs.exists(at) {
+            return if fs.is_dir(at) then "Input/output error" else "Not a directory"
+        }
+        let parent = fs.parent(at) else |_| { break }
+        if parent == at { break }
+        at = parent
     }
+    "Input/output error"
+}
+
+// git(1): only the prefix belongs to the global parser. Config parameters
+// retain implicit booleans and survive local child invocation in Git's own
+// quoted environment representation, without rewriting an inherited COUNT.
+fn global_options(args: List[str]) -> List[str] ! GlobalOptionErrors {
+    var at = 0
+    var parameters = List[byte]()
+    while at < args.len {
+        let arg = args[at]
+        if arg == "--no-optional-locks" {
+            env.set("GIT_OPTIONAL_LOCKS", "0") else |_| { return GlobalOptionExit(128) }
+            at += 1
+            continue
+        }
+        if arg != "-C" && arg != "-c" { break }
+        if at + 1 == args.len {
+            eprint(
+                if arg == "-C" {
+                    "no directory given for '-C' option"
+                } else {
+                    "-c expects a configuration string"
+                },
+            )
+            global_usage()
+            return GlobalOptionExit(129)
+        }
+        let value = args[at + 1]
+        if arg == "-C" {
+            if value != "" {
+                env.set_cwd(value) else |e| {
+                    let reason = match e {
+                        not_found => "No such file or directory",
+                        denied => "Permission denied",
+                        io => global_directory_io(value),
+                    }
+                    eprint("fatal: cannot change to '{value}': {reason}")
+                    return GlobalOptionExit(128)
+                }
+            }
+        } else {
+            if parameters.len > 0 { (mut parameters).push(32 as byte) }
+            (mut parameters).push(39 as byte)
+            for b in value.bytes() {
+                if b == 39 as byte {
+                    for escaped in [39, 92, 39, 39] { (mut parameters).push(escaped as byte) }
+                } else {
+                    (mut parameters).push(b)
+                }
+            }
+            (mut parameters).push(39 as byte)
+        }
+        at += 2
+    }
+    if parameters.len > 0 {
+        let encoded = str_from_utf8(parameters) else |_| { return GlobalOptionExit(128) }
+        let prior = env.get("GIT_CONFIG_PARAMETERS") else ""
+        let next = if prior == "" then encoded else "{prior} {encoded}"
+        env.set("GIT_CONFIG_PARAMETERS", next) else |_| { return GlobalOptionExit(128) }
+    }
+    args[at..]
+}
+
+fn main() -> int {
+    let args = global_options(env_args()) else |GlobalOptionExit(code)| { return code }
     if args.len == 1 && args[0] == "--version" {
         print("den 0.1.0 (built with {compiler_provenance()})")
         return 0

@@ -163,6 +163,23 @@ fn process_channel(argv: List[str], local: str) -> Channel ! Errors {
             env.set("GIT_PROTOCOL", prior) else |_| {}
         }
     }
+    // git's remote helpers are another repository: command-local config
+    // belongs to this client, not to the serving repository. Preserve the
+    // parent state (including an explicitly empty value) after spawn.
+    var config_keys = List[str](), config_values = List[str]()
+    for key in ["GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"] {
+        let value = env.get(key) else "\0"
+        if value != "\0" {
+            (mut config_keys).push(key)
+            (mut config_values).push(value)
+        }
+    }
+    defer {
+        for i in 0..config_keys.len {
+            env.set(config_keys[i], config_values[i]) else |_| {}
+        }
+    }
+    for key in config_keys { env.unset(key) else |_| { return invalid } }
     let child = process.start(command) else |e| {
         fs.close(take to_child.read) else |_| {}
         fs.close(take to_child.write) else |_| {}
