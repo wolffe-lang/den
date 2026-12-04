@@ -179,7 +179,7 @@ fn process_channel(argv: List[str], local: str) -> Channel ! Errors {
             io => if number == 20 then "Not a directory" else "",
             _ => "",
         }
-        if reason == "" { return io }
+        if reason == "" || reason == "Not a directory" { return io }
         if local == "" { return Unsupported("cannot run {argv[0]}: {reason}") }
         shell_report(argv[0], local)
         return Unsupported("remote service unavailable")
