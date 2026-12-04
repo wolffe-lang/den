@@ -762,9 +762,37 @@ for what, data, found in [
         ("a formatted line", b'f"den {v} (built with {how})"', 0),
         ("a version that is no line", b"version: 1.2.3", 0)]:
     say(len(version_literals(data)) == found, "T21 the rule: %s holds %d literal version line(s)" % (what, found))
+
+
+def t21_files():
+    """The files the rule reads: every file under tools/, ci/, tests/ and probes/."""
+    return subprocess.run(["git", "-C", ROOT, "ls-files", "tools", "ci", "tests", "probes"],
+                          capture_output=True, text=True, check=True).stdout.splitlines()
+
+
+def t21_refusing_git():
+    """t21_files() with a git first on PATH that refuses every command, as the gate's
+    container refuses the mounted checkout (another user's tree, no safe.directory)."""
+    d = tempfile.mkdtemp()
+    with open(os.path.join(d, "git"), "w") as fh:
+        fh.write("#!/bin/sh\necho 'fatal: detected dubious ownership in repository' >&2\nexit 128\n")
+    os.chmod(os.path.join(d, "git"), 0o755)
+    old = os.environ.get("PATH", "")
+    os.environ["PATH"] = d + os.pathsep + old
+    try:
+        return t21_files(), None
+    except Exception as e:
+        return None, "%s: %s" % (type(e).__name__, e)
+    finally:
+        os.environ["PATH"] = old
+        shutil.rmtree(d, ignore_errors=True)
+
+
+t21_refused, t21_why = t21_refusing_git()
+say(t21_why is None and "tools/oracle.py" in t21_refused and "ci/tiers-test.py" in t21_refused,
+    "T21-scan-without-git the rule reads the tree with git refusing it%s" % (": " + t21_why if t21_why else ""))
 t21_held = []
-for rel in subprocess.run(["git", "-C", ROOT, "ls-files", "tools", "ci", "tests", "probes"],
-                          capture_output=True, text=True, check=True).stdout.splitlines():
+for rel in (t21_refused if t21_why is None else t21_files()):
     with open(os.path.join(ROOT, rel), "rb") as fh:
         if version_literals(fh.read()):
             t21_held.append(rel)
