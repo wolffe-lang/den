@@ -38,6 +38,9 @@ lope cut it, cut again to den's workflow). python3 only.
       agree, and the CHANGELOG's newest heading names the same version when
       it names one (an Unreleased newest section, not yet cut, is allowed);
       the rule is checked on hand-made inputs of both shapes first.
+  T21 no literal version in a test: no file under tools/, ci/, tests/ or
+      probes/ holds den's version line; the oracle reads src/wolf.pkg's
+      version, which must be the one src/den.lu prints.
   T22 the field leg is information, not a verdict: the full tier still runs
       the macOS Homebrew git leg, but `tier` does not need it and the verdict
       reads green whether it failed, ended at its limit or was skipped; its
@@ -740,6 +743,42 @@ t20_why = one_version(t20_printed, _t20_read("src/wolf.pkg"), _t20_read("CHANGEL
 say(t20_why is None, "T20 one version: %s" % (t20_why or "%s in src/den.lu, src/wolf.pkg and the CHANGELOG" % t20_printed[0]))
 if t20_why:
     print("FAIL one-version " + t20_why)  # by name, for a record's plant evidence
+
+
+# T21 no literal version in a test. A tool or test that wants den's version line reads
+# src/wolf.pkg (tools/oracle.py's version_line()), so a version bump moves the manifest
+# and the program's print, and nothing else; a test holding the line itself
+# would break at the first bump, or, worse, keep passing a binary the manifest disowns.
+# The rule is checked on hand-made inputs first, then on every file under tools/, ci/,
+# tests/ and probes/, then on the oracle's line itself.
+def version_literals(data):
+    """Each literal den version line in a file's bytes."""
+    return re.findall(rb"den [0-9]+\.[0-9]+\.[0-9]+ \(built with", data)
+
+
+for what, data, found in [
+        ("a literal line", b"x == b'den 1.2.3 " b"(built with unrecorded compiler)'", 1),  # split, or this file holds one
+        ("a line built from the manifest", b"b'den %s (built with unrecorded compiler)' % v", 0),
+        ("a formatted line", b'f"den {v} (built with {how})"', 0),
+        ("a version that is no line", b"version: 1.2.3", 0)]:
+    say(len(version_literals(data)) == found, "T21 the rule: %s holds %d literal version line(s)" % (what, found))
+t21_held = []
+for rel in subprocess.run(["git", "-C", ROOT, "ls-files", "tools", "ci", "tests", "probes"],
+                          capture_output=True, text=True, check=True).stdout.splitlines():
+    with open(os.path.join(ROOT, rel), "rb") as fh:
+        if version_literals(fh.read()):
+            t21_held.append(rel)
+say(not t21_held, "T21 no tool or test holds den's version line literally%s" % (": " + " ".join(t21_held) if t21_held else ""))
+for rel in t21_held:
+    print("FAIL version-literal " + rel)  # by name, for a record's plant evidence
+import runpy
+t21_oracle = runpy.run_path(os.path.join(ROOT, "tools", "oracle.py"))
+t21_line = t21_oracle["version_line"]() if "version_line" in t21_oracle else None
+t21_want = ("den %s (built with unrecorded compiler; local source build)\n" % t20_printed[0]).encode() if t20_printed else None
+say(t21_line is not None and t21_line == t21_want and t21_oracle["manifest_version"]() == t20_printed[0],
+    "T21-oracle-version the oracle's version line is src/wolf.pkg's and the program's: %r" % t21_line)
+if t21_line != t21_want:
+    print("FAIL oracle-version the oracle expects %r; src/den.lu prints %r" % (t21_line, t21_want))
 
 print("tiers-test: %s" % ("every check passes" if not fails else "%d check(s) FAILED" % fails))
 sys.exit(1 if fails else 0)
