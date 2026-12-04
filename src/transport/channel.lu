@@ -164,6 +164,9 @@ fn process_channel(argv: List[str], local: str) -> Channel ! Errors {
         }
     }
     let child = process.start(command) else |e| {
+        // A literal path keeps ENOTDIR since wolf 0.2.44. Capture it before
+        // descriptor cleanup can replace the failed spawn's errno.
+        let number = os_error()
         fs.close(take to_child.read) else |_| {}
         fs.close(take to_child.write) else |_| {}
         fs.close(take from_child.read) else |_| {}
@@ -173,6 +176,7 @@ fn process_channel(argv: List[str], local: str) -> Channel ! Errors {
         let reason = match e {
             not_found => "No such file or directory",
             denied => "Permission denied",
+            io => if number == 20 then "Not a directory" else "",
             _ => "",
         }
         if reason == "" { return io }
