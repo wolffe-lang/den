@@ -58,13 +58,12 @@ known; preparation does not imply that either package is already available.
 | Newest wolf release | wolf 0.2.44, the pin itself, with the std it bundles: den must build with it too (`tools/check-newest-wolf`) |
 
 Archive and oracle pins are in `wolf-toolchain.toml` and `den-oracle.toml`.
-Downloads fail on a digest mismatch. The 0.2.44 release reads (two), its tag and
-every pinned archive's hash are in `notes/pins-0.2.44/`; lupin 0.1.63's reads and
-tag, with 0.2.41's, are in `notes/pins-0.2.41/`.
-Earlier pins' reads, with archive/staged-runtime and complete std comparisons for
-Linux and Mac, are in `notes/vc15-evidence/pins/`, `notes/vc14-evidence/pins/`
-and `notes/vc13-evidence/pins/`; the original signature verification and matching
-oracle builds are in `notes/vc00-evidence/`.
+Downloads fail on a digest mismatch. The 0.2.44 release reads (two) and its tag
+object, which `tools/check-newest-wolf` holds the pin to, are in
+`notes/pins-0.2.44/`. The other pin evidence (each pinned archive's hash, lupin
+0.1.63's reads and tag, earlier pins' reads with archive/staged-runtime and
+complete std comparisons for Linux and Mac, the original signature verification
+and the matching oracle builds) left the tree after commit 3281f37 and stays in its history.
 
 ## Commands implemented so far
 
@@ -292,7 +291,7 @@ from `wolf conform-run --checked`, not merely a successful process exit.
 
 The expanded main matrix contains 190 cases: 183 parity requirements, 6 named not-yet and
 one version-shape check. Generated diff, similarity, pairing and application
-matrices are reported separately in `notes/vc04-evidence/`; their explicit
+matrices are reported separately, in the gate's evidence artifact; their explicit
 representation/alignment differences are never added to the parity count.
 History has a separate exact command/state matrix on native and release,
 bounded actual-checked units and an independent package client. The inherited
@@ -445,7 +444,7 @@ within the formatting API's stated bounds. A date not given, or given without a
 zone, is read in the local zone as Git's C library reads `TZ` (or
 `/etc/localtime`): POSIX rules, fixed offsets, zone names and paths, and the
 measured lenient readings of malformed values; the few malformed daylight-saving
-rules den does not reproduce are refused by name (`notes/vc23-local-time-zones.md`).
+rules den does not reproduce are refused by name (`tools/zone-test.py`).
 
 Diff's pure `collect`/`render` API does not publish state. The CLI follows
 `diff.autoRefreshIndex`: a selected stat-only match triggers refresh of all
@@ -747,7 +746,7 @@ reflog lock first, rewrites the following record's old id and writes a loose
 
 Notes are blobs in a tree under `refs/notes/commits`. Any permitted fan-out is
 read; writes use the oracle's measured shape: flat until each of the sixteen
-first-hex-digit groups holds two notes, then two-hex directories (R-vc12-2).
+first-hex-digit groups holds two notes, then two-hex directories.
 `log`/`show` display the default ref's notes in the default format only.
 
 Named refusals: untracked/ignored snapshots (`-u`/`-a`) and their entries,
@@ -824,7 +823,7 @@ Pack hashing and other file reads use reclaimed 64-KiB offset windows without
 mmap.
 Compressed entries and reconstructed bodies are bounded whole-object buffers:
 512 MiB per inflated entry/body (Git's `core.bigFileThreshold` default; it was
-16 MiB before vc23), that plus a sixteenth and 64 KiB compressed, 64 delta
+16 MiB before den#67), that plus a sixteenth and 64 KiB compressed, 64 delta
 links and three objects' worth of charged reconstruction input/output per read.
 An inflated entry's output is reserved before any byte is made to the least
 of its declared size, a MiB, and 1,032 bytes for each byte of input. Past that
@@ -1013,7 +1012,7 @@ a postcommit directory-sync failure is reported separately from the committed
 logical result. Non-atomic requests retain per-ref outcomes.
 
 Clone and fetch stream the response's packfile section to a temporary under
-`objects/pack` as it arrives, as `git index-pack` does (vc23, den#61): no
+`objects/pack` as it arrives, as `git index-pack` does (den#61): no
 response, HTTP body or pack is held in memory, and there is no whole-pack cap.
 A failed write refuses by name and removes the temporary. The pack is then read
 back by offset. Each entry is inflated into a buffer reserved to its declared
@@ -1053,7 +1052,8 @@ peak memory under 64 MiB plus 1 KiB an object. Serving 50,000 objects costs
 about 8 times Git's CPU on macOS (i3's history about 34 times), as den
 rebuilds, deflates and searches deltas for every object where Git copies its
 stored entries; the remaining bounds
-and their reasons are in `notes/vc24-the-everyday-wire-gaps.md`.
+and their reasons were written up with den#74; that note stays in the
+history at commit 3281f37.
 
 `pack.decode`, the whole-stream decoder, remains for its own callers (and a
 thin pushed pack) with its bounds: 16 MiB per body, 128 MiB of stream and of
@@ -1228,8 +1228,8 @@ write failures, permissions, races and interruption.
 Historical M1 measurements on a Linux x86-64 development host, three whole-object release runs per input
 with the first excluded, gave peak RSS at 100,000,000 bytes: random write/read
 **787,892/655,276 KiB**; zero write/read **461,368/426,968 KiB**. Doubling 50 MB to
-100 MB stayed below 2.7x for each path. `tools/objects-bench.py` and
-`notes/vc02-evidence/` retain those measurements; they are not a new benchmark
+100 MB stayed below 2.7x for each path. `tools/objects-bench.py` reproduces
+them, and the raw runs stay in the history at commit 3281f37; they are not a new benchmark
 for the current changes or a streaming/large-object checked claim.
 
 ## Zlib codec
@@ -1275,7 +1275,7 @@ Historical M1 measurements on the same host, three 100,000,000-byte file-driver 
 
 These are whole-object file read/codec/write measurements, not isolated CPU or
 disk benchmarks. `tools/codec-bench.py` reproduces them; raw runs, hashes and
-predictions are under `notes/vc01-evidence/`. Those small checked programs passed;
+predictions stay in the history at commit 3281f37. Those small checked programs passed;
 100-MB file measurements were native-only. These are retained measurements,
 not a new performance result for the current changes.
 
