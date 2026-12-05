@@ -94,12 +94,12 @@ with tempfile.TemporaryDirectory(prefix='ssh-peer-scope-', dir=R / 'target') as 
                     if not value:
                         os.environ.pop('DEN_SSH_CORE_LOCK')
                     try:
-                        install(home / 'lanes/vc17/no-lock', git, '4-7', lane='vc17')
+                        install(home / 'lanes/peer-a/no-lock', git, '4-7', lane='peer-a')
                     except ValueError as error:
                         assert fragment in str(error), str(error)
                     else:
                         raise AssertionError('installed without a usable DEN_SSH_CORE_LOCK')
-                assert not (home / 'lanes/vc17/no-lock/bin/reserve').exists()
+                assert not (home / 'lanes/peer-a/no-lock/bin/reserve').exists()
             return operation
         check('ssh-peer-core-lock-required', lock_required('', 'DEN_SSH_CORE_LOCK'))
         check('ssh-peer-core-lock-absolute', lock_required('relative/peer-cores', 'DEN_SSH_CORE_LOCK'))
