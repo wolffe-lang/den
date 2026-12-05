@@ -6,7 +6,7 @@ extracted for reading. No other Git implementation was consulted. The prose
 below is original, not copied from the references. Raw AsciiDoc is from the
 same signed Git 2.56.0 tarball pinned in `den-oracle.toml`.
 
-## Everyday porcelain references (vc18)
+## Everyday porcelain references (den#64)
 
 Read versioned Git v2.56.0 documentation only, under
 `https://raw.githubusercontent.com/git/git/v2.56.0/Documentation/`:
@@ -41,7 +41,7 @@ den compares all ten stat words and treats an unknown index time as racy, so
 it reads at least what that rule requires. The SHA-1 block restructuring
 follows FIPS 180-4 §6.1.2, as the vendored header says.
 
-## Daily-use references (vc17)
+## Daily-use references (den#56)
 
 Read published Git documentation at `https://git-scm.com/docs/` before
 implementation: git-config(1), writing options, legacy set/add/unset/unset-all/
@@ -56,7 +56,7 @@ source was read. Existing-file symlink targets, hardlink observers, creation
 modes and missing-file behavior were separately measured on the pinned binary;
 they are not claims about Git's internal write algorithm.
 
-## Housekeeping and validator (vc14)
+## Housekeeping and validator (den#37)
 
 Consulted versioned Git v2.56.0 documentation only, under
 `https://raw.githubusercontent.com/git/git/v2.56.0/Documentation/`:
@@ -74,7 +74,7 @@ Consulted versioned Git v2.56.0 documentation only, under
   required OIDF/OIDL/CDAT, parent/EDGE encoding, generation-v2 overflow,
   optional Bloom/base chunks and trailer. Split/Bloom/unknown chunks refuse.
 
-The 52 initial observations in `notes/vc14-observations.json` retain complete
+The 52 initial observations (kept in the history at commit 3281f37) retain complete
 process outputs, status and before/after file/mode state. Further independent
 validator captures establish exact error text/exit bits; documentation did not
 supply an implementation or diagnostic-order algorithm. Multiple dangling order
@@ -85,14 +85,15 @@ one shared immutable physical fixture rather than sorting either output.
 
 Implementation references are den's existing object/header/tree, index TREE,
 refs/reflog, pack reader/writer and shared delta encoder only. The signed oracle
-installation was copied read-only from vc13 into a fresh vc14 clone, then verified
+installation was copied read-only from the pack-writing work's clone into a fresh
+clone, then verified
 through `tools/fetch-oracle` and the unchanged executable digest. No Git/libgit2,
 other VCS, library or codec implementation source was opened. No production Git,
 shell or Python dependency was introduced. Pack representation remains R4c;
 every actual process retains a complete state capture and object batches retain
 strict framing, identity and byte comparisons.
 
-## Pack writing and inspection (vc13; historical scope)
+## Pack writing and inspection (den#34; historical scope)
 
 Read versioned Git v2.56.0 documentation only, from
 `https://raw.githubusercontent.com/git/git/v2.56.0/Documentation/`:
@@ -103,7 +104,7 @@ Read versioned Git v2.56.0 documentation only, from
   `gitformat-index` page. No reader format was changed.
 - `git-pack-objects.adoc`: Synopsis, Description, base-name and stdin objects,
   delta-base/window/depth defaults, compression, no-reuse, keep, cruft, thin and
-  stdout/transport boundaries. The measured writer uses one original vc04 delta
+  stdout/transport boundaries. The measured writer uses one original diff-work delta
   encoder, not Git's heuristics.
 - `git-verify-pack.adoc` and `git-count-objects.adoc`: entire command pages,
   options and output descriptions. The binary establishes singular/plural
@@ -135,18 +136,18 @@ R4c proof keeps full process and file/mode captures while checking Git reads of
 all objects and per-fixture pack size. Other existing packs are removed only
 from the test copy after publication, so a duplicate cannot mask a corrupt new
 pack. Complete snapshots use a content-addressed byte store with state references;
-no repository path is excluded. Native/release fixtures include vc09 and vc12
-corpora, den-origin history, corruption with loose duplicates still present,
+no repository path is excluded. Native/release fixtures include the pack-reading and
+stash-and-notes corpora, den-origin history, corruption with loose duplicates still present,
 publication failures and a measured fifty-link chain in both delta modes.
 Read-only batches retain complete stdout/stderr/status and before/after repository
 file/mode state for each actual process. The importing client's batch mode still
 calls the unchanged transparent reader once per OID, reclaiming each object's
 scratch; there is no checksum cache or weakened object validation. The original
-single-object client mode remains covered by vc09 interop. Phase timings separate
+single-object client mode remains covered by the pack-reading interop. Phase timings separate
 writer/read-back subprocesses from snapshot hashing and capture serialization;
 the 1,002-object fixtures remain intact.
 
-## Stash and notes (vc12)
+## Stash and notes (den#32)
 
 Read only versioned Git v2.56.0 documentation before implementation:
 
@@ -168,8 +169,8 @@ does), the refresh-before-checks order, ORIG_HEAD and HEAD's same-OID reset
 record, the zero-stat entries apply leaves, the drop rewrite of the following
 record, the loose `refs/stash` written on a kept value, the lock diagnostics or
 the notes write fan-out: each was measured on the pinned executable
-(`tools/stash-notes-measure.py`, `notes/vc12-evidence/*-observations.json`,
-oracle-only, not parity) and is then compared exactly by `tools/stash-test.py`.
+(`tools/stash-notes-measure.py`, its observations kept in the history at
+commit 3281f37, oracle-only, not parity) and is then compared exactly by `tools/stash-test.py`.
 The fan-out rule was inferred from five independent thresholds (61, 66, 71, 77,
 78 notes) that it predicts exactly, and the depth beyond two-hex directories is
 refused rather than extrapolated.
@@ -181,7 +182,7 @@ APIs supplied implementation boundaries. The oracle was built afresh through
 every observation. Git source was built, never opened. No Git, libgit2 or other
 VCS implementation source was read; no production subprocess or new dependency.
 
-## Blame attribution (vc11)
+## Blame attribution (den#30)
 
 Read only versioned Git v2.56.0 documentation before implementation:
 
@@ -208,7 +209,7 @@ subprocess or new dependency was added.
 
 `tools/blame-test.py` independently creates raw commits, ordered merges, exact
 and edited renames, raw-byte paths/content, generated unique-line histories and
-reuses ten original corpus fixtures used by vc09. Complete stdout/stderr/status
+reuses ten original corpus fixtures used by the pack-reading work. Complete stdout/stderr/status
 and immutable file/symlink/directory-mode state are compared on loose and packed
 copies. Retained reds corrected ordinary final-LF identity and whole-file-equal
 second-parent priority; oracle expectations were not altered. Repetition and
@@ -271,7 +272,7 @@ examples are black-box measurements, not prose-derived goldens.
 - lope `bc388673`, `packaging/{lope.rb,PKGBUILD}`: draft packaging shape.
 - boreutils `f87dc76`, `src/checksum/{sha.lu,digest.lu}`: SHA-1 round function
   vendored and streaming adapter narrowed to SHA-1. The requested `575dc7b`
-  predates these files (proposed correction `R-vc00-1`).
+  predates these files (a proposed correction).
 - wolf-std `2386522e`, `std/{fs/fs,net/net,process/process,time/time,time/local,
   term/term,x/tls/client/client,x/tls/cert/cert,x/crypto/sha2/sha2}.lu`:
   public signatures, relevant bodies and contracts, not third-party source.
@@ -279,7 +280,7 @@ examples are black-box measurements, not prose-derived goldens.
   os.fs.lock, os.fs.fstat.record and the builtin synopsis.
 - muzzle README and `docs/LEDGER.md`: read only; no dependency taken.
 - Deflate-name census in wolf-std, lobo, pax and boreutils: exact revisions,
-  search expression and matches in `notes/vc00-evidence/compression-census.txt`.
+  search expression and matches kept in the history at commit 3281f37.
 
 ## Verification services and black boxes
 
@@ -292,7 +293,7 @@ examples are black-box measurements, not prose-derived goldens.
 - Git 2.56.0 CLI; Python stdlib zlib (container zlib 1.3) as a compression
   black box; OpenSSL CLI as a TLS server; system trust roots as data only.
 
-## Codec derivation (vc01)
+## Codec derivation (den#4)
 
 - RFC 1950 §§2.1–2.3 read fully: byte order, CMF/FLG/FCHECK,
   FDICT refusal, Adler-32 recurrence and compliance. Adler is derived from
@@ -312,7 +313,7 @@ examples are black-box measurements, not prose-derived goldens.
   No zlib, miniz, libdeflate, zlib-ng, Git or other codec/VCS implementation
   source was consulted; no external codec is linked or invoked by den.
 
-## Object store derivation (vc02)
+## Object store derivation (den#6)
 
 Primary documentation read before implementation, Git v2.56.0 documentation
 only (raw.githubusercontent.com/git/git/v2.56.0/Documentation):
@@ -338,7 +339,7 @@ only (raw.githubusercontent.com/git/git/v2.56.0/Documentation):
   10, 13–14, 18–20; https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.180-4.pdf.
   SHA-1 implementation remains den's merged, provenance-marked hash module.
 
-## Index and worktree derivation (vc03)
+## Index and worktree derivation (den#11)
 
 Primary references are Git v2.56.0 Documentation, read as documentation only:
 
@@ -371,7 +372,7 @@ Primary references are Git v2.56.0 Documentation, read as documentation only:
   Removing Files and Moving Files; https://git-scm.com/book/en/v2/Git-Basics-Recording-Changes-to-the-Repository.
 
 
-## Similarity derivation and diff experiment (vc04)
+## Similarity derivation and diff experiment (den#12)
 
 - Git v2.56.0 documentation only: git-diff(1), synopsis and endpoint forms;
   diff-format.adoc, raw and other formats; diff-generate-patch.adoc, extended
@@ -384,7 +385,7 @@ Primary references are Git v2.56.0 Documentation, read as documentation only:
   https://neil.fraser.name/writing/diff/myers.pdf. No diff library source or
   Git implementation was consulted. The experiment uses the paper's greedy
   method and original boundary-compaction hypotheses, not Git heuristics.
-- The six vc03 black-box reports supply 1,510 pairs. An explicit search of
+- The six index-and-worktree black-box reports supply 1,510 pairs. An explicit search of
   348 rolling-fingerprint models fits 1,157 small witnesses, then tests the
   complete corpus. Only 64-bit left rotation by seven with addition restricted
   to the low 32-bit word agrees on every inherited pair.
@@ -402,7 +403,7 @@ Primary references are Git v2.56.0 Documentation, read as documentation only:
   This is a proposed documentation correction, not an upstream submission.
 
 
-## Diff integration references (vc04 continuation)
+## Diff integration references (den#12, continued)
 
 - Git v2.56.0 glossary-content.adoc, pathspec: literal, top, icase, glob,
   exclude and the attribute boundary; original byte-DP adapter, not another
@@ -420,7 +421,7 @@ Primary references are Git v2.56.0 Documentation, read as documentation only:
   assignment. Preserved disagreement logs drove general corrections; no
   fixture-specific pairing exceptions were introduced.
 - No Git, libgit2, other VCS, diff library or external codec source was read.
-  `notes/vc04-evidence/pins/` contains two fresh release-metadata reads; no
+  Two fresh release-metadata reads were kept (in the history at commit 3281f37); no
   compiler, std, archive or oracle pin changed.
 - The pinned wolf-std `term/term.lu` size contract and its `os_term_size`
   wrapper were read for stat-width defaults. The command queries the builtin
@@ -428,7 +429,7 @@ Primary references are Git v2.56.0 Documentation, read as documentation only:
   capability. Private-PTY and COLUMNS tests use only terminals they create.
 
 
-## History walking and presentation (vc05)
+## History walking and presentation (den#17)
 
 Read from the pinned Git 2.56.0 tarball's Documentation directory only:
 
@@ -451,9 +452,9 @@ raw commits independently through the pinned executable, including tied/skewed
 DAG clocks, without loading any Git implementation source. Native/release
 results bind complete stdout/stderr/status and immutable repository/worktree
 state. Non-ASCII tab widths are refused, not guessed; combined merge diffs
-followed in vc18 (`src/diff/combined.lu`).
+followed in den#64 (`src/diff/combined.lu`).
 
-## Refs and branch transitions (vc06)
+## Refs and branch transitions (den#20)
 
 Git v2.56.0 documentation pages read from the versioned Documentation URLs;
 only documentation was opened, never implementation files:
@@ -473,7 +474,7 @@ only documentation was opened, never implementation files:
 - git-switch(1), Description and Options: transactional creation, detached HEAD,
   dirty-worktree protection and force behavior.
 - git-checkout(1), Description, branch-related Options, Detached HEAD and
-  Argument Disambiguation. Existing explicit path checkout remains vc03's.
+  Argument Disambiguation. Existing explicit path checkout remains the index-and-worktree work's.
 - git-reset(1), Description and Options: soft/mixed/hard, ORIG_HEAD and refresh.
 - git-reflog(1), Description and Options: HEAD records branch switching; reflog
   management/expiry and revision selectors are not implemented here.
@@ -498,7 +499,7 @@ The signed oracle source was built without opening implementation files.
 Building the identical pinned image at `/work/den`, rather than `/work`, was
 necessary to reproduce the unchanged oracle binary SHA-256.
 
-## Merge and revert (vc07)
+## Merge and revert (den#22)
 
 Read only the versioned Git v2.56.0 Documentation pages before implementation:
 
@@ -535,7 +536,7 @@ captures; no files were excluded or oracle expectations changed to excuse them.
 The default tree consumer refuses repeated-base-line and multi-hunk ambiguity
 rather than claiming the file API's Myers result is generally ort-compatible.
 
-## Cherry-pick, rebase and sequencer (vc08)
+## Cherry-pick, rebase and sequencer (den#24)
 
 Read the versioned Git v2.56.0 Documentation pages, not implementation files:
 
@@ -582,7 +583,7 @@ editor-dependent continuation remains named; the resolution-commit-then-continue
 workflow is compared exactly. No oracle expectation was rewritten to fit a
 byte discrepancy.
 
-## Packed object reading (vc09)
+## Packed object reading (den#26)
 
 Read the Git v2.56.0 documentation URLs, never implementation sources:
 
@@ -595,8 +596,8 @@ Read the Git v2.56.0 documentation URLs, never implementation sources:
 - `Documentation/gitformat-index.adoc`: File header, Index entry and Extensions;
   especially the v4 reference to OFS_DELTA offset encoding. This is the worktree
   index document, not the source of the pack `.idx` layout.
-- Existing den hash/zlib/object and history/refs/merge/replay APIs, vc04 and vc08
-  notes, MAP/SOURCES and the tracked Wolf language guide. No Git, libgit2 or
+- Existing den hash/zlib/object and history/refs/merge/replay APIs, the diff and
+  replay notes, MAP/SOURCES and the tracked Wolf language guide. No Git, libgit2 or
   other VCS/codec implementation source was opened.
 
 The pack reader and test encoder are original implementations of the format.
@@ -615,7 +616,7 @@ expectations were not weakened. A structural offset witness was corrected to
 mutate the first physical offset, not the first lexicographic name's offset,
 so it isolates the intended first-entry invariant.
 
-## Shared revision grammar (vc10)
+## Shared revision grammar (den#28)
 
 Read only Git v2.56.0 documentation, never implementation sources:
 
@@ -632,7 +633,7 @@ Read only Git v2.56.0 documentation, never implementation sources:
   https://raw.githubusercontent.com/git/git/v2.56.0/Documentation/revisions.adoc
   and https://raw.githubusercontent.com/git/git/v2.56.0/Documentation/git-rev-parse.adoc.
 - Den's own object/ref/HEAD/reflog, ordered raw commit parents, walk and diff
-  APIs, plus vc09/vc08/vc06/vc04 notes. The existing lossless first-paragraph
+  APIs, plus the pack-reading, replay, refs and diff notes. The existing lossless first-paragraph
   subject function moved unchanged from commit/support.lu into object/subject.lu;
   commit.subject remains a compatibility wrapper. Date formatting uses the
   pinned std.time UTC formatting surface, not an external implementation.
@@ -657,7 +658,7 @@ No expectation was changed to fit that mistake. The later type/path diagnostic
 and `heads/topic` merge-message counterexamples remain retained reds; correct
 production behavior follows the independent pinned observations.
 
-## Wire protocols and atomic logical refs (vc15)
+## Wire protocols and atomic logical refs (den#39)
 
 Only published Git documentation and the pinned Git 2.56.0 executable were used:
 
@@ -720,8 +721,8 @@ withdrawn for the named unimplemented reflog policy.
 The review also consulted `git-push(1)` at
 `https://git-scm.com/docs/git-push`, specifically the update rules for
 refs/heads, refs/tags and other namespaces. Other-namespace commits/tags require
-fast-forward/typed-peeling policy; tree/blob updates require force. The original vc15 client conservatively refused changed, non-forced
-other-namespace values. The vc16 typed matrix replaces that boundary with measured
+fast-forward/typed-peeling policy; tree/blob updates require force. The original wire client (den#39) conservatively refused changed, non-forced
+other-namespace values. The configured-porcelain typed matrix (den#47) replaces that boundary with measured
 peeling/fast-forward policy. Distinct and nested tags of the same commit are
 accepted outside heads/tags; changed tree/blob values need force. Heads always
 require raw commits, including force. The 770 groups cover client and receiver
@@ -730,7 +731,7 @@ failure text/status. Raw process results remain retained. Remote refs/stash
 updates retain the measured funny-refname rejection; local stash is unchanged.
 
 
-## Configured wire porcelain references (vc16)
+## Configured wire porcelain references (den#47)
 
 Published manuals consulted at `https://git-scm.com/docs/`, with local HTML/text
 copies retained in the lane's documentation inputs:
@@ -759,7 +760,7 @@ was changed and no protocol-v0 fallback was implemented. Full raw results,
 canonical object checks and exact-input-bound service stderr review remain
 separate from logical typed-policy parity. No VCS implementation source was read.
 
-## Smart HTTP transport references (vc22)
+## Smart HTTP transport references (den#65)
 
 Git 2.56.0 documentation, read as published text:
 
@@ -800,7 +801,7 @@ Black boxes: the pinned Git 2.56.0 and its `git-http-backend`, and OpenSSL
 checked by digest before use. github.com is reached only by the live rows.
 No Git, libcurl, HTTP-library or TLS-library implementation source was read.
 
-## Streamed packs and the live rows' argv (vc23)
+## Streamed packs and the live rows' argv (den#67)
 
 Git 2.56.0 documentation, read as published text:
 
@@ -815,7 +816,7 @@ Git 2.56.0 documentation, read as published text:
 - `gitprotocol-pack(5)` and `gitprotocol-http(5)`: the pack transfer and the
   smart RPC response a fetch streams through.
 - `git-clone(1)`, `git-fetch(1)`; `git-config(1)`: `core.bigFileThreshold`
-  (R-vc23-2's per-object cap), `core.deltaBaseCacheLimit` (the resolution
+  (den's per-object cap), `core.deltaBaseCacheLimit` (the resolution
   path's bound), `fetch.unpackLimit` and `transfer.unpackLimit` (a small fetch
   goes loose), `maintenance.autoDetach` (den#66), `remote.<name>.url`, and
   `GIT_CONFIG_COUNT`.
@@ -833,7 +834,7 @@ Organisation-owned: the wolf book's chapters on lists (a list slice is a copy)
 and regions, and wolf-std's `fs` (`read_at`, `read_into`). No Git, libgit2,
 JGit or other implementation source was read.
 
-## Everyday wire gaps (vc24)
+## Everyday wire gaps (den#74)
 
 Git 2.56.0 documentation, read as published text:
 
@@ -892,7 +893,7 @@ clients and servers of every row, `git fsck`, `cat-file --batch-check` and
 `rev-list --objects`; macOS `sample` profiles of den's own processes. No
 implementation source was read.
 
-## Submodules (vc25)
+## Submodules (den#77)
 
 Git 2.56.0 documentation, read as published text:
 
@@ -915,13 +916,13 @@ Git 2.56.0 documentation, read as published text:
   `git-rm(1)`, `git-add(1)`, `git-commit(1)`, `git-push(1)`, `git-ls-tree(1)`
   and `git-ls-files(1)`, for their submodule options.
 
-Black boxes: the pinned Git 2.56.0 (two probes, 501 steps, kept as
-`notes/vc25-evidence/oracle-probe-*.jsonl`, and every row) and a field Git
+Black boxes: the pinned Git 2.56.0 (two probes, 501 steps, kept in the
+history at commit 3281f37, and every row) and a field Git
 2.56.0 from Homebrew for development rows. The census read public repository
 metadata through the GitHub API; only aggregates are kept. No Git, libgit2,
 JGit or other implementation source was read.
 
-## Identities as Git reads them (vc26)
+## Identities as Git reads them (den#75)
 
 Git 2.56.0 documentation, read from the release tarball (Documentation/
 only, digest checked against `den-oracle.toml`):
@@ -946,10 +947,11 @@ Black box: the pinned Git 2.56.0 over the shapes in `tools/identity-test.py`
 settings, cat-file, log, show, the placeholders, blame, amend, cherry-pick,
 rebase, commit, commit-tree and tag), and a field Git 2.56.0 from Homebrew.
 The checks, the readers' split and the date rules are inferred from those
-runs and written in den's own words (`notes/vc26-evidence/measured-base.txt`).
+runs and written in den's own words (the measured base is kept in the history
+at commit 3281f37).
 No Git, libgit2, JGit or other implementation source was read.
 
-## Local time zones (vc23, den#84)
+## Local time zones (den#84)
 
 Git 2.56.0 documentation, read from the release tarball (Documentation/
 only, digest checked against `den-oracle.toml`): `date-formats.adoc` (the
@@ -964,10 +966,10 @@ library 2.39) over the values and dates in `tools/zone-test.py`, through
 library's `localtime` in that image, each such reading then confirmed
 through Git. The lenient readings, the wall-clock correction and the epoch
 threshold are inferred from those runs and written in den's own words
-(`notes/vc23-local-time-zones.md`). No Git, C library, tzcode or other
+(with den#84; the note is kept in the history at commit 3281f37). No Git, C library, tzcode or other
 implementation source was read.
 
-## A remote that stops sending (vc33, den#118)
+## A remote that stops sending (den#118)
 
 Git 2.56.0 documentation, read from the release tarball (Documentation/
 only, its digest checked against `den-oracle.toml`): `config/uploadpack.adoc`
