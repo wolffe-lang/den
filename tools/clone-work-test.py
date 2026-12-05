@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""vc25: a plain clone (no submodules) on every transport, held to the pinned
+"""A plain clone (no submodules) on every transport, held to the pinned
 Git byte for byte, and the work commands in it.
 
 Run through tools/env in the oracle container:
@@ -25,7 +25,7 @@ Transports: a plain local path, file://, git:// (the pinned git daemon), ssh
 (a local stand-in that drops the client's options and the host and runs the
 remote command through /bin/sh) and https (the pinned OpenSSL terminator in
 front of the pinned git-http-backend, tools/http-git-test.py's fixture).
-These fixtures are vc24's (tools/wire-gaps-test.py), by value.
+These fixtures are the wire-gaps rows' (tools/wire-gaps-test.py), by value.
 
 Every row runs Git's steps in a fresh copy of the world, then den's in another
 copy at the same path, and compares every step's exit status, stdout and

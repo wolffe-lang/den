@@ -4,7 +4,7 @@
 Each row serves one scripted loopback peer and runs `den clone -q`. A refusal
 must be den's named diagnostic, byte for byte, with exit 2, and a failed
 clone must leave no destination: the pinned Git removes the directory a
-failed clone created (measured black-box, R-vc22-6). An existing
+failed clone created (measured black-box). An existing
 destination is refused before any request and left untouched. No HTTP
 implementation source is consumed; no credential is supplied.
 """

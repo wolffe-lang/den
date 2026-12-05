@@ -102,7 +102,7 @@ for mode in ['loose','packed']:
    expected=dict(status=2,stdout='',stderr=f'den: not yet implemented: {feature}\n'.encode().hex())
    scopes.append(dict(mode=mode,args=[rev],expected=expected,actual=actual,oracle=oracle,unchanged=before==state(repo)))
    if expected!=actual or before!=state(repo):fail.append(['scope',mode,rev])
-# Original corpus fixtures used by vc09, copied immutably in both storage modes.
+# Original corpus fixtures used by the pack-reading work (den#26), copied immutably in both storage modes.
 inherited=root/'inherited';runpy.run_path(str(R/'tools/corpus.py'))['build'](inherited)
 for name,path in [('two','a.txt'),('linear','a.txt'),('merge','a.txt'),('rename','renamed.txt'),('binary','raw.bin'),('symlink','a.txt'),('thousand','file-0001'),('m2-amend','a.txt'),('m2-index-v4','a.txt'),('m2-edited-rename','a.txt')]:
  for mode in ['loose','packed']:

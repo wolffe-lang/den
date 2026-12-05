@@ -1,4 +1,4 @@
-"""vc25 exact submodule rows: den against the pinned Git, black-box.
+"""Exact submodule rows (den#77): den against the pinned Git, black-box.
 
 Every row runs one argv in an identical copy of a seeded world, at the same
 physical path, once per tool, and compares the complete process result
@@ -132,7 +132,7 @@ def indexes(base):
 
 
 def gitlink_proof(raw, rows):
-    """R-vc25-13: a gitlink's entry keeps the stat its directory had when the
+    """A gitlink's entry keeps the stat its directory had when the
     superproject's checkout made it, before the submodule filled it, in the
     pinned Git as in den, so its time words cannot equal the directory's
     lstat afterwards. Such an entry counts as proven when its dev and ino
@@ -872,7 +872,7 @@ RECURSE = {'GIT_CONFIG_COUNT': '2', 'GIT_CONFIG_KEY_0': 'protocol.file.allow', '
 
 
 def family_refusals():
-    """Named refusals that remain (vc25b and later): den alone, each must
+    """Named refusals that remain (den#78 and later): den alone, each must
     refuse by name with exit 2 and change nothing."""
     seed('clone', recursive_clone)
     cases = [(argv, ALLOW_FILE, 'refusal-' + '-'.join(x.strip('-') for x in argv[:3]), None) for argv in REFUSALS]

@@ -1,4 +1,4 @@
-"""R-vc03-1 / R-vc03-3: prove each canonicalized stat word against own lstat.
+"""Prove each canonicalized stat word against own lstat.
 Git gitformat-index(5), Index entry. No implementation source consulted.
 Only identity/time words differ between fixture copies; all other bytes stay exact.
 """
@@ -106,7 +106,7 @@ def proof(repo, raw):
 def canonical_pair(left, right, left_rows, right_rows):
     """No normalization unless BOTH sides prove all six differing timing/identity words.
     Unchanged cached entries retain original bytes and require no fresh stat.
-    Mode/uid/gid/size are never normalized, per adopted R-vc03-3 A.
+    Mode/uid/gid/size are never normalized (adopted).
     """
     aa, bb = entries(left), entries(right)
     if len(aa) != len(bb) or len(aa) != len(left_rows) or len(bb) != len(right_rows):

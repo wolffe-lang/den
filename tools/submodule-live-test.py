@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""vc25 live rows: public wolffe-lang superprojects over https, den against
+"""Submodule live rows: public wolffe-lang superprojects over https, den against
 the pinned Git at the same time, read-only, never credentials.
 
 live-wolf-web: den and the pinned Git each clone wolf-web with

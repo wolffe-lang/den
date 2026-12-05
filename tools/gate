@@ -50,7 +50,7 @@ tools/check-delta
 tools/check-rename
 tools/check-diff --corpus-only
 tools/check-diffbinary --reviewed-body --with-cli
-# Strict binary byte identity remains a visible report-only RED under R-vc04-4.
+# Strict binary byte identity remains a visible report-only RED under the binary-patch rule.
 for tier in native release; do
     rm -f "target/diffbinary-$tier/summary-byte-parity.json"
     if tools/env python3 -I tools/diffbinary-oracle.py --tier "$tier"; then

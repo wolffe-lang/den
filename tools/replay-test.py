@@ -1,4 +1,4 @@
-"""vc08 independent replay fixtures. Complete state at every process boundary.
+"""Independent replay fixtures (den#24). Complete state at every process boundary.
 Reference: Git 2.56.0 git-cherry-pick/rebase, Description and Sequencer Options.
 No implementation source; the pinned executable constructs every expected state.
 """

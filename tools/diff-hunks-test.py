@@ -1,6 +1,6 @@
 """Byte comparison of original wolf hunk output against pinned Git.
 
-Two capture-bound equal-cost witnesses remain proposed R-vc04-3 differences.
+Two capture-bound equal-cost witnesses remain proposed equal-cost differences.
 --strict keeps the unmodified byte comparison as a visible red report.
 Small deterministic edit cases include missing LF, duplicate lines, moved
 blocks and indentation. Both default and disabled indent heuristics are

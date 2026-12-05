@@ -59,7 +59,7 @@ try:
         (own/'a').write_bytes(('own object %d\n'%n).encode())
         run([den,'add','a'],own);run([den,'commit','-q','-m','own history'],own)
     fixtures.append(own)
-    # vc14 expansion: larger repetitive, binary and mixed whole-object corpora.
+    # The housekeeping expansion (den#37): larger repetitive, binary and mixed whole-object corpora.
     # Every mode keeps the same per-fixture 1.5 gate and independent batch reads.
     for shape in ('repetitive','binary','mixed'):
         expanded=root/('vc14-'+shape);expanded.mkdir()

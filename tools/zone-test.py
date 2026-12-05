@@ -1,4 +1,4 @@
-"""vc23 (den#84): the local zone of a date, as the pinned Git takes it from TZ.
+"""The local zone (den#84) of a date, as the pinned Git takes it from TZ.
 
 Every row runs one operation with both tools under tools/env, with TZ (and
 TZDIR) set as the row says, and compares den's result with Git's.
@@ -81,7 +81,7 @@ NO_DATES = {'GIT_AUTHOR_DATE': None, 'GIT_COMMITTER_DATE': None}
 rows = []
 failures = []
 
-# den refuses these by name, as ruled in notes/vc23-local-time-zones.md: the
+# den refuses these by name (den#84): the
 # C library reads them in ways den does not reproduce. row -> stderr text.
 REFUSED = {
     'stamp/posixrules-rule-less': 'commit local timezone XXX3YYY: daylight saving with no change rules',

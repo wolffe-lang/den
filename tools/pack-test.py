@@ -87,7 +87,7 @@ p,i,_ = make(chain)
 check('depth-limit',repo('depth',p,i),b'65',expected='limit: a delta chain deeper than 64')
 check('depth-boundary',OUT/'depth',b'64')
 flipped=bytearray(pack); flipped[-25]^=1
-# R-vc18-3: a read checks the entry it reads (CRC32 and identity) and the
+# A read checks the entry it reads (CRC32 and identity) and the
 # idx-to-pack trailer binding, never the whole-pack hash; verify-pack keeps it.
 # A flipped bit in the last entry's stream: the inflate meets it first, as the CRC is checked after it, over
 # the bytes the stream used.

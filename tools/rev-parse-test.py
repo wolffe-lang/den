@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""vc24: rev-parse (den#69), the forms scripts use, held to the pinned Git
+"""rev-parse (den#69), the forms scripts use, held to the pinned Git
 byte for byte (stdout, stderr, exit status).
 
     tools/env python3 -I tools/rev-parse-test.py --tier native [--field]
