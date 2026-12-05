@@ -76,14 +76,28 @@ with tempfile.TemporaryDirectory(prefix='prune-runner-', dir=root/'target') as f
     assert client.read_bytes()==b'required later, never executed\n'
     assert not (target/'native/diffbinary-test').exists()
 print('PASS runner-prune-future-input: remaining-plan consumer retains diffbinary-client')
-host_env = dict(env, DEN_SSH_PEER_ROOT='OWNED_FIXTURE', DEN_SSH_HOST='satoyama')
+host_env = dict(env, DEN_SSH_PEER_ROOT='OWNED_FIXTURE', DEN_SSH_HOST='peer.example.com')
 host_plan = subprocess.run([str(root/'tools/gate-record'),'--plan'],cwd=root,env=host_env,
                            capture_output=True,text=True,check=True)
 ssh_leaf = next(row for row in map(json.loads,host_plan.stdout.splitlines()) if row['name']=='ssh-interop')
-if ssh_leaf['argv'][ssh_leaf['argv'].index('--host')+1] != 'satoyama':
+if ssh_leaf['argv'][ssh_leaf['argv'].index('--host')+1] != 'peer.example.com':
     print('FAIL runner-planned-ssh-host',flush=True)
     raise SystemExit(1)
 print('PASS runner-planned-ssh-host')
+# The SSH leaf has no host of its own: with either half of the plan missing it is
+# not run, and gate-record says so on stderr; its plan lists no ssh-interop row.
+for label, half in [('root-without-host', dict(DEN_SSH_PEER_ROOT='OWNED_FIXTURE')),
+                    ('host-without-root', dict(DEN_SSH_HOST='peer.example.com')),
+                    ('neither', {})]:
+    half_env = {k:v for k,v in env.items() if k not in ('DEN_SSH_HOST','DEN_SSH_PEER_ROOT')}
+    half_env.update(half)
+    half_plan = subprocess.run([str(root/'tools/gate-record'),'--plan'],cwd=root,env=half_env,
+                               capture_output=True,text=True,check=True)
+    names = [json.loads(line)['name'] for line in half_plan.stdout.splitlines()]
+    if 'ssh-interop' in names or 'NOT-RUN ssh-interop' not in half_plan.stderr:
+        print('FAIL runner-ssh-not-run: '+label,flush=True)
+        raise SystemExit(1)
+print('PASS runner-ssh-not-run: no ssh-interop leaf without both DEN_SSH_HOST and DEN_SSH_PEER_ROOT, and a NOT-RUN line says why')
 # Exercise client preflight to the first network boundary, never performing SSH.
 import runpy
 import sys
@@ -102,26 +116,27 @@ def client_accepts(host, peer_root, planned_host=None, planned_root=None):
         except NetworkBoundary: return True
         except (AssertionError,ValueError): return False
     return False
-planned='/mnt/space/lanes/vc17/ssh-fixture'
-if not client_accepts('satoyama',planned,'satoyama',planned):
-    print('FAIL runner-ssh-owned-plan: client refuses the explicit satoyama fixture',flush=True)
+planned='/mnt/space/lanes/peer-a/ssh-fixture'
+if not client_accepts('peer.example.com',planned,'peer.example.com',planned):
+    print('FAIL runner-ssh-owned-plan: client refuses the explicit peer.example.com fixture',flush=True)
     raise SystemExit(1)
-assert not client_accepts('satoyama','/mnt/space/lanes/vc18/ssh-fixture','satoyama',planned)
-assert not client_accepts('satoyama','/mnt/space/lanes/vc17/../vc18/ssh-fixture','satoyama',planned)
-assert client_accepts('kasumi','/home/test/lanes/vc16/ssh-fixture')
-print('PASS runner-ssh-owned-plan: planned host/root accepted, foreign/escaping roots refused, legacy default retained')
+assert not client_accepts('peer.example.com','/mnt/space/lanes/peer-b/ssh-fixture','peer.example.com',planned)
+assert not client_accepts('peer.example.com','/mnt/space/lanes/peer-a/../peer-b/ssh-fixture','peer.example.com',planned)
+print('PASS runner-ssh-owned-plan: planned host/root accepted, foreign/escaping roots refused')
 # Guards around the plan, named: a host the plan did not name, a host with no
-# plan, an escaping planned root, a shell-shaped host, and vc16's recorded
-# invocation (a planned root with the fallback host). argparse already refuses
-# an option-shaped --host value, so that name goes to the preflight directly.
-escaping='/mnt/space/lanes/vc17/../vc18/ssh-fixture'
-legacy='/home/test/lanes/vc16/ssh-fixture'
+# plan, an escaping planned root, a shell-shaped host, a planned root with no
+# planned host, a planned host with no planned root, and no plan at all (there is
+# no fallback host or root). argparse already refuses an option-shaped --host
+# value, so that name goes to the preflight directly.
+escaping='/mnt/space/lanes/peer-a/../peer-b/ssh-fixture'
 for label, args, expected in [
-        ('host-not-planned', ('kasumi',planned,'satoyama',planned), False),
-        ('host-without-plan', ('satoyama',planned), False),
-        ('escaping-planned-root', ('satoyama',escaping,'satoyama',escaping), False),
-        ('shell-shaped-host', ('satoyama;true',planned,'satoyama;true',planned), False),
-        ('vc16-recorded-invocation', ('kasumi',legacy,None,legacy), True)]:
+        ('host-not-planned', ('other.example.com',planned,'peer.example.com',planned), False),
+        ('host-without-plan', ('peer.example.com',planned), False),
+        ('escaping-planned-root', ('peer.example.com',escaping,'peer.example.com',escaping), False),
+        ('shell-shaped-host', ('peer.example.com;true',planned,'peer.example.com;true',planned), False),
+        ('root-planned-host-not', ('other.example.com',planned,None,planned), False),
+        ('host-planned-root-not', ('peer.example.com',planned,'peer.example.com',None), False),
+        ('no-plan', ('other.example.com',planned), False)]:
     if client_accepts(*args) != expected:
         print('FAIL runner-ssh-plan-guards: '+label,flush=True)
         raise SystemExit(1)
@@ -133,4 +148,4 @@ except ValueError:
 else:
     print('FAIL runner-ssh-plan-guards: option-shaped-host',flush=True)
     raise SystemExit(1)
-print('PASS runner-ssh-plan-guards: unplanned, shell- and option-shaped hosts and escaping planned roots refused; vc16 recorded invocation accepted')
+print('PASS runner-ssh-plan-guards: unplanned, shell- and option-shaped hosts, escaping planned roots and half plans refused')
