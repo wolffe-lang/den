@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""ci/tiers-test.py — the planner's own proof (wolf-lang's tl21 test, as
-lope cut it, cut again to den's workflow). python3 only.
+"""ci/tiers-test.py — the planner's own proof (wolf-lang's planner test,
+as lope cut it, cut again to den's workflow). python3 only.
 
   T1  the tiers by event: a trunk push, the nightly, a dispatch with no
       jobs and the `full-matrix` label are full; another label's
