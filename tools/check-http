@@ -1,12 +1,12 @@
 #!/bin/sh
-# vc22: smart HTTP. Pure units (native, release and the actual checked
+# Smart HTTP (den#65). Pure units (native, release and the actual checked
 # machine), the raw-peer client, TLS against the pinned OpenSSL, one large
 # body's memory, redirects, Basic authentication, transport refusals,
 # discovery and RPC refusals with failed-clone cleanup, receive-pack
 # side-band, smart-git interop against the pinned git-http-backend over
 # plain and authenticated TLS, the live github.com rows (a named SKIP
-# without network), vc23's packs over 128 MiB on every transport, and
-# vc24's wire gaps (push, clone, ls-remote, fetch, clone memory) and the
+# without network), the packs over 128 MiB (den#67) on every transport, and
+# the everyday wire gaps (den#74: push, clone, ls-remote, fetch, clone memory) and the
 # release tier's clone CPU against the pinned Git's (pelt), the live self
 # row against a local remote that stops sending mid-pack (den#118's gate
 # side), and the stall rows (den#118): a local remote that stops sending

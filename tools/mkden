@@ -10,8 +10,8 @@
 #
 #   tools/mkden OUTDIR
 #
-# Build on a baseline x86-64 glibc (the CI runner's Ubuntu; an Ubuntu
-# container on kasumi), never on kasumi's CachyOS x86-64-v4 glibc (px10).
+# Build on a baseline x86-64 glibc (the CI runner's Ubuntu, or an Ubuntu
+# container), never directly on a CachyOS host's x86-64-v4 glibc.
 set -eu
 DEN_ROOT=$(cd "$(dirname "$0")/.." && pwd)
 out=${1:?usage: mkden OUTDIR}

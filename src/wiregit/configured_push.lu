@@ -342,7 +342,7 @@ fn push_planned(
 /// Push porcelain keeps deterministic local rejection status separate from
 /// unmeasured transport/IO diagnostics, which remain named refusals.
 pub fn push_command(args: List[str]) -> int {
-    // R-vc25-3: Git's push recurses into submodules on demand under
+    // Git's push recurses into submodules on demand under
     // submodule.recurse=true or push.recurseSubmodules (git-config(1)); den
     // refuses those forms by name rather than push without the check.
     var recurse = ""
@@ -366,7 +366,7 @@ pub fn push_command(args: List[str]) -> int {
         }
     }
     if recurse != "" && recurse != "no" && recurse != "false" {
-        eprint("den: not yet implemented: push --recurse-submodules={recurse} (vc25b)")
+        eprint("den: not yet implemented: push --recurse-submodules={recurse}")
         return 2
     }
     push_rest(args)

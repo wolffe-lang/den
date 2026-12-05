@@ -1,4 +1,4 @@
-"""vc26: identity shapes as the pinned Git and den take them.
+"""Identity shapes (den#75) as the pinned Git and den take them.
 
 Each shape is the value of an identity line, crafted with
 `git hash-object --literally` into a commit's author and committer and an

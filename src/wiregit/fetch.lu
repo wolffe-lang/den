@@ -155,13 +155,13 @@ fn fetch_selected(
         if reference.id != "unborn" { (mut roots).push(copy reference.id) }
     }
     // A full object id as the source is wanted directly, as a submodule
-    // update asks for a recorded commit no advertised ref reaches (vc25).
+    // update asks for a recorded commit no advertised ref reaches (den#77).
     if object_id(source) {
         (mut wants).push(copy source)
         (mut roots).push(copy source)
     }
     if wants.len > 0 {
-        // vc23 (den#61): the response streams to disk and is indexed there,
+        // den#61: the response streams to disk and is indexed there,
         // never held. No thin-pack: the received pack is self-contained, so
         // it is installed as it arrived (git-index-pack(1) appends bases).
         let request = wire.fetch_request(wants, haves, false)?
@@ -215,7 +215,7 @@ fn checkout_clone(repo: repository.Repo, root: str, id: oid.Oid) -> () ! worktre
 /// selected HEAD through the shared worktree/index transaction, never a second
 /// checkout implementation. Existing destination directories are refused.
 /// A failed clone removes the directory this call created, as the pinned Git
-/// does (R-vc22-6, measured black-box); nothing it did not create is touched.
+/// does (measured black-box); nothing it did not create is touched.
 pub fn clone_repository(url: str, destination: str, bare: bool) -> () ! object.StoreErrors {
     let _ = clone_mode(url, destination, bare, true)?
 }
@@ -267,7 +267,7 @@ pub fn clone_destination(operands: List[str], bare: bool) -> str {
 
 /// Clone URL into a submodule's own gitdir GITDIR, whose core.worktree is
 /// WORKTREE (relative to GITDIR), without a checkout: the submodule layer
-/// detaches HEAD at the recorded commit (vc25). A failure removes GITDIR.
+/// detaches HEAD at the recorded commit (den#77). A failure removes GITDIR.
 pub fn clone_submodule(url: str, gitdir: str, worktree: str) -> () ! object.StoreErrors {
     if url.contains("\n") || url.contains("\r") { return invalid }
     if fs.exists(gitdir) { return exists }
@@ -306,7 +306,7 @@ fn clone_into(
         }
         if !bare && name.starts_with("refs/heads/") { name = "refs/remotes/origin/{name[11..]}" }
         // Every transport's clone packs its refs, as the pinned Git's does
-        // (vc25: loose refs differed byte for byte from Git's file:// clone).
+        // (den#77: loose refs differed byte for byte from Git's file:// clone).
         (mut packed).push(refs.Packed {
             name: name,
             id: oid.parse("sha1", reference.id)?,
@@ -368,7 +368,7 @@ fn clone_into(
     } else {
         copy url
     }
-    // Quoted only where config syntax needs it, as Git writes it (vc25).
+    // Quoted only where config syntax needs it, as Git writes it (den#77).
     let quoted = repository.config_quote(configured_url)?
     fs.write(mut config, "[remote \"origin\"]\n\turl = {quoted}\n")?
     if !bare {
@@ -498,7 +498,7 @@ fn object_id(text: str) -> bool {
 
 /// Fetch the commit SHA by id from URL into REPO (git-submodule(1) update's
 /// direct fetch), refusing by the server's own words when it will not
-/// serve it (vc25).
+/// serve it (den#77).
 pub fn fetch_commit(repo: repository.Repo, url: str, sha: str) -> () ! object.StoreErrors {
     if !object_id(sha) { return invalid }
     let _ = fetch_selected(repo, url, sha, [], true, false)?

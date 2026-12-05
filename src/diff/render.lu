@@ -131,7 +131,7 @@ fn patch_one(
         (mut out).push(10 as byte)
     }
     // A gitlink whose commit is unchanged but whose worktree is dirty prints
-    // its `-dirty` hunk with no index line (vc25 probe 1, diff-modified).
+    // its `-dirty` hunk with no index line (submodule probe 1, diff-modified).
     let dirty_only = unchanged(change) && compare(data(change.before), data(change.after)) != 0
     if unchanged(change) && !dirty_only { return }
     let binary = diff_binary(change, driver, options)
@@ -456,7 +456,7 @@ fn side_ids(files: List[File]) -> List[oid.Oid] {
     [copy files[0].id]
 }
 
-// --submodule=log|diff for one change touching a gitlink (vc25). A
+// --submodule=log|diff for one change touching a gitlink (den#77). A
 // typechange prints the gitlink side's summary and the file side's patch.
 fn submodule_patch(
     mut out: List[byte],

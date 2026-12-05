@@ -18,7 +18,8 @@ both tools:
                            LINEAR times its peak at 1000
 
 The trees have the shape of den#91's report: directories `dI` of 100 files
-`fJ.txt`, each holding `px142 den row file I J`. Each run's exit status,
+`fJ.txt`, each holding one short line that names its directory and file
+numbers. Each run's exit status,
 stdout and stderr must equal the pinned Git's, and so must the index it
 leaves: `ls-files -s` and the TREE extension's bytes (Git leaves a stat-clean
 entry's cache-tree records valid); after `commit -a`, HEAD's tree and the

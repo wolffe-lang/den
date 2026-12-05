@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """den#118: fetches from a remote that stalls mid-pack, over plain HTTP and TLS.
 
-The remote is the stall server of the http-live-stall rows (vc32's, on the
-gate-hardening branch), carried here and given the gateway's TLS mode: the
+The remote is the stall server of the http-live-stall rows (den#120's), carried here and given the gateway's TLS mode: the
 tools/http-git-test.py gateway answers every request through the pinned
 git-http-backend, and on a fetch it sends the response's headers and its body
 up to the pkt-line boundary nearest half (or, for before-pack, up to the end

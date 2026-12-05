@@ -1,4 +1,4 @@
-"""vc26: the identity census over real histories.
+"""The identity census (den#75) over real histories.
 
 For each MIRROR (a bare mirror the pinned Git made, `git clone --mirror`):
 

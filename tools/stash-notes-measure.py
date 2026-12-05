@@ -1,4 +1,4 @@
-"""vc12 oracle-only exploratory measurement of stash and notes.
+"""Oracle-only exploratory measurement of stash and notes.
 
 Black-box runs of the pinned Git 2.56.0 under tools/env; not differential
 parity. Each step records stdout, stderr, status and the .git/worktree files

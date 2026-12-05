@@ -95,7 +95,7 @@ fn parents_of(headers: object.Headers) -> List[oid.Oid] ! CommitErrors {
     parents
 }
 
-// vc23: a date as Git takes it from --date or GIT_*_DATE (measured): with
+// A date as Git takes it from --date or GIT_*_DATE (measured): with
 // its zone as written; without one, in the local zone (zone.lu). A zone-less
 // `@N` keeps N and takes the offset Git gives the reading N, and is no date
 // below 100000000 in any zone; a zone-less reading before the epoch is no
@@ -152,7 +152,7 @@ fn configured_email(ctx: worktree.Context, role: str) -> str ! {missing} {
     ctx.repo.config["{role}.email"] else (ctx.repo.config["user.email"] else { return missing })
 }
 
-// vc23: a date not given is now, at the local offset in force now (den#84).
+// A date not given is now, at the local offset in force now (den#84).
 fn role_date(role: str) -> commit_format.Date ! CommitErrors {
     let date = environment_or("GIT_{role}_DATE", "")?
     if date != "" { return selected_date(date)? }
@@ -195,14 +195,14 @@ pub fn environment_identity(
         Unsupported(reason) => { return Unsupported(reason) },
     }
     // No identity is guessed from the host; Git's measured refusals of an
-    // explicitly empty or disallowed name are kept (vc26).
+    // explicitly empty or disallowed name are kept (den#75).
     if !configured { return Unsupported("commit missing {key} identity") }
     empty_name_check(role, name, email, !from_environment)?
     let date = if override_date != "" then selected_date(override_date)? else role_date(role)?
     commit_format.make_identity(name, email, date)?
 }
 
-/// vc26: Git's refusals of a name it cannot write, as measured: an empty
+/// Git's refusals of a name it cannot write, as measured: an empty
 /// name is `empty ident name (for <EMAIL>) not allowed`, after Git's
 /// "identity unknown" advice when the name came from configuration; a name
 /// of disallowed characters alone is refused naming them.
@@ -239,7 +239,7 @@ fn header_bytes(headers: object.Headers, key: str) -> List[byte] ! CommitErrors 
     invalid_header
 }
 
-/// vc26: stored identity bytes as Git writes them back: unchanged when they
+/// Stored identity bytes as Git writes them back: unchanged when they
 /// are UTF-8, else repaired (repaired_message) with Git's warning owed.
 pub struct Kept { bytes: List[byte], repaired: bool }
 
@@ -252,7 +252,7 @@ pub fn kept_bytes(value: List[byte]) -> Kept {
     Kept { bytes: owned(value), repaired: false }
 }
 
-// vc26: an amended commit's author as Git re-reads and re-writes it
+// An amended commit's author as Git re-reads and re-writes it
 // (measured): the name and email of Git's split, cleaned as on any commit;
 // the stored date re-read as `@SECONDS ZONE`, where a zone of other than
 // four digits is the local one; with no readable date, the commit's own.
@@ -276,7 +276,7 @@ fn preserved_identity(kept: Kept) -> commit_format.Identity ! CommitErrors {
             selected_date("@{raw.seconds} {zone_text}")?,
         )?
     }
-    // vc23: the local offset Git gives the reading SECONDS; below 100000000
+    // The local offset Git gives the reading SECONDS; below 100000000
     // that reading is no date in any zone (measured).
     if raw.seconds < 100000000 {
         return Fatal("invalid date format: @{text(raw.stamp)?} {zone_text}")
@@ -307,7 +307,7 @@ fn commit_author(ctx: worktree.Context, value: Options, previous: List[object.He
     (author, repaired)
 }
 
-// Inherited own-code policy from src/plumbing/plumbing.lu (R-vc02-2): keep
+// Inherited own-code policy from src/plumbing/plumbing.lu (the measured UTF-8 repair rule): keep
 // valid UTF-8 sequences, encode isolated invalid octets as Latin-1 scalars.
 /// Valid UTF-8 kept, each other byte written as the Latin-1 character it
 /// names: Git's repair of a commit that does not conform to UTF-8.

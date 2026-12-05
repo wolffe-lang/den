@@ -1409,8 +1409,8 @@
   HTTP body or pack is held in memory, so a pack of any size crosses the wire
   (den#61). Deltas resolve depth-first from disk with the bodies on the walk's
   path bounded at 96 MiB; peak memory follows the largest object, not the pack.
-- The whole-pack wire cap is gone (R-vc23-1); a failed write refuses by name
-  and removes the temporary. Objects cap at 512 MiB (R-vc23-2), refused by name
+- The whole-pack wire cap is gone; a failed write refuses by name
+  and removes the temporary. Objects cap at 512 MiB, refused by name
   as `pack object size limit`, and the pack reader's per-object cap rises from
   16 MiB to the same value, so a clone checks out what it indexed.
 - A clone keeps the received pack with its idx and reverse index (`.rev`),

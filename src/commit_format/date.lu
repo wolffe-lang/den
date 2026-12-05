@@ -196,7 +196,7 @@ fn date_wall(year: int, month: int, day: int, clock: str) -> int ! FormatErrors 
     days * 86400 + hour * 3600 + minute * 60 + second
 }
 
-/// A date as written, before any local zone is applied (vc23). When the
+/// A date as written, before any local zone is applied (den#84). When the
 /// input names its zone, `zoned` is true and `seconds`/`offset` are final.
 /// Otherwise `offset` is empty and `epoch` tells the two zone-less forms
 /// apart: epoch seconds as written (`@N`, or nine or more bare digits), or a

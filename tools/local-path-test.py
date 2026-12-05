@@ -32,17 +32,17 @@ world = root / 'world'
 rows = []
 proof = runpy.run_path(str(R / 'tools/index-proof.py'))
 LOOSE = re.compile(r'(^|/)objects/[0-9a-f]{2}/[0-9a-f]{38}$')
-# R-vc18-1: --no-local is git's file transport. Git keeps the received pack;
-# den installed the same objects loose until vc23, so these rows were
+# --no-local is git's file transport. Git keeps the received pack;
+# den installed the same objects loose until den#67, so these rows were
 # reviewed, never counted, and only while process bytes, refs, config and the
-# object inventory were all exact. Since vc23 den keeps the received pack with
+# object inventory were all exact. Since den#67 den keeps the received pack with
 # its idx and .rev, byte for byte Git's, and the rows pass exactly; the review
 # stays for a storage form that differs again.
 REVIEWED = {'local-clone-no-local-absolute', 'local-clone-no-local-relative',
             'local-clone-no-local-loud-absolute', 'local-clone-no-local-loud-relative'}
-# R-vc18-2: a checkout clone's reflogs use den's transport identity, a zero
-# date and bare clone/fetch messages on every transport (vc19's census, day 5:
-# a metadata-fidelity finding for its own lane). These rows stay exact outside
+# A checkout clone's reflogs use den's transport identity, a zero
+# date and bare clone/fetch messages on every transport (the everyday census,
+# den#59, day 5: a metadata-fidelity finding for later work). These rows stay exact outside
 # .git/logs/, name every differing log path and are never counted as parity.
 KNOWN_LOGS = {'local-clone-worktree-absolute', 'local-clone-worktree-relative',
               'local-clone-worktree-loud-absolute', 'local-clone-worktree-loud-relative'}

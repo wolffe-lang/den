@@ -167,7 +167,7 @@ pub fn read_with(mut r: Reader, id: oid.Oid, max_output: int) -> Object ! StoreE
     decoded(input, id, max_output)?
 }
 
-/// A reader whose pack indexes are loaded now (vc23), for read_loaded.
+/// A reader whose pack indexes are loaded now (den#67), for read_loaded.
 pub fn reader_open(repo: repository.Repo) -> Reader ! StoreErrors {
     if repo.packs.loaded {
         return Reader { repo: reader_repo(repo), packs: pack.with_cache(repo.packs) }

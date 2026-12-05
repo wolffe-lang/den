@@ -22,8 +22,8 @@ fn linked_name(bytes: List[byte]) -> str ! object.StoreErrors {
     oid.hex(id)?
 }
 
-/// Validate shared tree and header formats and return typed links. vc26:
-/// identity lines are not validated here: receiving, serving and pushing
+/// Validate shared tree and header formats and return typed links.
+/// Identity lines are not validated here: receiving, serving and pushing
 /// take every identity Git takes with its defaults (transfer.fsckObjects is
 /// false), and `fsck` reports them through identity_diagnostic.
 pub fn links(body: object.Object) -> List[Link] ! object.StoreErrors {
@@ -77,7 +77,7 @@ pub fn links(body: object.Object) -> List[Link] ! object.StoreErrors {
 
 /// Git fsck's line for the first author, committer or tagger line of a
 /// commit or tag that it reports (every identity id is an ERROR by
-/// default), or "" (notes/vc26-evidence/measured-base.txt).
+/// default), or "" (den#75's measured base).
 pub fn identity_diagnostic(name: str, body: object.Object) -> str ! object.StoreErrors {
     if body.kind != "commit" && body.kind != "tag" { return "" }
     let parsed = if body.kind == "commit" {

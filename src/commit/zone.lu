@@ -1,9 +1,9 @@
-// vc23 (den#84): the local zone, as the pinned Git takes it from TZ.
+// The local zone (den#84), as the pinned Git takes it from TZ.
 //
 // Git stamps a date it is not given (and reads a date written without a
 // zone) in the zone its C library reads from TZ, or from /etc/localtime
 // when TZ is unset. Every rule below was measured black-box on the pinned
-// Git (notes/vc23-local-time-zones.md); no Git or C library source was
+// Git (den#84); no Git or C library source was
 // read. std.time does the reading: this file only chooses the spelling it
 // is given, for the TZ values std.time refuses but the C library reads.
 

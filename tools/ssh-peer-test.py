@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import runpy
 import shlex
@@ -43,7 +44,9 @@ with tempfile.TemporaryDirectory(prefix='ssh-peer-scope-', dir=R / 'target') as 
     install.__globals__['PIN'] = hashlib.sha256(git.read_bytes()).hexdigest()
     old = home / 'lanes/vc16/fixture'
     owned = home / 'lanes/vc17/fixture'
-    with mock.patch.object(Path, 'home', return_value=home), contextlib.redirect_stdout(io.StringIO()) as captured:
+    lock = str(Path(folder) / 'locks/peer-cores')
+    with mock.patch.object(Path, 'home', return_value=home), mock.patch.dict(os.environ, DEN_SSH_CORE_LOCK=lock), \
+            contextlib.redirect_stdout(io.StringIO()) as captured:
         def legacy():
             install(old, git, '4-7')
             assert (old / 'peer.json').read_text() == json.dumps(dict(git=str(git), slot='4-7')) + '\n'
@@ -80,6 +83,26 @@ with tempfile.TemporaryDirectory(prefix='ssh-peer-scope-', dir=R / 'target') as 
         check('ssh-peer-owned-lane', current)
         check('ssh-peer-owner-mismatch', lambda: refused(old, git, 'vc17', 'owner mismatch'))
         check('ssh-peer-owner-escape', lambda: refused(owned, git, '../vc17', 'owner escape'))
+        def lock_named():
+            reserve = (owned / 'bin/reserve').read_text()
+            assert 'exec flock -w 21600 ' + shlex.quote(lock + '-4-7.lock') + ' ' in reserve, reserve
+        check('ssh-peer-core-lock-named', lock_named)
+
+        def lock_required(value, fragment):
+            def operation():
+                with mock.patch.dict(os.environ, DEN_SSH_CORE_LOCK=value):
+                    if not value:
+                        os.environ.pop('DEN_SSH_CORE_LOCK')
+                    try:
+                        install(home / 'lanes/peer-a/no-lock', git, '4-7', lane='peer-a')
+                    except ValueError as error:
+                        assert fragment in str(error), str(error)
+                    else:
+                        raise AssertionError('installed without a usable DEN_SSH_CORE_LOCK')
+                assert not (home / 'lanes/peer-a/no-lock/bin/reserve').exists()
+            return operation
+        check('ssh-peer-core-lock-required', lock_required('', 'DEN_SSH_CORE_LOCK'))
+        check('ssh-peer-core-lock-absolute', lock_required('relative/peer-cores', 'DEN_SSH_CORE_LOCK'))
         escape = home / 'lanes/vc17/escape'
         escape.parent.mkdir(parents=True, exist_ok=True)
         (home / 'outside').mkdir()

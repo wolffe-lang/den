@@ -224,7 +224,7 @@ fn dispatch(args: List[str]) -> int ! worktree.WorkErrors {
             return Unsupported("history local timezone {tz}")
         }
     }
-    // vc26: a user format. `format:` separates entries with a newline;
+    // A user format. `format:` separates entries with a newline;
     // `tformat:`, and a format holding a `%`, ends each entry with one; an
     // empty format prints nothing, as measured.
     var user = "", terminated = true, user_given = false
@@ -333,7 +333,7 @@ fn dispatch(args: List[str]) -> int ! worktree.WorkErrors {
         var id = if show then copy starts[at] else copy commits[at].id
         let value = if show {
             // A name resolving to an absent object, as a gitlink's commit is
-            // in its superproject: Git's `fatal: bad object NAME` (vc25).
+            // in its superproject: Git's `fatal: bad object NAME` (den#77).
             var stored = object.read_object(ctx.repo, id, 1000000000) else |e| match e {
                 not_found => { return Fatal("bad object {start_names[at]}") },
                 _ => { object.read_object(ctx.repo, id, 1000000000)? },
@@ -356,7 +356,7 @@ fn dispatch(args: List[str]) -> int ! worktree.WorkErrors {
                         id = oid.parse("sha1", str_from_utf8(field.value)?)?
                     }
                     if field.key == "tagger" && format != "oneline" {
-                        // vc26: the stored bytes, split as Git reads them; a
+                        // The stored bytes, split as Git reads them; a
                         // tagger Git cannot split prints no lines.
                         let raw = commit_format.raw_identity(field.value)
                         if raw.split {

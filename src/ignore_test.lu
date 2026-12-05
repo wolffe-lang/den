@@ -123,8 +123,8 @@ fn wildcards() -> () ! {invalid} {
     check("abc/**", "abc", true, false, 0, false)?
     yes("a**b", "axxb")?
     no("a**b", "a/x/b")?
-    // R-vc03-4 A follows measured Git rather than gitignore's "other
-    // consecutive asterisks" prose. Witness: ignore-oracle-initial.json
+    // den follows measured Git (adopted) rather than gitignore's "other
+    // consecutive asterisks" prose. Witness: the initial ignore capture
     // a/***/file against a/file; tools/vc03-behavior.py adds a/d/e/file.
     yes("a/***/b", "a/b")?
     yes("a/***/b", "a/x/b")?

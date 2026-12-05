@@ -14,7 +14,7 @@ fn remote_identity(repo: repository.Repo) -> str ! repository.RepoErrors {
         }
     } else {
         worktree.discover(".") else |e| match e {
-            // A submodule fetched where it has only its repository (vc25):
+            // A submodule fetched where it has only its repository (den#77):
             // the identity needs only configuration, as in a bare repository.
             Fatal(message) => {
                 if message != "current directory is outside the work tree" {

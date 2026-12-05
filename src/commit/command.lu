@@ -128,7 +128,7 @@ fn editor_message(
     out
 }
 
-// vc26: a kept author's display in the summary, as Git prints it: the
+// A kept author's display in the summary, as Git prints it: the
 // split name and email (both empty when the line does not split), and its
 // date, empty when the line has none Git can read.
 struct Shown { raw: commit_format.RawIdentity, keep: bool }
@@ -346,7 +346,7 @@ fn dispatch(
     }
     let (chosen_author, chosen_repaired) = commit_author(ctx, value, previous)?
     var author = chosen_author, repaired_author = chosen_repaired
-    // vc26: a picked or replayed commit keeps its author's stored bytes, as
+    // A picked or replayed commit keeps its author's stored bytes, as
     // Git does (measured); only bytes that are not UTF-8 are repaired.
     var kept = commit_format.raw_identity(List[byte]()), keep_raw = false, author_line = ""
     if (picking || replay_action != "") && !value.reset_author && value.author == "" {

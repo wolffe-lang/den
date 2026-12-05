@@ -1,4 +1,4 @@
-"""vc12 independent importing client: den's public stash/notes layers against
+"""Independent importing client (den#32): den's public stash/notes layers against
 the pinned oracle. Git 2.56.0 git-stash/git-notes documentation and black-box
 runs only. Construction must write objects only (no ref, index or worktree
 byte changes); every read-only mode must leave the repository byte-identical.

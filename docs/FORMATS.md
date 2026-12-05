@@ -57,7 +57,7 @@ hash-object; its extra-header and missing-tagger errors need separate cases.
 **Measured loose compression.** Default matches zlib level 1, not level 6,
 on the recorded payload. `core.compression=9` changes it; explicit
 `core.looseCompression=0` overrides it. Raw summary includes sizes and hashes.
-No compression-byte equivalence is inferred from equal oids. Adopted R-vc00-2
+No compression-byte equivalence is inferred from equal oids. The adopted rule
 requires raw bytes and oid equality plus interoperable compression and a
 per-corpus size ratio <=1.25 against Git level 1. `loose-object-raw` is the
 named harness comparison mode; checksum or oid corruption still fails.
@@ -69,7 +69,8 @@ config (92 bytes), bare config is 66 bytes. The created Git directories are
 objects/info, objects/pack, refs/heads and refs/tags; the parents are implicit.
 There is no description or info/exclude under that template. Den additionally
 creates an empty hooks directory as specified. No sample hook was consulted.
-Both file inventories and reinit output are retained in vc02-oracle.json.
+Both file inventories and reinit output are retained in the object-store
+oracle capture, kept in the history at commit 3281f37.
 
 With identity `a <a>`, timestamp `0 +0000`, empty message and empty tree, a root
 commit body is **92 bytes**. The tag `t` targeting the empty blob, same tagger,
@@ -84,7 +85,7 @@ separator LF. A NUL message exits 1 with
 
 The i18n.adoc Discussion says commit creation deliberately avoids recoding.
 The pinned binary nevertheless repairs invalid UTF-8 when no non-UTF-8 encoding
-is configured. R-vc02-2 adopts the measured command-edge behavior, while generic
+is configured. den adopts the measured command-edge behavior, while generic
 hash-object/store/cat-file APIs preserve bytes. The isolated byte ff gives:
 
 | Environment/config | commit-tree stdin | commit-tree -F file | mktag message |
@@ -145,13 +146,13 @@ performs this measured downgrade separately.
 `add --chmod=+x file` leaves a 100644 worktree file unchanged while writing
 index mode **33261 (100755)**; own lstat reports **33188 (100644)**. Mode is
 logical index state, not a universally identical copy of physical permissions.
-Under adopted R-vc03-3, the stat proof normalizes only ctime seconds/nanoseconds,
+The adopted stat proof normalizes only ctime seconds/nanoseconds,
 mtime seconds/nanoseconds, dev and ino, after proving each against that tool's
 own worktree lstat. Mode, uid, gid and size remain exact between the tools.
 All ten words are retained in each proof row. No index wildcard is used.
 
-`tools/vc03-index-measure.py` and `notes/vc03-evidence/index-oracle.json` retain
-the raw index bytes, TREE payloads, chmod witness and nine version transitions.
+`tools/vc03-index-measure.py` measured, and its capture (kept in the history at
+commit 3281f37) retains, the raw index bytes, TREE payloads, chmod witness and nine version transitions.
 `tools/vc03-behavior.py` also records that explicit add leaves an assume-valid
 entry unchanged, while an explicit skip-worktree path is refused without
 modifying the index.
@@ -219,7 +220,9 @@ first line; send old/new/ref commands, NUL capabilities on first command, flush
 and pack. Deletion-only sends no pack; create/update sends one even if empty.
 Report status begins unpack ok/error, then ok/ng per ref, then flush. Ref old
 ids must be checked to prevent races. v2 has no documented push command here:
-R-vc00-3 proposes this narrow exception to the deferred v0/v1 fetch surface.
+The proposed transport rule (fetch and ls-refs over protocol v2, push over
+receive-pack framing) makes this narrow exception to the deferred v0/v1 fetch
+surface.
 
 ## Config, ignores, revisions, hooks
 
@@ -253,7 +256,7 @@ corpus. Commit signing and credential helpers are also deferred.
 
 ### Ignore documentation contradictions (Git 2.56.0)
 
-The pinned binary is the compatibility oracle (adopted R-vc03-4 A).
+The pinned binary is the compatibility oracle (adopted).
 `gitignore(5)`, Pattern Format, says "Other consecutive asterisks are
 considered regular asterisks and will match according to the previous rules."
 Nevertheless `a/***/file` matches both `a/file` and `a/d/e/file`:
@@ -272,21 +275,21 @@ success means a rule matched, including a negation. Stderr is empty in both.
 Additional measured behavior: the verbose pattern field preserves raw
 backslashes rather than C-quoting them; NUL ends the effective pattern on its
 physical line, not the whole ignore file. Later lines retain their numbering.
-An initial UTF-8 BOM is ignored. Raw witnesses are in
-`notes/vc03-evidence/behavior-oracle.json`; the generated independent matrix
-is `tools/ignore-oracle.py`. `git-doc-errata.txt` in that evidence directory
-is a draft for review, not an upstream submission.
+An initial UTF-8 BOM is ignored. The raw witnesses, and a documentation-errata
+draft for review (not an upstream submission), are kept in the history at
+commit 3281f37; the generated independent matrix is `tools/ignore-oracle.py`.
 
 ### Amend and relative dates
 
 `commit --amend` leaves ORIG_HEAD untouched: absence remains absence, and a
-preexisting file retains its bytes (adopted R-vc03-2 A). The original contract
+preexisting file retains its bytes (adopted). The original contract
 line asking for an ORIG_HEAD write was a guess, corrected by the oracle.
 The root OID 9c898195cdbc9aea467ac6ef0871143f5d6a2a8a amended to
 76d797c00058b03dc350051f32a1927c2d77f1b2 without creating ORIG_HEAD.
 `--date=now` advances the author time despite a fixed GIT_COMMITTER_DATE;
 it is refused by name in the deterministic interface. Exact commands and
-bytes are retained by `tools/vc03-measure.py` and `oracle-initial.json`.
+bytes come from `tools/vc03-measure.py`; its capture is kept in the history at
+commit 3281f37.
 
 ## Measured porcelain bytes
 
@@ -689,7 +692,7 @@ source of exact bytes; no generated example above has been regenerated here.
 ### Produced index-extension census
 
 `tools/index-extension-census.py` generated the following actual extensions;
-`notes/vc03-evidence/index-extension-census.json` retains each command, complete
+its capture (kept in the history at commit 3281f37) retains each command, complete
 index, payload and den result. Payload sizes below exclude the eight-byte
 extension header and index checksum.
 
@@ -728,7 +731,7 @@ not be rewritten to match the unchanged physical worktree mode.
 ### Relative global-ignore provenance and nonfatal diagnostics
 
 `git-check-ignore(1)`, OUTPUT, says the core.excludesFile source is absolute.
-The relative-source witness contradicts that blanket statement (R-vc03-6 A):
+The relative-source witness contradicts that blanket statement:
 with `core.excludesFile=relative.ignore` and that file at the worktree root,
 `check-ignore -v --no-index scratch.tmp` reports exactly:
 
@@ -771,7 +774,7 @@ or an arbitrary prefix such as nest versus nested.
 ### Normal commit versus commit -a
 
 `tools/vc03-commit-phases.py` uses an owned failing editor as test input, not an
-external editor implementation. `notes/vc03-evidence/commit-phases.json` records
+external editor implementation. Its capture (kept in the history at commit 3281f37) records
 index bytes before, during and after these four aborts. Each fixture starts
 with tracked content changed; the normal cases explicitly stage it first.
 
@@ -805,7 +808,7 @@ Amend keeps the original complete parent list, including both parents of a
 merge. It is not a first-parent-only rewrite. The deliberately discriminating
 merge fixture in `commit-phases.json` has a tree different from both parents.
 Its amended merge nevertheless prints only the commit heading and author-date
-line, with no changed-files/shortstat section (R-vc03-7):
+line, with no changed-files/shortstat section:
 
 ```text
 [main 4c0b615] amended merge
@@ -842,7 +845,7 @@ the original object measurements.
 
 ### Edited-rename scope handed to the diff milestone
 
-R-vc03-5 limits this subset to exact-OID staged rename/copy handling, including
+This subset is limited to exact-OID staged rename/copy handling, including
 regular-file executable-mode changes. Non-quiet commit and rename-enabled
 status refuse unresolved added/deleted similarity candidates before writes;
 quiet commit can avoid the unavailable human-summary calculation. M2 is not
@@ -851,11 +854,12 @@ complete, and no approximate similarity score has been silently accepted.
 `tools/rename-measure.py` produced 1,510 one-source/one-destination pairs. The
 six archived reports are
 `notes/vc03-evidence/rename-measure-{initial,random,hash,structural,equivalence,wrap}.json`,
-with matching logs. They discriminate classification at the default 50%
+which `tools/rename-scorer-test.py` reads; their logs are kept in the history at
+commit 3281f37. They discriminate classification at the default 50%
 threshold from the displayed score. For example, a*63 -> b*63 is not a rename,
 but a*64 -> b*64 is reported R100; 49-byte common-weight fixtures are not
 renames and 50-byte fixtures are. A 64-byte/LF exact-span multiset agrees on
 300 random cases but fails classifier-changing repeated-data cases. First-byte
 offset normalization is also disproved by mixed-wrap and near-uniform inputs.
-These captures are the clean-room starting point for vc04, not permission for
+These captures are the clean-room starting point for the diff work (den#12), not permission for
 fixture-specific exceptions or an undocumented guessed hash recurrence.

@@ -18,16 +18,15 @@ import subprocess
 import sys
 import zlib
 
-# vc16's recorded peer, and tools/gate-record's fallback host. The host applies
-# only when the plan names none (DEN_SSH_HOST); the owner check only when the
-# plan names no root (DEN_SSH_PEER_ROOT).
-LEGACY_HOST, LEGACY_OWNER = 'kasumi', '/lanes/vc16/'
-
 
 def planned_peer(host, peer_root, environ):
-    """Refuse, before any network access, a peer the explicit plan did not name."""
-    planned_host = environ.get('DEN_SSH_HOST') or LEGACY_HOST
+    """Refuse, before any network access, a peer the explicit plan did not name.
+    The plan is DEN_SSH_HOST (the peer) and DEN_SSH_PEER_ROOT (its owned root);
+    there is no default for either."""
+    planned_host = environ.get('DEN_SSH_HOST') or None
     planned_root = environ.get('DEN_SSH_PEER_ROOT') or None
+    if planned_host is None or planned_root is None:
+        raise ValueError('ssh peer plan: DEN_SSH_HOST and DEN_SSH_PEER_ROOT must both name the peer')
     if not isinstance(host, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9.-]*', host):
         raise ValueError('ssh peer plan: invalid host')
     if host != planned_host:
@@ -39,16 +38,13 @@ def planned_peer(host, peer_root, environ):
     parts = peer_root.split('/')[1:]
     if not any(part == 'lanes' and re.fullmatch(r'[a-z][a-z0-9_-]*', parts[i + 1]) for i, part in enumerate(parts[:-2])):
         raise ValueError('ssh peer owner escape: root is not inside a lane')
-    if planned_root is None:
-        if LEGACY_OWNER not in peer_root:
-            raise ValueError('ssh peer plan mismatch: no planned root, and root is not the vc16 default')
-    elif peer_root != planned_root:
+    if peer_root != planned_root:
         raise ValueError('ssh peer plan mismatch: root is not the planned root')
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--host', default=os.environ.get('DEN_SSH_HOST') or LEGACY_HOST)
+    parser.add_argument('--host', default=os.environ.get('DEN_SSH_HOST'))
     parser.add_argument('--peer-root', default=os.environ.get('DEN_SSH_PEER_ROOT'))
     parser.add_argument('--tier', default='native')
     parser.add_argument('--reservation-token', default=os.environ.get('DEN_SSH_RESERVATION_TOKEN'))

@@ -74,8 +74,8 @@ fn secure(fd: int, host: str) -> client.Client ! Errors {
 
 /// One TLS application-data read appended to the connection's own buffer.
 /// The record, its plaintext and every temporary of client.read live in
-/// this read's scratch region and die with it (wolf s255,
-/// [mem.region.outer-write]); only plaintext bytes and a copy of the small
+/// this read's scratch region and die with it (wolf's
+/// [mem.region.outer-write] rule); only plaintext bytes and a copy of the small
 /// cipher state reach the long-lived connection. 0 is data or the peer's
 /// close; otherwise a read_code naming the client's refusal.
 fn fill_secure(mut c: Connection) -> int {

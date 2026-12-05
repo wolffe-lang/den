@@ -399,8 +399,8 @@ pub fn fresh_entry(
     entry_from_stat(fs_fstat_record(fd)?, path, id, mode, flags, extended)?
 }
 
-/// A gitlink's entry (vc25): the submodule directory's own lstat words, as
-/// the pinned Git records them after a checkout or `add` (vc25 probe 2).
+/// A gitlink's entry (den#77): the submodule directory's own lstat words, as
+/// the pinned Git records them after a checkout or `add` (submodule probe 2).
 pub fn entry_from_directory(
     record: List[int],
     path: List[byte],

@@ -44,7 +44,7 @@ fn local_objects(source: str, destination: str) -> () ! object.StoreErrors {
                             eof => { break },
                             io => { return io },
                         }
-                        // R-vc23-1: no aggregate cap; each 64 KiB chunk is
+                        // No aggregate cap; each 64 KiB chunk is
                         // its own region and a failed write refuses.
                         fs.write_chunk(mut output, data)?
                     }

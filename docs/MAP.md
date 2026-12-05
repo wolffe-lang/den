@@ -13,13 +13,13 @@ not a blanket byte-parity claim.
 
 | Milestone | Modules and scope |
 |---|---|
-| M0 | CLI refusal scaffold, `hash`, probes, oracle/corpus/review harness (vc00) |
-| M1 | `zlib`: inflate then deflate, Adler-32 (vc01); `oid`, `object`, `repository`, init/hash-object/cat-file/tree/commit/tag plumbing (vc02) |
-| M2 (partial) | `index`, `worktree`, `ignore`, `commit_format`, `commit`: implemented subset (vc03); `delta`, `rename`, `difftext`, `diffbinary`, `diff` (vc04); `walk`, `pretty`, log/show (vc05) |
-| M3 (partial) | `refs`, `refcmd`, `worktree.transition`: refs/reflogs, branch/tag/switch/checkout/reset (vc06); three-way merge/revert (vc07); rebase/cherry-pick/sequencer (vc08); `revsyntax`, `revision`, `revset`: shared bounded grammar (vc10); `blame`, `blamerange` and shared `difftext.correspondence`: bounded line attribution (vc11); `stash`, `stashlog`, `notes`, `notestree`: stash and notes (vc12) |
-| M4 (partial) | `pack`: pack-v2/idx-v2 reading (vc09), shared delta encoder and verified pair writer; `packcmd`: pack-objects, verify-pack, count-objects, bounded fsck (vc13/vc14), reachable closure and verified repack/prune-packed; gc policy remains named |
-| M5 (partial) | `pktline`, `wire`, `transport`, `wiregit`: v2 fetch/ls-refs and v0 receive-pack, file/git/system-SSH peers, clone/fetch/push, configured remote/tracking/leases and M3-backed pull (vc16); `http`: smart HTTP and HTTPS clone/fetch/push with Basic tokens over the standard library's public-PKI TLS (vc22); `pack` received/thin streams and `refs.transaction` logical atomic publication (vc15); broader configuration/transport policies remain named |
-| M6 | static build and PAX handoff (later lane); optional `git` alias |
+| M0 | CLI refusal scaffold, `hash`, probes, oracle/corpus/review harness (den#1) |
+| M1 | `zlib`: inflate then deflate, Adler-32 (den#4); `oid`, `object`, `repository`, init/hash-object/cat-file/tree/commit/tag plumbing (den#6) |
+| M2 (partial) | `index`, `worktree`, `ignore`, `commit_format`, `commit`: implemented subset (den#11); `delta`, `rename`, `difftext`, `diffbinary`, `diff` (den#12); `walk`, `pretty`, log/show (den#17) |
+| M3 (partial) | `refs`, `refcmd`, `worktree.transition`: refs/reflogs, branch/tag/switch/checkout/reset (den#20); three-way merge/revert (den#22); rebase/cherry-pick/sequencer (den#24); `revsyntax`, `revision`, `revset`: shared bounded grammar (den#28); `blame`, `blamerange` and shared `difftext.correspondence`: bounded line attribution (den#30); `stash`, `stashlog`, `notes`, `notestree`: stash and notes (den#32) |
+| M4 (partial) | `pack`: pack-v2/idx-v2 reading (den#26), shared delta encoder and verified pair writer; `packcmd`: pack-objects, verify-pack, count-objects, bounded fsck (den#34, den#37), reachable closure and verified repack/prune-packed; gc policy remains named |
+| M5 (partial) | `pktline`, `wire`, `transport`, `wiregit`: v2 fetch/ls-refs and v0 receive-pack, file/git/system-SSH peers, clone/fetch/push, configured remote/tracking/leases and M3-backed pull (den#47); `http`: smart HTTP and HTTPS clone/fetch/push with Basic tokens over the standard library's public-PKI TLS (den#65); `pack` received/thin streams and `refs.transaction` logical atomic publication (den#39); broader configuration/transport policies remain named |
+| M6 | static build and PAX handoff (later work); optional `git` alias |
 | Later | credential helpers, cookies, proxies, HTTP/2, close-delimited HTTPS bodies (wolf-std#133), hooks, worktrees, sparse index, submodule authoring and command recursion, SHA-256 repositories, interactive rebase, bundles and protocol v0/v1 fetch |
 
 The MVP is M0–M3, file/git transports from M5, and M6. Pack reading is available
@@ -36,7 +36,7 @@ to UTC for history-local dates; other local zones retain history's named
 refusal. The command/ref/reflog identity boundaries remain shared, with no new
 reflog-management verb.
 
-Writers take the local zone (vc23, den#84) through `commit.environment_identity`:
+Writers take the local zone (den#84) through `commit.environment_identity`:
 `commit.local_zone()` reads `TZ` (unset: `/etc/localtime`) into a `LocalZone`,
 the spelling `std.time` is given or a named refusal; `commit.zone_reading(value,
 dir)` is that choice for a value and zone directory, and `commit.lenient(value,
@@ -121,7 +121,7 @@ or normalizations of ANSI bytes, config bytes or unproven index differences.
   promises; fetch no longer uses them, and receive-pack only for a thin pack.
 - `pack.receive_begin`, `receive_write`, `receive_abort`, `received_index`,
   `received_install`, `received_body`, `received_rank`, `received_discard`
-  (vc23): a received pack streams into an exclusive `objects/pack/tmp_pack_den_*`
+  (den#67): a received pack streams into an exclusive `objects/pack/tmp_pack_den_*`
   and is indexed there. Pass 1 reads each entry by offset into a window sized
   from its declared size, inflates it into a reserved buffer, and checks the
   CRC-32 and the trailer over the same bytes. Pass 2 resolves deltas depth-first
@@ -129,7 +129,7 @@ or normalizations of ANSI bytes, config bytes or unproven index differences.
   The idx v2 (`idx_bytes`) is byte-identical to the writer's for the same pack.
   `rev_bytes` writes the gitformat-pack(5) reverse index Git writes by default
   (`pack.writeReverseIndex`). Install reads the idx back through the unchanged
-  reader before publishing `pack-<checksum>.pack`, then `.rev`, then `.idx`. `object_limit()` is 512 MiB (R-vc23-2);
+  reader before publishing `pack-<checksum>.pack`, then `.rev`, then `.idx`. `object_limit()` is 512 MiB;
   counts cap at 400,000, depth at 64. `transport.begin_stream`,
   `stream_packet`, `end_stream` read one response a pkt-line at a time, over a
   stream channel or an HTTP body (`http.request_streamed`, `body_read`,
@@ -162,7 +162,7 @@ actual-checked pure programs. Complete process bytes/streams live under
 ref and checkout comparisons are separate; general failure-message/porcelain
 parity is not inferred. All inherited M2/M3/M4 refusals remain named.
 
-## Configured wire porcelain (vc16, partial)
+## Configured wire porcelain (den#47, partial)
 
 `remote` implements ordinary scalar-URL add/remove/rename/list/-v/get-url/set-url
 and `branch --set-upstream-to`. Config edits share the repository parser and
@@ -191,7 +191,7 @@ updates to `refs/stash` as `funny refname`, including forced creation; local sta
 storage is unaffected. Its 770-group typed matrix compares acceptance and refs,
 not exact failure text or status; raw outputs remain retained separately.
 
-vc24 (den#71): `push_specs` became `push_source`, which resolves each source
+den#71: `push_specs` became `push_source`, which resolves each source
 before any connection by gitrevisions(7)'s `<refname>` order (refused `src
 refspec X matches more than one` or `does not match any`, exit 1, with Git's
 failed-push line) and records a `PushPlan` (the source as typed, its ref, the
@@ -203,7 +203,7 @@ its type-specific hint unless `advice.pushUnqualifiedRefname` is false), then
 takes any leases and continues as `push_reported` did; `push_reported` wraps it
 for full refspecs.
 
-vc24 (den#70): `explicit_fetch_command` serves `fetch [-q] [-f] REMOTE
+den#70: `explicit_fetch_command` serves `fetch [-q] [-f] REMOTE
 REFSPEC...` for a configured remote. It lists the remote with `ls-refs`
 (`listed`, shared with `ls-remote`), maps each refspec (`mapped_of`: full or
 short sources, one-star globs, negative refspecs, `tag NAME`), fetches exactly
@@ -216,7 +216,7 @@ when it holds a rejection (`fetch_report_width`). `ls_remote_command` (den#68)
 lists any transport's refs with Git's filters, tail-matched globs, peeled
 lines, `--symref` and `--exit-code`.
 
-vc24 (den#63): `parse_index` reserves its lists to the object count, decodes
+den#63: `parse_index` reserves its lists to the object count, decodes
 each name in its own region (`hex_name`) and merges `offset_order` without a
 copy a pass, so a parse keeps one name and two ints an object.
 `worktree.tree_id` and `flatten_tree` walk in a region and keep only their
@@ -224,7 +224,7 @@ result. `closure_received` queues received objects by rank with an int for the
 type each link expects (`kind_code`), names them only when read
 (`pack.received_rank_name`), and does each step in a region.
 
-vc24 (den#63, the checkout's reader): `object.reader_batch` opens one reader
+den#63 (the checkout's reader): `object.reader_batch` opens one reader
 for a batch that reads inside its own regions; `worktree.transition`,
 `restore_paths` and `abort_merge` pass it to `install`, so a checkout parses
 each pack index once. A session keeps each pack's bounds answer (`ends`) and
@@ -236,7 +236,7 @@ open up front serves loose objects and fails a packed read as one read does.
 syncs no worktree path); the pack, refs, index and configuration writers keep
 theirs.
 
-vc24 (den#73, the bounds at scale): `pack.NameSet` (`nameset`, `names_add`,
+den#73 (the bounds at scale): `pack.NameSet` (`nameset`, `names_add`,
 `names_has`, `names_value`, `names_len`) holds object names and a type each by
 open addressing on a name's leading 60 bits, as bytes and ints, so a walk adds
 to it from inside its own regions. `wiregit.walk_plan(repo, roots, omit)`
@@ -263,7 +263,7 @@ across a writer's objects with deflate's bytes; `lengths` joins from two
 queues; inflate reads several bits a byte and decodes fixed blocks without
 tables; `encode_delta` rolls its fingerprint between matches.
 
-vc30 (den#101, one parse of each pack index a command): `repository.Repo`
+den#101 (one parse of each pack index a command): `repository.Repo`
 carries `packs`, a `pack.Session` that is unloaded (`pack.unloaded`, no I/O)
 until a command that reads objects opens it with `object.opened` (or
 `worktree.opened` for a context): diff, log and show, blame, the status
@@ -321,7 +321,7 @@ session: through an unopened one a packed object is read whole, as
 its own region. `closure_received` opens its reader's packs once, before the
 walk's per-step regions.
 
-vc24 (den#72): `clone_name` derives a clone's directory from its URL when none
+den#72: `clone_name` derives a clone's directory from its URL when none
 is given; `clone_mode` fills an existing empty destination and empties it again
 on failure, and reports an empty repository for Git's warning. A local clone's
 source is found as `PATH/.git`, `PATH`, then `PATH.git`, and an unborn HEAD is
@@ -337,7 +337,7 @@ There are 48 remote/tracking, 48 configured/lease/failure and 26 pull groups bes
 the typed matrix: 892 portable groups per tier, including the one reviewed
 service-output difference below. Units and review-binding mutations are separate.
 This is not an M5 completion claim; additional configuration forms, protocol v0/v1
-and general failure-output parity remain separate. Smart HTTP is vc22's, below.
+and general failure-output parity remain separate. Smart HTTP (den#65) is below.
 
 ### SSH protocol boundary
 
@@ -348,15 +348,18 @@ fixture directory. Those wrappers export GIT_PROTOCOL=version=2 and exec the
 pinned services. They do not change sshd or SSH configuration, install keys, or
 provide a protocol fallback.
 
-The fixture installer accepts `--lane` (legacy default `vc16`). Its root guard
-checks the declared owner and resolves symlinks before writing; mismatches and
-path escapes fail by name. Default fixture config/service bytes are regression
-tested, and scope units use synthetic homes confined to their own checkout.
-The live client checks its host and fixture root against the plan
-(`DEN_SSH_HOST`, `DEN_SSH_PEER_ROOT`) before any network access: the root must be
-normalized, inside a lane and equal to the planned root. With nothing planned it
-keeps the vc16 default host and owner check. The installer still writes the vc16
-host's reservation lock name; a fixture on another host keeps its own wrapper.
+The fixture installer accepts `--lane` (an owner directory name, with a legacy
+default). Its root guard checks the declared owner and resolves symlinks before
+writing; mismatches and path escapes fail by name. Default fixture
+config/service bytes are regression tested, and scope units use synthetic homes
+confined to their own checkout. The installer takes its reservation lock prefix
+from `DEN_SSH_CORE_LOCK` (absolute; the lock is `<prefix>-<slot>.lock`) and
+refuses without it. The live client checks its host and fixture root against
+the plan (`DEN_SSH_HOST`, `DEN_SSH_PEER_ROOT`) before any network access: both
+must be set, the host must equal the planned host, and the root must be
+normalized, inside an owner directory and equal to the planned root. There is
+no default host or root; `tools/gate-record` does not run the SSH leaf without
+both.
 
 System SSH starts with an argv vector. The remote command's program word goes
 bare when it is plain (letters, digits and `._/+-`), as the pinned Git sends it
@@ -399,7 +402,7 @@ Den uses its shared configured identity boundary. Exact tracking rows therefore
 pin GIT_AUTHOR_NAME/EMAIL and GIT_COMMITTER_NAME/EMAIL beside the fixed dates;
 auto-identity mode remains a named non-parity limit. No hostname is synthesized.
 
-## Smart HTTP transport (vc22)
+## Smart HTTP transport (den#65)
 
 | Module | Owns |
 |---|---|
@@ -423,7 +426,7 @@ replaced buffer, and the TLS client's per-record temporaries, would otherwise
 live until the connection ends. Measured on one 32,000,000-byte body, peak RSS
 went from 5.1x the body (plain) and 65.5x (TLS) to 3.1x and 3.3x.
 
-The rows are `tools/check-http`'s, listed in the vc22 note. Fixture PKI, keys included, lives under `target/pki/<row>` and is removed when the row ends, never under the uploaded `target/runs`; `tools/evidence-modes.py`, last in both gates, refuses an upload path a non-owner cannot read or that holds a private key. The live rows reach
+The rows are `tools/check-http`'s, listed with den#65. Fixture PKI, keys included, lives under `target/pki/<row>` and is removed when the row ends, never under the uploaded `target/runs`; `tools/evidence-modes.py`, last in both gates, refuses an upload path a non-owner cannot read or that holds a private key. The live rows reach
 github.com only; their SKIP is by name when github.com:443 does not connect or
 when no distribution root bundle exists, and the push row's also when
 `DEN_LIVE_HTTPS_URL` and `DEN_LIVE_HTTPS_TOKEN` are not both set. A SKIP is not
@@ -435,9 +438,9 @@ cookies, proxies, content codings, HTTP/2 and protocol upgrade; protocol v0/v1
 advertisements; RPC redirects; side-band push messages over ssh and `git://`
 (den#60's). A fetch response streams with no whole-body cap, so den clones its
 own repository, a pack over 300 MB; the live row compares it with Git's clone
-(den#61, vc23).
+(den#61).
 
-## Submodules (vc25)
+## Submodules (den#77)
 
 | Module | Owns |
 |---|---|
@@ -462,7 +465,7 @@ allows exactly that for mode-160000 entries.
 
 The rows are `tools/submodule-test.py`'s families (read, status, diff, clone,
 hostile, transport, work, refusals) through `tools/check-submodule`, listed in
-the vc25 note. Limits by name are in the README's Submodules section.
+den#77. Limits by name are in the README's Submodules section.
 
 ## Embedded repositories
 
@@ -516,9 +519,9 @@ git-status(1), Untracked files and porcelain output; git-add(1), embedded
 repositories; gitignore(5), directory patterns. Behavior was measured against
 the pinned Git executable without consulting implementation source.
 
-## Pack writing and inspection (vc13)
+## Pack writing and inspection (den#34)
 
-`pack.encode_delta(before, after)` is vc04's original matcher extracted unchanged
+`pack.encode_delta(before, after)` is the diff work's original matcher extracted unchanged
 from `diffbinary`; both binary patches and pack construction call this one
 encoder. It returns owned instruction bytes with `DeltaErrors = {invalid, limit}`
 and a 16-MiB input cap. The existing `apply_delta` independently decodes them.
@@ -534,7 +537,7 @@ The generated idx-v2 uses 31-bit offsets because the output cap is below 2 GiB;
 the existing reader still accepts independently tested 64-bit offset tables.
 
 `pack.install(gitdir, encoded)` writes an exclusive temporary pack/idx pair in
-`objects/pack`, syncs both, and validates every object through vc09's unchanged
+`objects/pack`, syncs both, and validates every object through the pack-reading work's unchanged
 reader before renaming pack then idx and syncing the directory. Existing pairs
 are verified rather than overwritten. `install_injected` exposes explicit
 write/sync/rename/directory-sync failures for tests, never an environment switch.
@@ -569,7 +572,7 @@ both require parity. Bitmaps, multi-pack-index, cruft packs,
 .keep policy and pack-objects thin/stdout or nondefault window/depth forms remain named.
 
 The writer gate uses 61 source fixtures (16 original, similarity, den-origin,
-34 vc09 packed, six vc12 stash/notes and three larger vc14 repetitive/binary/mixed
+34 packed (den#26), six stash/notes (den#32) and three larger repetitive/binary/mixed (den#37)
 sets), each in none/OFS/REF modes. Per native
 and release tier it validates 15,207 objects across 183 pairs. Complete process
 captures retain both tools' states; command and refusal counts are derived from
@@ -581,7 +584,7 @@ headroom. No-delta mode is also gated at 1.5 against Git explicitly given
 fifty-link chain complement bounded actual-checked delta units. Component counts
 are separate from the inherited gauntlet's counts.
 
-## Housekeeping and validator (vc14)
+## Housekeeping and validator (den#37)
 
 `packcmd.reachable(repo)` returns an owned typed closure from refs, HEAD, reflogs
 and index entries/cache trees. It reuses the existing tree/header/ref/index/reflog
@@ -626,11 +629,12 @@ named unreachable-retirement refusals, 41 exact immutable fsck rows, three graph
 metadata clients, closure and recovery clients, and six actual-checked parser
 groups per native/release tier. Full captures include every file and mode.
 Housekeeping compares canonical objects, per-pack membership and validated pairs
-under R4c; compressed loose bytes follow R-vc00-2, and optional reverse-index
+under R4c; compressed loose bytes compare by raw bytes and oid with
+interoperable compression, and optional reverse-index
 representation is retained in captures rather than treated as pack-byte parity.
 All nonrepresentation paths remain exact. M4 is not complete.
 
-## Blame attribution (vc11)
+## Blame attribution (den#30)
 
 `blamerange.selection(count, ranges, raw_path)` is pure numeric range syntax;
 regex/function ranges are named refusals. `difftext.comparison` supplies the
@@ -670,7 +674,7 @@ rows per mode are separate non-parity captures. A bounded actual-checked program
 covers ranges and shared correspondence. No index/object/ref/reflog is written.
 Pack housekeeping and inherited M2/M3 boundaries remain open.
 
-## Stash and notes (vc12)
+## Stash and notes (den#32)
 
 `stashlog` and `notestree` are pure layers with an actual-checked program.
 `stashlog.Record {before, after, rest}` owns one stored reflog record;
@@ -678,7 +682,7 @@ Pack housekeeping and inherited M2/M3 boundaries remain open.
 n)` is the measured drop rewrite (the following record takes the removed one's
 old id), `line`, `message` and `render` produce stored and `stash list` bytes.
 `notestree.Note {object, blob}` sets stay sorted by object hex; `insert`,
-`find`, `with_note`, `fanout` (R-vc12-2: flat until all sixteen first-hex-digit
+`find`, `with_note`, `fanout` (flat until all sixteen first-hex-digit
 groups hold two notes, two-hex directories after, more than sixteen notes in
 one directory refuses) and `display` (the measured history block) are pure.
 
@@ -719,12 +723,12 @@ The original surface census was measured on wolf 0.2.35 (`cf0c13d3`), bundled
 std `2386522e`, Ubuntu 24.04 on a Linux x86-64 host's CPUs 12–15. M1/M2 implementation
 measurements use another Linux x86-64 host's CPUs 0–5; diff uses CPUs 6–11 with the same pinned toolchain/container. “Checked” below means the observation's
 `verdict` from `wolf conform-run --checked --json`, never its process status
-(which is 0 even for a static rejection). Full logs are tracked under
-`notes/vc00-evidence/probes/`.
+(which is 0 even for a static rejection). Full logs are kept in the history at
+commit 3281f37.
 
 | Need | Exact surface; measured verdict | Witness / disposition |
 |---|---|---|
-| SHA-1 / SHA-256 | `hash.new1/update1/final1/sum1`, SHA-1 rounds from boreutils; `std.x.crypto.sha2.sum256`, exposed as `hash.sum256` | `hash`, `src/hash_test.lu`: empty, abc and 56-byte standard answers plus five streaming splits on native + checked; provenance correction R-vc00-1 |
+| SHA-1 / SHA-256 | `hash.new1/update1/final1/sum1`, SHA-1 rounds from boreutils; `std.x.crypto.sha2.sum256`, exposed as `hash.sum256` | `hash`, `src/hash_test.lu`: empty, abc and 56-byte standard answers plus five streaming splits on native + checked; SHA-1 provenance corrected (below) |
 | zlib inflate/deflate | `src/zlib`: original RFC 1950/1951 codec, levels 0/1/-1 | Four checked programs pass; native/release independent zlib and Git interop. No `std.compress` dependency or FFI |
 | Files / metadata | `fs_fstat_record` returns all 20 words, with `have=1048575` here. ctime_s/ns [16/17], mtime_s/ns [14/15], dev [9], ino [10], mode [4], uid [6], gid [7], size [1] | `stat`: native + checked. mtime exactly 1700000001.987654321; size 6. Mode is permission bits only: construct Git's type bits from kind. Index words truncate to 32 bits, without a trapping signed cast |
 | File operations | `std.fs.create_new_with_mode`, `move_file`, `sync`, `sync_dir`, `symlink`, `read_link`, `lstat`, `realpath`, `entries`; builtin `fs_lock/unlock` | `files`: native + checked, exclusive creation, sync/rename, lock/unlock and symlink round trip. Unix advisory locks are not Git's `.lock`-file protocol; use exclusive create for that |
@@ -732,7 +736,7 @@ measurements use another Linux x86-64 host's CPUs 0–5; diff uses CPUs 6–11 w
 | Non-UTF-8 paths | `std.fs.entries`/read_link preserve bytes, but path arguments are `str`; `str_from_utf8([255])` raises utf8 | `paths`: native + checked. wolf-lang#687/#912. Partial surface, not a byte-path API; unsupported input remains named, never silently transcoded |
 | Processes / pipes | `os_pipe`, `os_spawn_fds`, `os_wait`; std.process's pipe, set_stdin/set_stdout/start/wait wrappers | `process`: native + checked, bytes “both ways”, wait 7; no host process targeted. Spawn helper is lane-owned shell text |
 | TCP | `std.net.connect/listen_with/port/accept/read_bytes/write_bytes/set_deadline/close` (`listen` is the simple wrapper) | `tcp`: native + checked, loopback ephemeral port, binary 00 ff 0a round trip in both directions |
-| TLS | `std.x.tls.client.begin/complete/read/write/close`, explicit concatenated DER roots and caller entropy; TLS 1.3 ChaCha20/X25519 profile | `tls`: native local OpenSSL handshake + 3,853 application bytes; GitHub:443 returns unsupported_alg with system roots. Actual checked verdict is unsupported (step budget exhausted during mem), not a handshake. No blanket “TLS absent” claim. vc22, std `d4a4d4c`: RSA, RSA-PSS and P-256/P-384 chains validate to a supplied root set, and github.com:443 completes with a distribution's roots |
+| TLS | `std.x.tls.client.begin/complete/read/write/close`, explicit concatenated DER roots and caller entropy; TLS 1.3 ChaCha20/X25519 profile | `tls`: native local OpenSSL handshake + 3,853 application bytes; GitHub:443 returns unsupported_alg with system roots. Actual checked verdict is unsupported (step budget exhausted during mem), not a handshake. No blanket “TLS absent” claim. den#65, std `d4a4d4c`: RSA, RSA-PSS and P-256/P-384 chains validate to a supplied root set, and github.com:443 completes with a distribution's roots |
 | Dates | `std.time.local`, `std.time.format` (both files are one module), format `%a %b %e %H:%M:%S %Y %z` | `time`: native + checked: Tue Nov 14 22:13:20 2023 +0000. Offset is explicit; zone names not inferred |
 | Terminal / pager | `os_isatty`, `std.term.group`; term mode/size APIs exist | `term`: native + checked under redirected streams; pinned pager is cat, colour off. No interactive TTY session claimed |
 | Regex | No `std.regex` | `regex`: E0301 native + checked; existing wolf-std#99. Vendor scent only when log --grep/-G needs it |
@@ -747,9 +751,9 @@ only the older three-field wrapper; using its name instead of the full
 builtin would throw away available information. The table deliberately
 separates standard-library wrappers from language builtins.
 
-### Gaps to send upstream (not filed by this lane)
+### Gaps to send upstream (not filed from here)
 
-- wolf-std (resolved by its public-PKI client at `d4a4d4c`, pinned in vc22): the TLS client could not complete the observed GitHub chain;
+- wolf-std (resolved by its public-PKI client at `d4a4d4c`, pinned in den#65): the TLS client could not complete the observed GitHub chain;
   `tls-github-native.log` returns `complete=unsupported_alg`, with explicit
   system roots. The deterministic local RSA-signed certificate reproduces
   `complete=unsupported_alg` (`tls-local-rsa-native.log`); an Ed25519 local
@@ -780,7 +784,7 @@ pub fn adler32(src: List[byte]) -> int
 
 The encoder's three-tag row has a public name to satisfy W0602 at the pinned
 compiler; its set is unchanged from the adopted API. Limits are inclusive
-(adopted R-vc01-1 A): output exactly at the cap succeeds; another byte
+(adopted): output exactly at the cap succeeds; another byte
 is `limit`; a negative cap is `invalid`. Input is read-only, output owns its
 storage, and no source list is retained. `consumed` counts bytes, including
 partial final-byte padding and, for `inflate`, the framing/checksum. Raw
@@ -814,17 +818,17 @@ corpus ratios are <=1.0068, below the 1.25 stop. Fixed-only output exceeded the
 bar on repeated-zero/text fixtures; preserved evidence drove dynamic selection.
 README has measured 100-MB throughput/memory; evidence holds every raw run.
 
-vc02 uses `deflate(raw, 1, cap)`, validates its own object header, and refuses
+The object store (den#6) uses `deflate(raw, 1, cap)`, validates its own object header, and refuses
 other compression levels by name until implemented. It must check the raw
 object oid independently of the codec's Adler check. No API signature change
 is needed beyond referring to the equivalent `DeflateErrors` alias.
 
 ### Settled M0 decisions
 
-- R-vc00-1: SHA-1 provenance is boreutils b603bb8 as formatted at f87dc76.
-- R-vc00-2: loose streams compare by raw bytes/oid and valid interoperable
+- SHA-1 provenance is boreutils b603bb8 as formatted at f87dc76.
+- Loose streams compare by raw bytes/oid and valid interoperable
   compression, with measured sizes. Other on-disk artifacts stay exact.
-- R-vc00-3: fetch/ls-refs use protocol v2; push uses receive-pack framing.
+- Fetch/ls-refs use protocol v2; push uses receive-pack framing.
 
 ## Harness, evidence and CI
 
@@ -845,9 +849,9 @@ requirements: 183 parity / 6 named not-yet / 1 version-shape. Final measured
 counts remain bound to the corresponding gate captures.
 Implemented diff and edited-rename cases require parity and cannot regress to
 a named refusal unnoticed. Generated component matrices remain separately
-counted. Historical vc03 counts and 636 stat-proof rows are retained in
-`notes/vc03-evidence/final-counts.json`; current gate evidence is under
-`notes/vc04-evidence/` and the CI artifact's `target/runs/vc04-evidence/`.
+counted. Historical index-and-worktree counts and 636 stat-proof rows are kept
+in the history at commit 3281f37; current gate evidence is in the CI artifact's
+`target/runs/vc04-evidence/`.
 
 `tools/oracle --filter TEXT` rejects an empty selection; `--strict` rejects
 named not-yet results. The normal gate distinguishes those from parity and
@@ -884,9 +888,9 @@ format checking, corpus reproducibility and the static archive checks.
 `wolf-toolchain.toml` and `den-oracle.toml` retain archive, source and container
 pins. At the 0.2.44 pin (2026-12-04) two release-API reads of wolf's release
 agree on asset IDs, names and digests, its tag resolves to the pinned commit,
-and every pinned archive hashes to its digest (`notes/pins-0.2.44/`); lupin
-0.1.63's two reads and tag are from the 0.2.41 pin (`notes/pins-0.2.41/`); at 0.2.35
-the reads are in `notes/vc03-evidence/{wolf,lupin}-release-read-{1,2}.json`.
+and every pinned archive hashes to its digest (the reads and tag object are in
+`notes/pins-0.2.44/`); lupin 0.1.63's two reads and tag are from the 0.2.41 pin,
+and the 0.2.35 reads, both kept in the history at commit 3281f37.
 These are input identities, not test verdicts.
 
 | Linux x86-64 archive | Release asset ID | SHA-256 |
@@ -966,7 +970,7 @@ date/message parsing have their own APIs below. `object.resolve` is a legacy
 low-level name helper; command expressions use `revision` below. No production
 Git/shell dependency exists.
 
-## Packed storage boundary (vc09)
+## Packed storage boundary (den#26)
 
 `pack.Body {kind, data}` is owned. `read_object(gitdir, full_name, cap)` and
 `prefix(gitdir, prefix)` are the adapter's pack-side operations; callers should
@@ -994,7 +998,7 @@ memory measurements.
 
 File reads and pack hashing use reclaimed 64-KiB offset windows. Index bytes are
 bounded at 16 MiB/400,000 entries; inflated entries and bodies at
-`object_limit()`, 512 MiB since vc23 (it was 16 MiB); compressed entries at that
+`object_limit()`, 512 MiB since den#67 (it was 16 MiB); compressed entries at that
 plus a sixteenth and 64 KiB. Reconstruction charges cumulative encoded,
 inflated and target sizes against three objects' worth and allows 64 delta links. These are
 payload accounting bounds, not peak-RSS guarantees: owned copies and codec
@@ -1074,7 +1078,7 @@ The stat comparison canonicalizes **exactly six words**: ctime seconds and
 nanoseconds, mtime seconds and nanoseconds, dev and ino. Each word must first
 match the corresponding tool's own worktree lstat. Mode, uid, gid and size are
 always compared byte for byte between the tools. All ten words remain recorded.
-This adopted R-vc03-3 policy handles --chmod without a wildcard or invented
+This adopted stat-proof policy handles --chmod without a wildcard or invented
 physical-mode proof. `tools/index-proof.py` binds proof rows to entry path,
 stage and original stat words; a recomputed checksum cannot excuse corruption.
 Original checksums are verified first. Only the canonical comparison copy's
@@ -1302,7 +1306,7 @@ even when a hash collision yields a 100-percent content score. The pairer is
 bounded at 2,000 candidates per side and body scoring at 1,000,000,000 bytes per
 file. A summary counts each pair with `difftext.counts`, in a region of its own.
 
-vc05 should reuse lossless object headers, `head`, `flatten_tree`, owned rows and
+History (den#17) should reuse lossless object headers, `head`, `flatten_tree`, owned rows and
 the new pure diff consumer API below. `diff.collect`/`render` never refresh the
 index; the CLI's separately measured optional refresh must not be imported into
 log/show. Revision walking and pretty-history policy remain independent.
@@ -1341,7 +1345,7 @@ subsections); entries marked refusal controls do not imply feature support:
 The generic --get command can retrieve any well-formed key; this is not a claim
 that every Git option affects den. Environment identity/date overrides and
 EMAIL/EDITOR/VISUAL/TZ are resolved by the commit command, not the pure format
-module (TZ through `commit.local_zone`, vc23). User hooks/editors are never executed.
+module (TZ through `commit.local_zone`, den#84). User hooks/editors are never executed.
 
 ### Checked-machine and compiler limits
 
@@ -1359,12 +1363,12 @@ wolf-lang#927 tracks a native compiler gap when copying a lent str.bytes()
 read parameter into a returned value. `probes/index-view-direct` refuses with
 build exit 4, while `probes/index-view-bound` builds; both actual-checked probes
 exit(0). Explicit byte materialization at owned-return boundaries is the narrow
-workaround. `notes/vc03-evidence/index-view.log` retains the diagnostics; this is
+workaround. The diagnostics are kept in the history at commit 3281f37; this is
 not evidence that every native copy is broken or a substitute for checked
 verification.
 
 
-## Diff consumer boundaries (vc04)
+## Diff consumer boundaries (den#12)
 
 The pure similarity API remains independent of filesystem and presentation:
 
@@ -1441,13 +1445,13 @@ two agree.
 Its default boundary ranking matches 676/684 measured hunk outputs; the oracle
 changes output in 56/684 when its indent heuristic is disabled. The remaining
 seeded-21/seeded-116 cases at four context widths are fixed full-input/output
-records in `tests/review/diff-hunks.json` (proposed R-vc04-3). Every generated
+records in `tests/review/diff-hunks.json` (a proposed difference). Every generated
 patch, including those eight records, is independently applied forward and
 reverse to reconstruct exact bytes. These eight are not parity passes.
 
 `diffbinary.patch` returns the complete `GIT binary patch` body, not ordinary
-headers, with errors invalid/limit and 16-MiB input bounds. R-vc04-4 was refined
-by the coordinator by analogy to R4c: literal/delta selection and delta payload
+headers, with errors invalid/limit and 16-MiB input bounds. The binary-patch rule
+was refined by analogy to R4c: literal/delta selection and delta payload
 lengths belong to the representation; literal target lengths, blob sizes/OIDs,
 framing and forward/reverse application are checked independently. The original
 corpus is 55/150 byte-identical; the expanded corpus is 154/250, with 96 fixed
@@ -1487,7 +1491,7 @@ Only `run` performs documented `diff.autoRefreshIndex` work: a selected stale
 but content-equal entry triggers refresh of all unchanged entries. Foreign
 index locks suppress it silently; cached/two-object forms do not refresh.
 Disabling auto-refresh also preserves Git's stat-only name-list behavior.
-The matrix uses R-vc03-3's six-word per-file proof, never a wildcard index
+The matrix uses the adopted six-word per-file stat proof, never a wildcard index
 normalization. Pure collect/render is exercised from `probes/diff-client`.
 
 All component checks are mandatory in `tools/gate`. New captures are collected
@@ -1505,7 +1509,7 @@ Per-file patch/count scratch is reclaimed by explicit regions; this is a
 bounded whole-file implementation, not a streaming-memory benchmark claim.
 
 
-## History consumers (vc05)
+## History consumers (den#17)
 
 `walk.Commit` owns its OID, tree OID, ordered parent OIDs, lossless
 `object.Headers`, committer timestamp and encoded input size. `walk.parse`
@@ -1519,7 +1523,7 @@ No index, ref or reflog is written.
 
 `pretty.date`, `shown`, `person`, `identity_time`, `message`, `render` and
 `user_format` are presentation boundaries (identities: see "Identities as Git
-reads them (vc26)").
+reads them (den#75)").
 Raw objects remain unchanged. The renderer receives caller-computed unique
 abbreviations (commit, then ordered parents), checks their prefixes, and uses
 `commit.subject` for human one-line summaries, not `commit.reflog_subject`.
@@ -1550,12 +1554,12 @@ binary representation policy remain unchanged and are not history parity.
 
 Remaining M2 surfaces: show revision limiting, history
 path simplification, graph/topological order, custom pretty formats beyond
-vc26's placeholders,
+den#75's placeholders,
 relative/human dates and non-UTC local zones. ASCII tab rendering is supported;
 non-ASCII prefixes before tabs require a future display-width surface. Revision grammar is shared below; these remaining display/path limits do not
 complete M2 merely because the bounded history matrix passes.
 
-## Refs and branch transitions (vc06)
+## Refs and branch transitions (den#20)
 
 `refs.Packed {name, id, peeled}` owns a full ref name, the actual target OID and
 zero or one peeled OID. Peeling metadata does not replace an annotated tag's
@@ -1604,12 +1608,12 @@ measured attempts, and its failures can be diagnostics on a successful command.
 Revision inputs share `revsyntax` and `revision`, including required pseudorefs,
 ordered ancestry/peels, literal tree paths and numeric/previous-checkout selectors.
 Single-object consumers reject set operands by name. Tracking configuration
-(beyond an existing upstream, which checkout, switch and reset accept since vc25),
+(beyond an existing upstream, which checkout, switch and reset accept since den#77),
 list glob patterns, orphan branches,
 overlapping rename paths, merge-mode checkout, tag editors/signing/stdin and
 reflog management commands remain outside the bounded surface. Tree transitions
 refuse unmerged/flagged indices; a gitlink transitions as its directory without
-entering the submodule (vc25); checkout during an in-progress
+entering the submodule (den#77); checkout during an in-progress
 operation is a named refusal. Switch and soft reset have measured in-progress
 safety errors. None of these limits completes M2 or the remaining M3 rows.
 
@@ -1621,7 +1625,7 @@ The original oracle build failed at the non-CI mount `/work`; the identical
 image at `/work/den` reproduced the existing binary pin. The default build path
 is therefore part of the reproducible input contract.
 
-## Merge boundaries (vc07)
+## Merge boundaries (den#22)
 
 `mergebase.Node {id, parents}` is an owned, caller-validated commit DAG.
 `ancestor(nodes, older, newer, cap)` checks reachability; `bases(nodes, left,
@@ -1692,7 +1696,7 @@ contexts plus 96 binary representations are unchanged. Revert sequences and
 mainline selection and the recursive/rename/alignment limits above remain
 follow-on work; a green bounded merge matrix does not complete M3.
 
-## Replay and durable progress (vc08)
+## Replay and durable progress (den#24)
 
 `sequencer.Step {name, subject}` owns a lowercase full/prefix SHA-1 name and a
 single physical subject line. `parse(data)` accepts pick records and comments;
@@ -1748,7 +1752,7 @@ recovery are not closed by this lane. Replay uses the shared single-object
 revision evaluator; replay range selection remains a named refusal.
 M2 editor/combined-show/history limits and all diff exceptions remain open.
 
-## Shared revision grammar (vc10)
+## Shared revision grammar (den#28)
 
 `revsyntax` is pure and repository-independent. `Expression {kind, left, right}`
 owns its atoms. Each `Atom {source, base, selector, steps, has_path, path}` owns
@@ -1807,7 +1811,7 @@ is the distinct diff interpretation, requiring one best base for three-dot.
 | Consumer | Objects and selectors | Commit sets |
 |---|---|---|
 | log | Shared atoms; commit-ish prefix preference | Multiple inclusions, `^REV`, two-/three-dot; count/skip after exclusion |
-| show | Each explicit operand is one shared atom, including literal paths | Named refusal; show limiting remains separate (combined merge display: vc18) |
+| show | Each explicit operand is one shared atom, including literal paths | Named refusal; show limiting remains separate (combined merge display: den#64) |
 | diff CLI | Shared atoms; normalized endpoint pairs | Standalone dotted endpoints only; mixed range operands and multiple bases refuse |
 | branch/tag/reset/switch/branch checkout | Shared single-object resolution; previous-checkout branch spelling where applicable | Named refusal; switch's branch-only mode retains its branch restriction |
 | restore --source | Shared tree-ish atom | Named refusal; explicit path operands remain the worktree layer |
@@ -1835,7 +1839,7 @@ Expanded refs (632 exact / 17 named), merge (132 / 12) and replay (96 / 20)
 matrices run on both native tiers and again over packed fixture copies. No history
 read calls `index.write_tree`; no new production subprocess dependency exists.
 
-vc24 (den#69): `reflog` resolves `@{upstream}`/`@{u}` (any case) through
+den#69: `reflog` resolves `@{upstream}`/`@{u}` (any case) through
 `upstream_of`: the current or named branch's `branch.<b>.remote` and `.merge`
 mapped by `tracking_reference`, or the merge ref itself for remote `.`, with
 Git's refusals (`no upstream configured for branch`, `HEAD does not point to a
@@ -1844,7 +1848,7 @@ upstream as not found. `short_name` is `tracking_name` made public. `revparse`
 (the root package) is `rev-parse`'s command edge over `revision.evaluate`;
 `repository.discover` honours `GIT_CEILING_DIRECTORIES`.
 
-## Identities as Git reads them (vc26)
+## Identities as Git reads them (den#75)
 
 An author, committer or tagger line is kept as its stored bytes and split the
 way the pinned Git's readers split it, never re-spelled; reading an object

@@ -69,7 +69,7 @@ pub struct FileState {
     data: List[byte],
     stat: List[int],
     kind: int,
-    /// A gitlink's submodule worktree (vc25): 1 modified content, 2 untracked.
+    /// A gitlink's submodule worktree (den#77): 1 modified content, 2 untracked.
     dirt: int,
 }
 
@@ -81,7 +81,7 @@ pub struct StatusRow {
     y: str,
     ignored: bool,
     untracked: bool,
-    /// An unstaged gitlink change (vc25): 1 new commits, 2 modified content,
+    /// An unstaged gitlink change (den#77): 1 new commits, 2 modified content,
     /// 4 untracked content, as git-status(1) reports a submodule.
     sub: int,
 }
