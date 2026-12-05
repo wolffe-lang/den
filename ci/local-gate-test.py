@@ -2,9 +2,10 @@
 """Local-gate wiring proofs (stdlib only).
 
 Prediction: unlabelled PRs execute one cheap plan/legs job; ci/full-matrix
-PRs retain the original full tier. Module-only pushes trigger nothing,
-shared-path pushes retain the original full tier. Nightly/release work is
-byte-for-byte preserved apart from event gates that are true for those events.
+PRs retain the original required full tier, while the nonblocking macOS field
+job stays off PRs. Module-only pushes trigger nothing, shared-path pushes retain
+the original full tier. Nightly/release commands are preserved apart from
+explicit selector and observation wiring.
 """
 import fnmatch
 import json
@@ -120,6 +121,10 @@ class Gate(unittest.TestCase):
         for job, body in b.items():
             if job in (root, "nightly-red"):
                 continue
+            if job == "macos":
+                self.assertIn("if: ${{ github.event_name != 'pull_request' && contains(fromJSON(needs.plan.outputs.jobs || '[]'), 'macos') }}", body)
+                self.assertFalse(expression("github.event_name != 'pull_request'", "pull_request"))
+                continue
             self.assertIn("    if: ${{ (" + GATE + ")", body, job)
             self.assertFalse(expression(GATE, "pull_request"), job)
         original_steps = len(re.findall(r"^      - ", BASE["workflows"]["ci.yml"][root], re.M))
@@ -156,7 +161,9 @@ class Gate(unittest.TestCase):
                 for key in BASE["full"]:
                     self.assertEqual(actual[key], BASE["full"][key], (label, key))
             for job, body in blocks(text).items():
-                if job not in (BASE["root"], "nightly-red"):
+                if job == "macos":
+                    self.assertIn("if: ${{ github.event_name != 'pull_request' && contains(fromJSON(needs.plan.outputs.jobs || '[]'), 'macos') }}", body)
+                elif job not in (BASE["root"], "nightly-red"):
                     self.assertIn("    if: ${{ (" + GATE + ")", body, job)
 
     def test_off_cross_cutting_push_runs_nothing(self):
@@ -216,6 +223,14 @@ class Gate(unittest.TestCase):
                 new = new.replace(cheap, "")
                 # New wiring proof steps add coverage, not replacement commands.
                 new = new.replace("      - name: local gate wiring proof\n        run: python3 -I ci/local-gate-test.py\n", "")
+                new = new.replace("      - run: python3 -I ci/macos-selector-test.py\n", "")
+                if name == "ci.yml" and job == "macos":
+                    selected = "    if: ${{ github.event_name != 'pull_request' && contains(fromJSON(needs.plan.outputs.jobs || '[]'), 'macos') }}\n"
+                    self.assertIn(selected, new)
+                    self.assertTrue(all(expression("github.event_name != 'pull_request'", e) for e in ("push", "schedule", "workflow_dispatch")))
+                    new = new.replace(selected, "    if: contains(fromJSON(needs.plan.outputs.jobs || '[]'), 'macos')\n")
+                    new = new.replace("        id: checkout\n", "")
+                    new = new.replace("checkout=${{ steps.checkout.outcome }} git=${{ steps.git.outcome }} field=${{ steps.field.outcome }}", "${{ steps.git.outcome }} ${{ steps.field.outcome }}")
                 self.assertEqual(new, old, (name, job))
         for event in ("schedule", "workflow_dispatch", "push"):
             self.assertTrue(expression(GATE, event))
