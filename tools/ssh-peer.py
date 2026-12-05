@@ -33,7 +33,17 @@ def owned_root(root, lane):
     return resolved
 
 
+def core_lock():
+    """The peer's CPU-slot lock files are DEN_SSH_CORE_LOCK-<slot>.lock: an absolute
+    path prefix the operator names, shared with whatever else uses those cores."""
+    lock = os.environ.get('DEN_SSH_CORE_LOCK', '')
+    if not lock or not os.path.isabs(lock):
+        raise ValueError('ssh peer core lock: DEN_SSH_CORE_LOCK must be an absolute path prefix')
+    return lock
+
+
 def install(root, git, slot, lane='vc16'):
+    lock = core_lock()
     root, git = owned_root(root, lane), git.resolve()
     assert slot in ('4-7', '8-11')
     assert hashlib.sha256(git.read_bytes()).hexdigest() == PIN
@@ -75,7 +85,7 @@ def install(root, git, slot, lane='vc16'):
         "path=root/'active-reservation.json'\npath.write_text(json.dumps(state))\nprint(json.dumps(dict(ready=True,**state)),flush=True)\n" +
         "try:\n while sys.stdin.buffer.read(4096):pass\nfinally:\n if path.exists() and json.loads(path.read_text()).get('token')==token:path.unlink()\n")
     reserve = '#!/usr/bin/env bash\nset -eu\nexport TMPDIR=' + shlex.quote(str(root / 'tmp')) + '\n'
-    reserve += 'exec flock -w 21600 ' + shlex.quote(str(Path.home() / ('lanes/kasumi-cores-' + slot + '.lock'))) + ' timeout --foreground 7000 taskset -c ' + slot + ' python3 -I ' + shlex.quote(str(holder)) + '\n'
+    reserve += 'exec flock -w 21600 ' + shlex.quote(lock + '-' + slot + '.lock') + ' timeout --foreground 7000 taskset -c ' + slot + ' python3 -I ' + shlex.quote(str(holder)) + '\n'
     path = root / 'bin/reserve'
     path.write_text(reserve)
     path.chmod(0o755)
