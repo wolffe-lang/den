@@ -10,9 +10,9 @@ use repository
 // explicitly tests the caller's index bypass; omission is --no-index behavior.
 error ProbeErrors = {invalid, denied, io, limit, Unsupported(str), not_found, exists, unsupported}
 
-// R-vc03-4 A: the measured verbose command reports a matched negation as
+// Adopted: the measured verbose command reports a matched negation as
 // status 0, despite EXIT STATUS prose saying "ignored". Plain mode reports 1.
-// Witnesses: ignore-oracle-initial.json (!file), tools/vc03-behavior.py.
+// Witnesses: the initial ignore capture (!file), tools/vc03-behavior.py.
 fn result_status(result: ignore.Match, verbose: bool) -> int {
     let selected = if verbose then result.matched else result.ignored
     if selected then 0 else 1
