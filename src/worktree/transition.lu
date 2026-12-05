@@ -110,7 +110,7 @@ fn transition_path(
     var prior = List[index.Entry]()
     if at >= 0 { (mut prior).push(copy previous.entries[at]) }
     var entry = cached_entry(desired, prior)
-    // A gitlink (vc25): its directory is made when missing, never entered;
+    // A gitlink (den#77): its directory is made when missing, never entered;
     // the entry takes the directory's lstat, as the pinned Git's clone does.
     if desired.mode == 0o160000 {
         if mode == "mixed" { return entry }
@@ -122,11 +122,11 @@ fn transition_path(
         if record[0] != 1 { return Unsupported("submodule path {text(path)?} is not a directory") }
         if prior.len == 1 && same_entry(prior[0], desired) && prior[0].stat[0] != 0 { return entry }
         // A gitlink moved over its existing directory, by a reset or a
-        // checkout, keeps no stat, as Git's does (vc25 work rows); only a
+        // checkout, keeps no stat, as Git's does (submodule work rows); only a
         // directory made here takes its lstat.
         if existed { return entry }
         // So does one whose submodule a recursing command fills right after
-        // (vc25 recurse rows): only a clone's checkout keeps the lstat.
+        // (submodule recurse rows): only a clone's checkout keeps the lstat.
         if (env_get("DEN_SUBMODULE_RECURSING") else "") == "1" { return entry }
         return index.entry_from_directory(record, path, desired.id, 0, 0)?
     }
@@ -287,7 +287,7 @@ fn transition_staged(
     value.extensions = [index.Extension { signature: "TREE", data: copy cache[0] }]
     // A staged change kept through a switch, to a gitlink or a file, an
     // addition or a removal, leaves its trees invalid, as Git's does
-    // (vc25 work and report rows).
+    // (submodule work and report rows).
     for path in stale {
         value = index.invalidate_tree(value, path)?
     }
@@ -536,7 +536,7 @@ fn prepare(
                 continue
             }
             // A submodule's own worktree never blocks a superproject switch
-            // (vc25 probe 1, co-old): only its staged gitlink can.
+            // (submodule probe 1, co-old): only its staged gitlink can.
             let clean = disk < 0 ||
                 at >= 0 && indexed[at].mode == 0o160000 ||
                 at >= 0 &&
@@ -594,7 +594,7 @@ fn prepare(
             }
         }
         var crlf = false, binary = false
-        // One blob at a time (vc23): a clone's checkout holds one file's
+        // One blob at a time (den#67): a clone's checkout holds one file's
         // body, never the whole worktree's.
         region verify {
             let data = planned_object(reader, entry.id, supplied, 1000000000) else |e| match e {
@@ -705,7 +705,7 @@ fn prepare(
         if keep[text(path)?] else false {
             if at >= 0 {
                 var entry = copy previous.entries[at]
-                // An unchanged gitlink keeps its entry, stat and all (vc25).
+                // An unchanged gitlink keeps its entry, stat and all (den#77).
                 if entry.stat[6] == 0o160000 { (mut entries).push(entry); continue }
                 let disk = file_at(snapshot.files, path)
                 if disk >= 0 &&
@@ -1069,7 +1069,7 @@ fn remove_in_way(ctx: Context, path: List[byte]) -> () ! WorkErrors {
 }
 
 // A disappearing gitlink's directory goes only when empty; a populated one
-// stays with Git's warning (vc25 probe 2, co-remove).
+// stays with Git's warning (submodule probe 2, co-remove).
 fn remove_gitlink_directory(ctx: Context, path: List[byte]) -> () ! WorkErrors {
     let full = absolute(ctx, path)?
     let record = fs_lstat(full) else |e| match e {

@@ -1,7 +1,7 @@
 //! member: false
 
-// vc25: relative submodule URLs, every case the pinned Git resolved in vc25's
-// probe 1 (notes/vc25-evidence/oracle-probe-1.jsonl, steps *-rel-*), plus
+// Relative submodule URLs, every case the pinned Git resolved in the
+// first submodule probe (den#77, steps *-rel-*), plus
 // insteadOf, suspicious names and the layout's relative paths.
 use gitmodules
 use repository
@@ -291,8 +291,8 @@ fn name_rows() -> int {
     failed
 }
 
-// vc25: the line the pinned Git reports for each broken section header, and
-// the one header it takes (notes/vc25-evidence/config-header-lines.tsv). Left
+// The line the pinned Git reports for each broken section header, and
+// the one header it takes (measured with den#77). Left
 // out: a file that ends right after a section name, where Git reports the
 // next line and tools/config-test.py expects den's line (`[bad` is line 1).
 fn header_line(text: str) -> str {

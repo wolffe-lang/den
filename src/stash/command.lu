@@ -72,7 +72,7 @@ fn controls(ctx: worktree.Context) -> () ! commit.CommitErrors {
 }
 
 // Stashing and applying in a superproject are unmeasured: refused by name
-// while the index holds a gitlink (vc25).
+// while the index holds a gitlink (den#77).
 fn no_gitlinks(ctx: worktree.Context) -> () ! commit.CommitErrors {
     let _ = held_without_gitlinks(ctx)?
 }

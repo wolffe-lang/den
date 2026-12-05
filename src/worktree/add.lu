@@ -151,7 +151,7 @@ pub fn stage_paths_with_warnings(
 ) -> List[List[byte]] ! WorkErrors {
     validate_specs(paths)?
     let _ = index.serialize(value)?
-    // A path inside a submodule belongs to the submodule's own index (vc25
+    // A path inside a submodule belongs to the submodule's own index (den#77
     // work rows).
     for path in paths {
         for entry in value.entries {
@@ -397,7 +397,7 @@ pub fn stage_paths_with_warnings(
                 }
                 if file.mode == 0o160000 {
                     // A gitlink stages its submodule's HEAD and writes no object; an
-                    // unchanged one keeps its entry, stat and all (vc25 work rows).
+                    // unchanged one keeps its entry, stat and all (submodule work rows).
                     if prior.len == 1 &&
                         prior[0].stat[6] == 0o160000 &&
                         oid.equal(prior[0].id, file.id) {

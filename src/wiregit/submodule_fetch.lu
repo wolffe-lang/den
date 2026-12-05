@@ -1,7 +1,7 @@
 // A superproject's fetch recursing into its submodules, as git-fetch(1)'s
 // --recurse-submodules and git-config(1)'s fetch.recurseSubmodules and
 // submodule.<name>.fetchRecurseSubmodules describe it, held to the pinned Git
-// black-box (vc25's fetch rows): on demand by default, so a submodule is
+// black-box (the submodule fetch rows): on demand by default, so a submodule is
 // fetched only when a fetched superproject commit records a commit its own
 // repository lacks; `yes` fetches every submodule that has a repository; `no`
 // none. No implementation source consulted.

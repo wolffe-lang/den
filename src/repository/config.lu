@@ -125,7 +125,7 @@ fn config_header(text: str, start: int) -> (str, int) ! ConfigSyntaxErrors {
         section = "{name}.{sub}"
         // The closing quote takes "]" at once, no blank between. A newline
         // (or CRLF) or the end of the file in its place is counted as a line,
-        // as Git counts it (vc25, measured against the pinned Git).
+        // as Git counts it (den#77, measured against the pinned Git).
         if pos == text.len { return ConfigLine(config_line(text, pos) + 1) }
         if text.bytes()[pos] == 10 as byte { return ConfigLine(config_line(text, pos + 1)) }
         if text.bytes()[pos] == 13 as byte &&
@@ -254,7 +254,7 @@ pub fn parse_config(input: str) -> List[ConfigEntry] ! ConfigErrors {
 }
 
 /// Parse text that names its own file in a syntax diagnostic, as Git does
-/// for .gitmodules (vc25): `fatal: bad config line N in file FILE`.
+/// for .gitmodules (den#77): `fatal: bad config line N in file FILE`.
 pub fn parse_config_named(input: str, file: str) -> List[ConfigEntry] ! ConfigReadErrors {
     parse_config_at(input) else |e| match e {
         ConfigLine(line) => {

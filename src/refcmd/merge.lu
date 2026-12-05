@@ -183,7 +183,7 @@ struct TreePair { ours: oid.Oid, has_ours: bool, theirs: oid.Oid }
 // Git's checkout of a merge reads the result's trees where they differ from
 // HEAD's, HEAD's beside them, so a stored result tree that does not inflate,
 // or holds other bytes, is refused there, before HEAD or the work tree move
-// (contract 23, ruling 2). The write only checked that each tree exists; here
+// The write only checked that each tree exists; here
 // the result is read as that checkout reads it, each tree in a region of its
 // own, and a read that fails runs again outside, where its error leaves.
 fn read_changed_trees(
@@ -301,7 +301,7 @@ fn tree_objects(
     // merged tree are): each pack index is parsed once.
     let reader = object.reader_batch(ctx.repo)
     for file in files {
-        // A gitlink names its submodule's commit; no blob is written (vc25).
+        // A gitlink names its submodule's commit; no blob is written (den#77).
         // compared() deliberately omits unchanged bodies. Their ids already
         // name stored blobs; only supplied canonical bodies need publishing.
         if file.mode != 0o160000 && oid.equal(file.id, object.identify("blob", file.data)?) {
