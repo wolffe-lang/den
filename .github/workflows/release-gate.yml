@@ -80,6 +80,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 ci/tiers-test.py
+      - run: python3 -I ci/macos-selector-test.py
 
   linux:
     name: linux x86-64 (every gate)
@@ -119,12 +120,13 @@ jobs:
   macos:
     name: macOS Homebrew git field leg (nonblocking)
     needs: plan
-    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-matrix') || contains(github.event.pull_request.labels.*.name, 'ci') || contains(github.event.pull_request.labels.*.name, 'release-matrix')) && (contains(fromJSON(needs.plan.outputs.jobs || '[]'), 'macos')) }}
+    if: ${{ github.event_name != 'pull_request' && contains(fromJSON(needs.plan.outputs.jobs || '[]'), 'macos') }}
     runs-on: macos-latest
     timeout-minutes: 30
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
+        id: checkout
         timeout-minutes: 3
       - run: brew install git
         id: git
@@ -139,7 +141,7 @@ jobs:
       - name: record field result
         if: ${{ !cancelled() }}
         timeout-minutes: 1
-        run: echo 'Homebrew field result ${{ steps.git.outcome }} ${{ steps.field.outcome }}' >> "$GITHUB_STEP_SUMMARY"
+        run: echo 'Homebrew field result checkout=${{ steps.checkout.outcome }} git=${{ steps.git.outcome }} field=${{ steps.field.outcome }}' >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         timeout-minutes: 3
