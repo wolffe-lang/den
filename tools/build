@@ -13,8 +13,8 @@
 #              the shape PAX runs (pax's tools/mkpelt, lope's
 #              tools/mkstatic): wolf has no `--static`, so a `cc` that
 #              adds the flag is put first on PATH for the link. Build it
-#              on a baseline x86-64 glibc (the CI runner's Ubuntu, an
-#              Ubuntu container on kasumi), never on kasumi's CachyOS glibc.
+#              on a baseline x86-64 glibc (the CI runner's Ubuntu, or an Ubuntu
+#              container), never directly on a CachyOS host's newer glibc.
 # Every build denies warnings.
 set -eu
 DEN_ROOT=$(cd "$(dirname "$0")/.." && pwd)
