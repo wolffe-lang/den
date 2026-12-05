@@ -11,7 +11,7 @@ fn refused(base: http.Endpoint, location: str, expected: str) {
     assert(false, "http-redirect-accepted-invalid")
 }
 
-// R-vc22-4: gitprotocol-http(5) smart discovery may wrap a v2 advertisement in
+// gitprotocol-http(5) smart discovery may wrap a v2 advertisement in
 // the matching service banner and a flush; direct v2 stays accepted. Each row
 // reports by name so every red is visible, not only the first.
 fn advertised(data: List[byte], want: List[byte], row: str) -> bool {

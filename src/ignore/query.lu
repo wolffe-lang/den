@@ -90,7 +90,7 @@ fn append_file(
 /// resolves its lookup against the explicit worktree root, not the process cwd.
 /// Absolute, tilde-expanded and default paths retain their previous spelling.
 /// Measured Git 2.56.0: target/ignore-filesystem-full-v3.json, global-relative
-/// (the documented blanket absolute-source wording differs; R-vc03-6 A asked).
+/// (the documented blanket absolute-source wording differs; the measured behavior is followed).
 pub fn excludes_file(repo: repository.Repo) -> str ! IgnoreErrors {
     var configured = true
     var expanded = false

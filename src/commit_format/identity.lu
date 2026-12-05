@@ -8,7 +8,7 @@ pub struct Identity {
     date: Date,
 }
 
-// vc26, measured with the pinned Git: a byte Git trims from both ends of a
+// Measured with the pinned Git: a byte Git trims from both ends of a
 // name or email (whitespace and , : ; " \ ' < >); `.` is kept.
 fn ident_crud(b: byte) -> bool {
     b as int <= 32 ||
@@ -48,7 +48,7 @@ fn identity_part(input: str) -> str ! FormatErrors {
 /// (ident_clean). No fallback identity is inferred.
 pub fn make_identity(name: str, email: str, date: Date) -> Identity ! FormatErrors {
     let clean_name = identity_part(name)?
-    // vc26: Git writes an empty email (`<>`); an empty name it refuses, and
+    // Git writes an empty email (`<>`); an empty name it refuses, and
     // the commands name that refusal before they get here.
     let clean_email = ident_clean(email)?
     let _ = date_text(date)?

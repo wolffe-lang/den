@@ -41,7 +41,7 @@ fn heading(mut out: List[byte], data: List[byte], records: List[Line], before: i
 
 /// Unified hunk body from a minimal script. File headers are a caller concern.
 /// Context is 0..200,000. Equal-cost alignment differences are recorded by
-/// named R-vc04-3 witnesses; the default uses measured indent ranking.
+/// named equal-cost witnesses; the default uses measured indent ranking.
 pub fn hunks(
     before: List[byte],
     after: List[byte],

@@ -341,7 +341,7 @@ pub fn request(
     request_capped(mut c, method, target, service, body, 140000000)?
 }
 
-// vc23: streamed response bodies. A fetch response is read a pkt-line at a
+// Streamed response bodies. A fetch response is read a pkt-line at a
 // time, never whole, so a pack of any size crosses the connection's one
 // reused 64 KiB buffer. Framing checks are those of receive above.
 
@@ -349,7 +349,7 @@ pub fn request(
 pub struct Streamed { status: int, content_type: str, location: str, basic: bool }
 
 // The largest Content-Length or chunk a streamed body accepts: any size a
-// signed 64-bit count holds (R-vc23-1: no whole-body cap).
+// signed 64-bit count holds (no whole-body cap).
 fn stream_cap() -> int { 4611686018427387903 }
 
 fn stream_head(mut c: Connection) -> Head ! Errors {

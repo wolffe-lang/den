@@ -30,7 +30,7 @@ pub fn parse(id: oid.Oid, data: List[byte]) -> Commit ! worktree.WorkErrors {
             let parsed = oid.parse("sha1", text)?
             if field.key == "tree" { tree = parsed } else { (mut parents).push(parsed) }
         } else if field.key == "committer" {
-            // vc26: the committer date as Git reads it back; a date it
+            // The committer date as Git reads it back; a date it
             // cannot read, or above 9223372036854775807, orders as 0.
             let raw = commit_format.raw_identity(field.value)
             timestamp = if raw.dated && raw.fits then raw.seconds else 0

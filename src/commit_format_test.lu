@@ -52,8 +52,8 @@ fn shown_case(seconds: int, zone: int, style: str, text: str, fatal: str) -> () 
     assert(good)
 }
 
-// vc26: identities split and checked as the pinned Git reads them back
-// (notes/vc26-evidence/measured-base.txt), and dates shown as it shows them.
+// Identities split and checked as the pinned Git reads them back
+// (den#75's measured base), and dates shown as it shows them.
 fn raw_rows() -> () ! commit_format.FormatErrors {
     let full = "1700000000"
     raw_case(
@@ -358,7 +358,7 @@ fn main() -> int ! commit_format.FormatErrors {
         commit_format.identity_text(commit_format.make_identity("A", "a", expanded)?)? ==
             "A <a> 1 +10039",
     )
-    // vc23: a date read apart from its zone.
+    // A date read apart from its zone.
     for (input, seconds, offset, zoned, epoch) in [
         ("@1700000000", 1700000000, "", false, true),
         ("1700000000", 1700000000, "", false, true),
@@ -564,7 +564,7 @@ fn main() -> int ! commit_format.FormatErrors {
         copy ident
     }
     assert(pattern)
-    // vc26: Git writes an explicitly empty email (measured: --author='X <>').
+    // Git writes an explicitly empty email (measured: --author='X <>').
     assert(commit_format.parse_author("A <>", date)?.email == "")
     assert(commit_format.make_identity(",J. R.;", " <e>. ", date)?.name == "J. R.")
     assert(commit_format.make_identity(",J. R.;", " <e>. ", date)?.email == "e>.".replace(">", ""))

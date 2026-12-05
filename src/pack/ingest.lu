@@ -9,7 +9,7 @@ use hash
 use oid
 use zlib
 
-/// R-vc23-2: the largest object den indexes, reads or resolves: 512 MiB,
+/// The largest object den indexes, reads or resolves: 512 MiB,
 /// git-config(1)'s core.bigFileThreshold default.
 pub fn object_limit() -> int { 536870912 }
 
@@ -39,7 +39,7 @@ pub fn receive_begin(gitdir: str) -> Receiver ! PackErrors {
     Unsupported("pack temporary")
 }
 
-/// Append received pack bytes. R-vc23-1: there is no whole-pack cap; a failed
+/// Append received pack bytes. There is no whole-pack cap; a failed
 /// write (a full disk) refuses by name, and the caller removes the temporary.
 pub fn receive_write(mut r: Receiver, data: List[byte]) -> () ! PackErrors {
     if r.fd < 0 { return Unsupported("pack receiver closed") }

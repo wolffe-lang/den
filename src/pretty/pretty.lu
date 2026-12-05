@@ -34,7 +34,7 @@ pub fn date(seconds: int, zone: str, style: str) -> str ! worktree.WorkErrors {
     shown(seconds, zone_value(zone)?, style)?
 }
 
-/// vc26: Git's Author:, Commit: and Tagger: text of a split identity: the
+/// Git's Author:, Commit: and Tagger: text of a split identity: the
 /// stored name, a space, and the stored email in angle brackets.
 pub fn person(raw: commit_format.RawIdentity) -> List[byte] {
     var out = List[byte]()
@@ -137,7 +137,7 @@ pub fn render(
             return Unsupported("history message encoding")
         }
         if field.key != "author" && field.key != "committer" { continue }
-        // vc26: a line Git cannot split prints no lines at all.
+        // A line Git cannot split prints no lines at all.
         let raw = commit_format.raw_identity(field.value)
         if !raw.split { continue }
         let (seconds, zone) = identity_time(raw)?
@@ -273,7 +273,7 @@ fn identity_placeholder(
     add(mut out, shown(seconds, zone, style)?.bytes())
 }
 
-/// vc26: a user format (`--format=`, `format:`, `tformat:`) over the
+/// A user format (`--format=`, `format:`, `tformat:`) over the
 /// placeholders this engine knows: %H %h %T %t %P %p %s %b %B %n %%, the
 /// author and committer names, emails and dates (%an %ae %al %aN %aE %aL
 /// %ad %aD %at %ai %aI %as, and %c?), and literal text. Every other

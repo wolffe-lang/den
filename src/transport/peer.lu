@@ -69,7 +69,7 @@ fn packet_starts(p: pktline.Packet, prefix: str) -> bool {
 }
 
 /// Validate the smart-HTTP advertisement envelope without interpreting object
-/// bodies (R-vc22-4). Upload discovery is either v2 directly, as
+/// bodies. Upload discovery is either v2 directly, as
 /// git-http-backend sends it, or exactly the matching `# service=` banner, a
 /// flush, and then v2, as gitprotocol-http(5) documents and GitHub sends it.
 /// Receive-pack requires its banner and the separating flush. A mismatched
@@ -176,7 +176,7 @@ pub fn close_peer(mut p: Peer) -> int ! Errors {
 /// Credential-aware textual diagnostic boundary; never apply to pack bytes.
 pub fn redact(text: str) -> str { http.redact(text) }
 
-/// vc23: one response read a pkt-line at a time, never whole: a stream
+/// One response read a pkt-line at a time, never whole: a stream
 /// channel's packets, or an HTTP RPC body's. The HTTP connection is the
 /// peer's own, moved here for the response and back by end_stream.
 pub struct Stream { channel: Channel, web: http.Connection, http: bool }
