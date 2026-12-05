@@ -68,7 +68,9 @@ fn command_rows() -> int {
 fn main() -> int ! transport.Errors {
     let failed = command_rows()
     let plain = transport.ssh_endpoint("ssh://peer.example.com/home/user/src/repo.git")?
-    if plain.host != "peer.example.com" || plain.port != 0 || plain.path != "/home/user/src/repo.git" {
+    if plain.host != "peer.example.com" ||
+        plain.port != 0 ||
+        plain.path != "/home/user/src/repo.git" {
         print("FAIL ssh-parser-uri")
         return 1
     }
