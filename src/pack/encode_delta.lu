@@ -1,4 +1,4 @@
-// Original vc04 matcher, shared by binary patches and pack writing.
+// Original diff-work matcher (den#12), shared by binary patches and pack writing.
 // Instruction encoding: gitformat-pack(5), not Git implementation source.
 fn append_delta(mut out: List[byte], data: List[byte]) {
     for b in data { (mut out).push(b) }

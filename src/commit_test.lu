@@ -156,7 +156,7 @@ fn main() -> int ! commit.CommitErrors {
     assert(same.added == 0 && same.deleted == 0 && !same.binary)
     let grown = commit.line_counts(many.bytes(), "{many}b\n{many}".bytes())?
     assert(grown.added == 2002 && grown.deleted == 0)
-    // vc23: TZ values std.time refuses, read as the C library reads them.
+    // TZ values std.time refuses, read as the C library reads them.
     for (value, posixrules, spelling, refused) in [
         ("garbage", false, "", false),
         ("E5", false, "", false),

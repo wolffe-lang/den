@@ -18,10 +18,10 @@ for tier in native release; do
     tools/env python3 -I tools/commit-oracle.py --tier "$tier"
     tools/env python3 -I tools/commit-ref-test.py --tier "$tier"
     tools/env python3 -I tools/rename-scope-test.py --tier "$tier"
-    # vc26: identity shapes read, checked, received, replayed and written as
+    # Identity shapes (den#75) read, checked, received, replayed and written as
     # the pinned Git does (tools/identity-test.py).
     tools/env python3 -I tools/identity-test.py --tier "$tier"
-    # vc23: the local zone of a date as the pinned Git takes it from TZ
+    # The local zone of a date (den#84) as the pinned Git takes it from TZ
     # (tools/zone-test.py, den#84).
     tools/env python3 -I tools/zone-test.py --tier "$tier"
 done

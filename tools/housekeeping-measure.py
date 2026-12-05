@@ -1,4 +1,4 @@
-"""vc14 independent pinned-binary observations; no Git implementation input."""
+"""Independent pinned-binary housekeeping observations; no Git implementation input."""
 import base64, hashlib, json, os, pathlib, shutil, struct, subprocess, zlib
 R = pathlib.Path(__file__).resolve().parent.parent
 G = str(next((R/'target/oracle').glob('*/root/opt/git/bin/git')))

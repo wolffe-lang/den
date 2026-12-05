@@ -219,8 +219,8 @@ fn compile(pattern: List[byte], fold: bool) -> (List[Atom], bool) {
             let boundary = begin == 0 || pattern[begin - 1] == 47 as byte
             var kind = 2
             // Git 2.56.0 oracle: a/***/file matches a/file as well as
-            // a/d/e/file. R-vc03-4 A follows the measured boundary-run rule;
-            // witness notes/vc03-evidence/ignore-oracle-initial.json,
+            // a/d/e/file. den follows the measured boundary-run rule (adopted);
+            // witness: the initial ignore capture (den#11),
             // pattern_hex=612f2a2a2a2f66696c65 (gitignore prose differs).
             if pos - begin >= 2 && boundary {
                 if pos < pattern.len && pattern[pos] == 47 as byte {

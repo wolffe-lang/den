@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""vc24: den's everyday wire gaps, held to the pinned Git byte for byte.
+"""den's everyday wire gaps (den#74), held to the pinned Git byte for byte.
 
 Run through tools/env in the oracle container:
 
@@ -781,7 +781,7 @@ def write_issue(handle, commits, binaries):
         handle.write(b'\n')
 
 
-# tests/vc24-prediction.txt P6 d: 64 MiB plus 1.5 KiB an object with a
+# den#74's prediction P6 d: 64 MiB plus 1.5 KiB an object with a
 # checkout, 1 KiB an object bare; address space the bound plus 128 MiB.
 def memory_bound(objects, bare_clone):
     return 64 * MIB + objects * (1024 if bare_clone else 1536)
@@ -852,7 +852,7 @@ PELT_SHA256 = '11f95d10a5ea987fcd466726d2a9e43aaaaba5162fcee0c2f6a356fed7484c3e'
 PELT_TRUNK = 'b80d6570a4611d7977e4cf489c192849b32a6a7f'
 PELT_OBJECTS = 12038
 PELT_FILES = 9685
-# tests/vc24-prediction.txt P10: den's clone CPU (user plus system, its own
+# den#74's prediction P10: den's clone CPU (user plus system, its own
 # and its children's) at most this many times the pinned Git's, the minimum
 # of COST_RUNS runs each, run in turn.
 COST_RATIO = 10
@@ -935,7 +935,7 @@ def family_cost(h):
     scale_costs(h)
 
 
-# tests/vc24-prediction.txt P12: serving a 50,000-object clone, and den's
+# den#74's prediction P12: serving a 50,000-object clone, and den's
 # clone through den's server, each at most this many times the pinned Git's
 # CPU for the same clone through Git's server (the whole process tree:
 # client and the server it spawns).
@@ -972,7 +972,7 @@ def scale_costs(h):
     shutil.rmtree(root, ignore_errors=True)
 
 
-# den#63's syncs, from px108: on a disk, den's pelt clone spent most of its
+# den#63's syncs: on a disk, den's pelt clone spent most of its
 # time syncing each checked-out file and then its directory. The row counts
 # each client's sync calls (tools/sync-census.c, preloaded; Linux only) by what
 # they sync, the pinned Git first, then den. den syncs no more worktree paths
@@ -1068,7 +1068,7 @@ I3_OBJECTS = 41341
 I3_CONTENT_SHA256 = '1ff64439cfc0802410e58a9f354220a3ed7ab0a4133d891a6928f5b120b2dc58'
 
 
-# tests/vc24-prediction.txt P12: 64 MiB plus 1 KiB an object.
+# den#74's prediction P12: 64 MiB plus 1 KiB an object.
 def scale_bound(objects):
     return 64 * MIB + objects * 1024
 

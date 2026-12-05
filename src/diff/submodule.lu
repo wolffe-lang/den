@@ -1,6 +1,6 @@
 // --submodule=log and --submodule=diff (git-diff(1)) and the pseudo-blob a
-// gitlink diffs as, held to the pinned Git (vc25 probes 1 and 2, vc25's read
-// and status rows). The submodule's own repository supplies its commits; when
+// gitlink diffs as, held to the pinned Git (submodule probes 1 and 2, the submodule
+// read and status rows). The submodule's own repository supplies its commits; when
 // it is not checked out, or lacks a commit, the summary says so as Git does.
 // No implementation source consulted.
 use std.fs
@@ -189,7 +189,7 @@ pub fn inner(
     inner_options.paths = []
     inner_options.revisions = []
     // Files print under the gitlink's path; a nested submodule keeps its
-    // path within this one, where its own summary looks it up (vc25 rows).
+    // path within this one, where its own summary looks it up (submodule rows).
     var changed = List[Change]()
     for change in changes(old, new, inner_options)? {
         let nested = change.before.len > 0 && change.before[0].mode == 0o160000 ||
@@ -209,7 +209,7 @@ pub fn inner(
     }
     let bytes = render(sub, changed, inner_options)?
     // The submodule's worktree diff refreshes its index as den's own diff
-    // does (diff.autoRefreshIndex), as the pinned Git's does (vc25 rows).
+    // does (diff.autoRefreshIndex), as the pinned Git's does (submodule rows).
     if dirty {
         let nothing = index.unheld(2)?
         refresh_known(sub, inner_options, List[Hashed](), take nothing) else |_| {}

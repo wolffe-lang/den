@@ -466,7 +466,7 @@ pub fn ancestor(repo: repository.Repo, older: str, newer: str) -> bool ! object.
     false
 }
 
-/// vc23: stream a fetch response's packfile section into a temporary under
+/// Stream a fetch response's packfile section into a temporary under
 /// objects/pack and index it there; progress is dropped, a fatal band
 /// refuses, and nothing of the pack is held in memory (den#61).
 pub fn receive_pack(

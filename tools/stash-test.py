@@ -1,4 +1,4 @@
-"""vc12 stash and notes differential contract.
+"""Stash and notes differential contract (den#32).
 
 Git 2.56.0 git-stash(1)/git-notes(1) documentation and the pinned executable
 only; no implementation source. Every fixture is built by the oracle; each
@@ -239,7 +239,7 @@ case('apply-moved-head', 'linear', DIRTY_A, [['stash', '-q'], ['@write', 'b.txt'
 case('apply-content-merge', 'linear', [('write', 'lines.txt', 'ONE\ntwo\nthree\nfour\nfive\nsix\nseven\n')],
      [['stash', '-q'], ['@write', 'lines.txt', 'one\ntwo\nthree\nfour\nfive\nsix\nSEVEN\n'], ['commit', '-qam', 'edit seven'], ['stash', 'pop'], ['stash', 'list']])
 # Dirty bytes are written once in setup, so both copies carry the same stale
-# stat words; a tool-side rewrite after its own step is unprovable (vc08).
+# stat words; a tool-side rewrite after its own step is unprovable (den#24).
 case('apply-dirty-overlap', 'stashed', [('write', 'lines.txt', 'dirty lines\n')], [['stash', 'apply'], ['stash', 'list']])
 case('apply-dirty-other', 'stashed', [('write', 'b.txt', 'dirty b\n')], [['stash', 'apply'], ['status', '--porcelain']])
 case('pop-dirty-overlap', 'stashed', [('write', 'lines.txt', 'dirty lines\n')], [['stash', 'pop'], ['stash', 'list']])
@@ -353,7 +353,7 @@ case('scope-notes-history-display-ref', 'noted', [('git', 'config', 'notes.displ
 case('scope-notes-config', 'linear', [('git', 'config', 'core.notesRef', 'refs/notes/other')], [['notes', 'list']],
      refusal=(0, 'notes core.notesRef'))
 
-# vc09's original corpus fixtures, both storage modes.
+# The pack-reading work's original corpus fixtures, both storage modes.
 CORPUS = [('two', 'a.txt'), ('linear', 'a.txt'), ('merge', 'a.txt'), ('rename', 'renamed.txt'), ('binary', 'raw.bin'),
           ('symlink', 'a.txt'), ('thousand', 'file-0001'), ('m2-amend', 'a.txt'), ('m2-index-v4', 'a.txt'), ('m2-edited-rename', 'a.txt')]
 for name, path in CORPUS:

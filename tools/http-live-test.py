@@ -9,7 +9,7 @@ are compared, and the pinned Git checks den's clone (fsck, status).
 http-live-self: den and the pinned Git clone den's own public repository
 (a pack over 300 MB, over the old 140,000,000-byte wire cap, den#61) and
 compare as the read row does, within the time and the peak RSS predicted in
-tests/vc23-prediction.txt; the pinned Git checks den's clone.
+den#67's prediction; the pinned Git checks den's clone.
 
 Others push to these repositories at any time, so the read, identity and
 self rows compare what held still (pair, judge): `ls-remote --symref` before
@@ -24,7 +24,7 @@ narrowed. tools/submodule-live-test.py's clone rows use the same judge.
 http-live-identity: den and the pinned Git clone i3's public repository,
 whose commit 5f453914 has an empty email (`walker0643 <>`, author and
 committer), and compare as the read row does; then `log -1`, `show -s` and
-the identity placeholders of that commit, byte for byte. Before vc26 den
+the identity placeholders of that commit, byte for byte. Before den#75 den
 refused the clone (`Unsupported(fsck identity diagnostics)`).
 
 http-live-push: with DEN_LIVE_HTTPS_URL and DEN_LIVE_HTTPS_TOKEN, den fetches
@@ -87,7 +87,7 @@ IDENTITY_URL = 'https://github.com/i3/i3.git'
 IDENTITY_COMMIT = '5f453914a04c193baf5b4239d83116d33a74de62'
 IDENTITY_SECONDS = 900
 SELF_URL = 'https://github.com/wolffe-lang/den.git'
-# tests/vc23-prediction.txt P2: 64 MiB + W (96 MiB) + 5 x den's largest object.
+# den#67's prediction P2: 64 MiB + W (96 MiB) + 5 x den's largest object.
 SELF_RSS_KIB = (160 * 1024 * 1024 + 5 * 103002444) // 1024
 SELF_SECONDS = 1800
 READ_SECONDS = 300
@@ -408,7 +408,7 @@ def reachable(host, port, timeout=10):
 
 
 class ArgvWatch:
-    """R-vc22b-1 (a): read /proc/<pid>/cmdline of every descendant of this
+    """Read /proc/<pid>/cmdline of every descendant of this
     process while a row runs, and count each argv holding a secret needle (the
     fixture's URL, its path or the token). Needles are never printed. A
     synthetic control child proves the watcher sees an argv it should."""
@@ -819,7 +819,7 @@ def main():
 
     if 'push' in rows:
         name = names['push']
-        # R-vc22b-1 (a), R-vc23-3: the fixture's URL never reaches a child's
+        # The fixture's URL never reaches a child's
         # argv. den takes it from a remote named in GIT_CONFIG_* after `den
         # init`; Git would pass it to git-remote-https on argv
         # (gitremote-helpers(7), measured), so the pushed branch is read from

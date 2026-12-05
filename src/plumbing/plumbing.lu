@@ -302,7 +302,7 @@ fn identity(repo: repository.Repo, role: str) -> str ! Errors {
     for b in parts[1].bytes()[1..] {
         if b as int < 48 || b as int > 57 { return Unsupported("commit-tree date format") }
     }
-    // vc26: Git's cleanup and its refusals of a name it cannot write, as
+    // Git's cleanup and its refusals of a name it cannot write, as
     // commit makes them (commit.empty_name_check).
     let clean_name = commit_format.ident_clean(name) else |_| {
         return Unsupported("commit-tree identity characters")
@@ -330,7 +330,7 @@ fn append_paragraph(mut message: List[byte], paragraph: List[byte]) {
     if paragraph[paragraph.len - 1] != 10 as byte { (mut message).push(10 as byte) }
 }
 
-// Black-box R-vc02-2: retain valid UTF-8 sequences, encode isolated invalid
+// Black-box rule: retain valid UTF-8 sequences, encode isolated invalid
 // octets as their Latin-1 scalar. Generic object APIs never perform this repair.
 fn repair_message(data: List[byte]) -> List[byte] {
     var out = List[byte]()

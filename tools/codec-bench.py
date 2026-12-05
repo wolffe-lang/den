@@ -31,7 +31,7 @@ def main():
     results.append(dict(input=name,sha256=digest,bytes=n,tier=tier,operation=op,median_seconds=seconds,MB_per_second=n/seconds/1e6,peak_rss_kib=rss,size=rows[-1]['size'],zlib_level1_size=len(oracle),ratio=rows[-1]['size']/len(oracle) if op=='deflate' else None,runs=rows))
     out.unlink()
   plain.unlink();packed.unlink()
- summary=dict(host='hasu',cpus='0-5',load=load,bytes=n,method='whole-object file driver including read/write; 3 runs, first warm-up',zlib=zlib.ZLIB_RUNTIME_VERSION,results=results)
+ summary=dict(host='a Linux build host',cpus='0-5',load=load,bytes=n,method='whole-object file driver including read/write; 3 runs, first warm-up',zlib=zlib.ZLIB_RUNTIME_VERSION,results=results)
  (work/'summary.json').write_text(json.dumps(summary,indent=2)+'\n')
  assert all(r['ratio'] is None or r['ratio']<=1.25 for r in results)
  print(json.dumps(summary),flush=True)

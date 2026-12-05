@@ -1,7 +1,7 @@
 // --recurse-submodules and submodule.recurse for checkout, switch, reset and
 // pull (git-checkout(1), git-switch(1), git-reset(1), git-pull(1),
-// git-config(1) submodule.recurse), held to the pinned Git black-box (vc25's
-// recurse rows): after the superproject's own command, every active
+// git-config(1) submodule.recurse), held to the pinned Git black-box (the
+// submodule recurse rows): after the superproject's own command, every active
 // submodule whose recorded commit changed follows it on a detached HEAD;
 // local changes it would overwrite refuse the checkout first, unless forced.
 // No implementation source consulted.
@@ -192,7 +192,7 @@ fn sub_at(
 
 // A submodule dropped from the superproject's tree: its tracked files and
 // its index entries go, its `.git` file and core.worktree too; its
-// repository under .git/modules stays, as Git leaves it (vc25 recurse rows).
+// repository under .git/modules stays, as Git leaves it (submodule recurse rows).
 fn empty_submodule(sub: worktree.Context, full: str) -> () ! worktree.WorkErrors {
     var tx = index.begin(sub.repo, 16777216, worktree.index_version(sub)?)?
     defer index.abort(mut tx)
@@ -274,7 +274,7 @@ fn recursive_worktree_inner(args: List[str]) -> int ! worktree.WorkErrors {
     }
     // A submodule the target no longer records is emptied first, as Git
     // empties it: its files, its index and core.worktree go, its repository
-    // stays (vc25 recurse rows).
+    // stays (submodule recurse rows).
     for link in before {
         if link_at(after, link.path) >= 0 { continue }
         let full = "{ctx.root}/{link.path}"
@@ -320,7 +320,7 @@ pub fn recursive_pull(args: List[str]) -> int {
     if status != 0 { return status }
     // With submodule.recurse set, each submodule's own checkout recurses and
     // prints nothing for its submodules; with the option, update's
-    // recursion prints them too (vc25 recurse rows).
+    // recursion prints them too (submodule recurse rows).
     let configured = !args_flag(args)
     follow_pull(
         worktree.discover(".") else |e| { eprint("fatal: {e}"); return 128 },

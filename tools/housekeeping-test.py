@@ -1,4 +1,4 @@
-"""Independent vc14 housekeeping contract: exact process bytes, complete states,
+"""Independent housekeeping contract (den#37): exact process bytes, complete states,
 canonical object sets/bodies and non-pack bytes. Pack representation follows R4c.
 """
 import argparse, base64, hashlib, json, os, pathlib, shutil, subprocess, time
@@ -52,7 +52,7 @@ def canonical_state(p):
         if path.startswith('.git/objects/pack/pack-') and path.endswith(('.pack','.idx','.rev')):
             continue
         if path.startswith('.git/objects/') and len(path.split('/'))==4 and len(path.split('/')[-2])==2:
-            # Loose compressed bytes may differ by R-vc00-2; retain presence.
+            # Loose compressed bytes may differ (raw bytes and oid compare); retain presence.
             result[path] = dict(mode=item['mode'],object=path.split('/')[-2]+path.split('/')[-1]); continue
         result[path] = item
     return result

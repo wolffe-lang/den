@@ -205,7 +205,7 @@ for name, nested, siblings, ignored in [
         compare('embedded-ignored-explicit', seed, ['add', 'nested'], failed=True)
         compare('embedded-ignored-child', seed, ['add', 'nested/file'], failed=True)
 
-# A newly authored gitlink is consumed by the existing vc25 command paths.
+# A newly authored gitlink is consumed by the existing submodule command paths.
 seed = fixture('consumers')
 git(seed, '-c', 'advice.addEmbeddedRepo=false', 'add', 'nested')
 for n, args in enumerate([

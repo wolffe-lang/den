@@ -1,4 +1,4 @@
-"""vc18 exact read-only porcelain rows; Git is a pinned Linux black box."""
+"""Exact read-only porcelain rows (den#64); Git is a pinned Linux black box."""
 import argparse
 import hashlib
 import json
@@ -464,7 +464,7 @@ def combined():
         repo = merge('fuzz-%d' % seed, {'f': body(rng, base_lines)}, parents, {'f': body(rng, final)})
         context = rng.choice([0, 1, 2, 3, 3, 3, 5])
         # Combined columns are the per-parent line diffs. Where den's two-tree
-        # diff already aligns an equal-cost script differently (R-vc04-3), the
+        # diff already aligns an equal-cost script differently (an equal-cost alignment), the
         # combined row is a named review row, never counted either way.
         inherited = []
         for j in range(1, count + 1):

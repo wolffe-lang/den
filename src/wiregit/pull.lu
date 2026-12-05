@@ -39,7 +39,7 @@ fn perform_pull(args: List[str]) -> int ! object.StoreErrors {
                 return Unsupported("fatal: bad recurse-submodules argument: {arg[21..]}")
             }
             // The submodules' worktrees follow the merge only through den's
-            // submodule layer, which says so (vc25).
+            // submodule layer, which says so (den#77).
             if flag[0] != "no" && (env_get("DEN_PULL_RECURSION") else "") != "1" {
                 return Unsupported("pull {arg}")
             }
@@ -136,7 +136,7 @@ fn perform_pull(args: List[str]) -> int ! object.StoreErrors {
         _ => { return Unsupported("pull fetch: {e}") },
     }
     // The submodules a fetch brings commits for are fetched before the
-    // merge; an error there ends the pull with 1, as in Git (vc25 rows).
+    // merge; an error there ends the pull with 1, as in Git (submodule rows).
     let fetched = recurse(before, recursion, quiet) else |e| {
         return Unsupported("submodule fetch: {e}")
     }

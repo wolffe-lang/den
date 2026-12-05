@@ -78,7 +78,7 @@ fn guessed(ctx: worktree.Context, name: str) -> bool ! commit.CommitErrors {
 }
 
 /// Whether checkout or switch ARGS lists the local changes after its move,
-/// as Git does (vc25, black-box): not after switch names no start point
+/// as Git does (den#77, black-box): not after switch names no start point
 /// (-c, -C or --detach alone) or after checkout -b names none; checkout -B
 /// and checkout --detach without one still list them. The tracking lines
 /// print either way.
@@ -147,7 +147,7 @@ fn switch_branch(args: List[str]) -> int ! commit.CommitErrors {
     if names.len > 1 { return Unsupported("{args[0]} multiple targets") }
     // Git sets up an upstream for a branch made from a remote-tracking ref,
     // and guesses one from a remote's branch of the same name: both stay
-    // named refusals (vc25 lets checkout run where branches have upstreams).
+    // named refusals (den#77 lets checkout run where branches have upstreams).
     let setup = !no_track && (ctx.repo.config["branch.autosetupmerge"] else "true") != "false"
     if setup && create != "" && names.len == 1 && remote_tracking(ctx, names[0])? {
         return Unsupported("{args[0]} upstream setup from {names[0]}")
@@ -263,7 +263,7 @@ fn switch_branch(args: List[str]) -> int ! commit.CommitErrors {
     // A recursing caller prints the report once its submodules have moved.
     let deferred = (env_get("DEN_DEFER_CHECKOUT_REPORT") else "") == "1"
     if !quiet {
-        // Local changes and the tracking lines, as Git prints them (vc25).
+        // Local changes and the tracking lines, as Git prints them (den#77).
         if !deferred {
             let changes = lists_changes(args)
             var report_warnings = List[str]()

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""vc23: clone and fetch a pack larger than 128 MiB on every transport (den#61).
+"""Clone and fetch a pack larger than 128 MiB on every transport (den#61).
 
 Run through tools/env in the oracle container. The fixture is a bare
 repository the pinned Git builds from a seeded generator: a text file
@@ -22,7 +22,7 @@ Rows:
                        of an early branch (configured remote, file://):
                        remote-tracking refs, their reachable objects and fsck
   large-pack-memory    den's file:// clone under `prlimit --as` at the bound
-                       predicted in tests/vc23-prediction.txt (P2)
+                       predicted with den#67 (P2)
   large-pack-object-limit
                        a pack whose one blob is one byte over den's per-object
                        cap: den refuses by name, exit 2, and leaves nothing;
@@ -48,11 +48,11 @@ GIT_SHA256 = 'c4848492938c4ebfffbefe1fbbaa68b9af90c86d1f6a20e76816c5ff37fcfa60'
 MIB = 1 << 20
 BIG = 48 * MIB
 OLD_PAYLOAD_CAP = 134217728
-# R-vc23-2: den's per-object cap, and its refusal by name.
+# den's per-object cap, and its refusal by name.
 OBJECT_LIMIT = 512 * MIB
 # den#100: the bound is a fatal error naming itself and its value.
 LIMIT_STDERR = b'fatal: limit: a pack object larger than 536870912 bytes\n'
-# tests/vc23-prediction.txt P2: 64 MiB + W (96 MiB) + 5 x L, L = 48 MiB here.
+# den#67's prediction P2: 64 MiB + W (96 MiB) + 5 x L, L = 48 MiB here.
 MEMORY_BOUND = 64 * MIB + 96 * MIB + 5 * BIG
 CLONE_SECONDS = 1800
 ROWS = ('local', 'file', 'git', 'ssh', 'https', 'fetch', 'memory', 'object-limit')

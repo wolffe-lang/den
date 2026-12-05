@@ -1,5 +1,5 @@
 // `den submodule` status, sync and foreach, the dispatcher with its named
-// refusals, describe for status, and clone --recurse-submodules (vc25).
+// refusals, describe for status, and clone --recurse-submodules (den#77).
 use std.env
 use std.fs
 use std.process
@@ -112,7 +112,7 @@ fn populated(ctx: worktree.Context, sub: Sub) -> List[worktree.Context] ! worktr
 }
 
 // status and init read .gitmodules only when there is a gitlink to map
-// (vc25 rows: an invalid file with no gitlink is not an error there).
+// (submodule rows: an invalid file with no gitlink is not an error there).
 fn has_gitlinks(ctx: worktree.Context) -> bool ! worktree.WorkErrors {
     for entry in worktree.read_index(ctx)?.entries { if entry.stat[6] == 0o160000 { return true } }
     false
@@ -331,7 +331,7 @@ pub fn run(args: List[str]) -> int {
     dispatch(args) else |e| match e {
         Fatal(message) => { eprint("fatal: {message}"); 128 },
         Failure(message) => { eprint("error: {message}"); 1 },
-        Unsupported(feature) => { eprint("den: not yet implemented: {feature} (vc25b)"); 2 },
+        Unsupported(feature) => { eprint("den: not yet implemented: {feature}"); 2 },
         not_found => {
             eprint("fatal: not a git repository (or any of the parent directories): .git")
             128
@@ -343,7 +343,7 @@ pub fn run(args: List[str]) -> int {
 /// `den clone --recurse-submodules[=<pathspec>] ...`: the clone as den's
 /// clone makes it, submodule.active written after [core] as Git writes it,
 /// then `submodule update --init --recursive` in the new worktree. Other
-/// submodule options of clone are named refusals (vc25b).
+/// submodule options of clone are named refusals (for later work).
 pub fn clone_recursive(args: List[str]) -> int {
     var plain = List[str](), specs = List[str](), recurse = false, quiet = false
     for arg in args {
@@ -358,7 +358,7 @@ pub fn clone_recursive(args: List[str]) -> int {
             arg == "--remote-submodules" ||
             arg.starts_with("--jobs") ||
             arg == "-j" {
-            eprint("den: not yet implemented: clone option {arg} (vc25b)")
+            eprint("den: not yet implemented: clone option {arg}")
             return 2
         }
         if arg == "-q" || arg == "--quiet" { quiet = true }
@@ -371,7 +371,7 @@ pub fn clone_recursive(args: List[str]) -> int {
     var operands = List[str]()
     for arg in plain[1..] { if !arg.starts_with("-") { (mut operands).push(copy arg) } }
     // A bare clone records submodule.active and checks nothing out, as
-    // Git's does (vc25 rows).
+    // Git's does (submodule rows).
     var bare = false
     for arg in plain[1..] { if arg == "--bare" { bare = true } }
     let destination = wiregit.clone_destination(operands, bare)
@@ -384,7 +384,7 @@ pub fn clone_recursive(args: List[str]) -> int {
     ) else |e| match e {
         Fatal(message) => { eprint("fatal: {message}"); return 128 },
         Failure(message) => { eprint("error: {message}"); return 1 },
-        Unsupported(feature) => { eprint("den: not yet implemented: {feature} (vc25b)"); return 2 },
+        Unsupported(feature) => { eprint("den: not yet implemented: {feature}"); return 2 },
         _ => { eprint("fatal: den: {e}"); return 128 },
     }
     code

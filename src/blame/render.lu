@@ -18,7 +18,7 @@ fn line(mut out: List[byte], key: str, value: List[byte]) {
 
 fn pad(mut out: List[byte], n: int) { for _ in 0..n { (mut out).push(32 as byte) } }
 
-// vc26: an identity as Git's blame shows it, from the stored bytes. A line
+// An identity as Git's blame shows it, from the stored bytes. A line
 // Git cannot split is `(unknown)` with time 0; a date it cannot read is
 // time 0 and zone `(unknown)`.
 struct Person {
@@ -255,7 +255,7 @@ pub fn render_checked(
     }
     if unsupported_width { return Unsupported("blame author display width") }
     if boundary && !options.long_ids && id_width < 40 { id_width += 1 }
-    // vc26: each source's date as the default display shows it, or Git's
+    // Each source's date as the default display shows it, or Git's
     // fatal line, computed before any row is written.
     var dates = List[str](), fatals = List[str]()
     for source in result.sources {

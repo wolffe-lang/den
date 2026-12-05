@@ -192,7 +192,7 @@ fn run_inner(args: List[str]) -> int {
 }
 
 // A configured fetch, then its submodules as git-fetch(1)'s
-// --recurse-submodules and the configuration select them (vc25).
+// --recurse-submodules and the configuration select them (den#77).
 fn fetch_with_submodules(args: List[str]) -> int {
     var rest = List[str](), cli = "", quiet = false
     for arg in args {

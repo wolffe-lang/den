@@ -95,7 +95,7 @@ fn status_command(ctx: Context, args: List[str]) -> int ! WorkErrors {
     let optional = optional_locks()?
     var warnings = List[str]()
     defer emit_ignore_warnings(warnings)
-    // vc25: the commit summary of status.submoduleSummary stays a named refusal.
+    // The commit summary of status.submoduleSummary stays a named refusal.
     let summary = (ctx.repo.config["status.submodulesummary"] else "false").lower()
     if summary != "false" && summary != "0" && summary != "no" && summary != "off" {
         return Unsupported("status.submoduleSummary")
@@ -353,7 +353,7 @@ fn restore_command(ctx: Context, args: List[str], checkout: bool) -> int ! WorkE
     if checkout {
         // checkout [<tree-ish>] -- <paths>: from the index, or from the
         // tree-ish into the index and the worktree, in overlay mode as
-        // git-checkout(1) describes (vc25, plain-clone rows).
+        // git-checkout(1) describes (den#77, plain-clone rows).
         if args.len >= 2 && args[0] != "--" && !args[0].starts_with("-") && args[1] == "--" {
             options.source = copy args[0]
             options.staged = true

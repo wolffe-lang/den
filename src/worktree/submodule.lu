@@ -1,7 +1,7 @@
-// A gitlink's submodule as status and diff see it (vc25): gitsubmodules(7)
+// A gitlink's submodule as status and diff see it (den#77): gitsubmodules(7)
 // FORMS, git-status(1) "Submodules have more state", gitmodules(5)
-// submodule.<name>.ignore and git-config(1), held to the pinned Git (vc25's
-// probes and rows). The submodule is read with den's own status scan; nothing
+// submodule.<name>.ignore and git-config(1), held to the pinned Git (the
+// submodule probes and rows). The submodule is read with den's own status scan; nothing
 // is written. No implementation source consulted.
 use std.fs
 use gitmodules
@@ -15,7 +15,7 @@ use repository
 pub struct SubState { populated: bool, head: oid.Oid, modified: bool, untracked: bool }
 
 /// The superproject's .gitmodules, read from the worktree file, warnings
-/// printed as Git prints them while reading (vc25 rows); an absent file is
+/// printed as Git prints them while reading (submodule rows); an absent file is
 /// an empty list. A syntax or value error is Git's fatal.
 pub fn modules(ctx: Context) -> gitmodules.Parsed ! WorkErrors {
     let file = "{ctx.root}/.gitmodules"
@@ -93,7 +93,7 @@ pub fn submodule_state(
 }
 
 /// The text Git diffs for a gitlink side: `Subproject commit <id>\n`, with
-/// `-dirty` when its worktree has modified content (vc25 probe 1).
+/// `-dirty` when its worktree has modified content (submodule probe 1).
 pub fn subproject_text(id: oid.Oid, dirty: bool) -> List[byte] ! WorkErrors {
     let hex = oid.hex(id)?
     (if dirty then "Subproject commit {hex}-dirty\n" else "Subproject commit {hex}\n").bytes()

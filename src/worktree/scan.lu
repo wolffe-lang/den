@@ -504,7 +504,7 @@ fn walk_mode(
 
 // walk_mode with --ignore-submodules' value (empty when not given). A gitlink
 // directory becomes one entry holding its submodule's HEAD and dirt, never
-// descended (vc25); .gitmodules is read once, at the first gitlink met.
+// descended (den#77); .gitmodules is read once, at the first gitlink met.
 // skip_ignored: a full walk (add) leaves an ignored directory with no tracked
 // path below it unopened, as status does and as Git does.
 //
@@ -819,7 +819,7 @@ fn walk_submodules(
                 let name = text(path)?
                 // A full walk (add, commit) stages only the HEAD; commit's
                 // status shows modified content but never untracked content,
-                // as Git's does (vc25 work rows).
+                // as Git's does (submodule work rows).
                 let configured = ignore_for(ctx, parsed[0], name, ignore_option)
                 let setting = if status || configured != "" then configured else "untracked"
                 let state = if setting == "all" {

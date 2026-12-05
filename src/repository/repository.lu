@@ -189,7 +189,7 @@ pub fn init(path: str, bare: bool, branch: str) -> (Repo, bool) ! RepoErrors {
 
 /// init, or with WORKTREE non-empty a separate non-bare gitdir at PATH itself
 /// whose core.worktree is WORKTREE, as a submodule's .git/modules/<name> is
-/// (vc25; gitrepository-layout(5) `modules/`).
+/// (den#77; gitrepository-layout(5) `modules/`).
 pub fn init_with(path: str, bare: bool, branch: str, worktree: str) -> (Repo, bool) ! RepoErrors {
     if branch == "" ||
         branch.contains("..") ||

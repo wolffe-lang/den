@@ -42,7 +42,7 @@ fn heading(mut out: List[byte], data: List[byte], records: List[Line], before: i
 
 /// Unified hunk body from a minimal script. File headers are a caller concern.
 /// Context is 0..200,000. This prototype is NOT a compatible Git renderer:
-/// notes/vc04-evidence/hunks-checkpoint.json records its alignment failures.
+/// Its alignment failures were recorded with den#12 (kept in the history at commit 3281f37).
 pub fn hunks(before: List[byte], after: List[byte], context: int) -> List[byte] ! DeltaErrors {
     if context < 0 || context > 200000 { return invalid }
     let left = lines(before)?

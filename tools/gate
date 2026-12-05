@@ -7,6 +7,10 @@ ulimit -c 0
 export TMPDIR="$root/target/tmp"
 mkdir -p "$TMPDIR"
 python3 ci/tiers-test.py
+python3 -I tools/check-public-text --self-test
+# The container may see the mounted checkout as another user's: trust it for this
+# check's own git calls only.
+GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*' python3 -I tools/check-public-text
 tools/fetch-toolchain
 tools/fetch-oracle
 DEN_GIT=$(python3 -I - "$root" <<'PY'
@@ -50,7 +54,7 @@ tools/check-delta
 tools/check-rename
 tools/check-diff --corpus-only
 tools/check-diffbinary --reviewed-body --with-cli
-# Strict binary byte identity remains a visible report-only RED under R-vc04-4.
+# Strict binary byte identity remains a visible report-only RED under the binary-patch rule.
 for tier in native release; do
     rm -f "target/diffbinary-$tier/summary-byte-parity.json"
     if tools/env python3 -I tools/diffbinary-oracle.py --tier "$tier"; then

@@ -8,7 +8,7 @@ Default exit is nonzero on ANY byte difference, even when application succeeds.
 or retained witnesses. This option is evidence for a requested ruling, not a
 claim that the byte-parity contract passed. --reviewed-compression accepts only
 capture-bound reviewed cases whose literal/delta kind and size lines are exact.
-The refined R-vc04-4 --reviewed-body mode also admits capture-bound delta-search
+The refined --reviewed-body mode also admits capture-bound delta-search
 representation choices; new/changed captures remain failures, and every body
 undergoes canonical framing and forward/reverse exact-blob application checks.
 """

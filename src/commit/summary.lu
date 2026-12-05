@@ -226,7 +226,7 @@ fn renamed_path(before: List[byte], after: List[byte]) -> List[byte] {
 // One reader per summary: its pack indexes are parsed once, where a read per
 // blob parsed every pack's index for every blob.
 fn blob(reader: object.Reader, entry: worktree.FlatEntry) -> List[byte] ! CommitErrors {
-    // A gitlink counts as Git's `Subproject commit` text (vc25).
+    // A gitlink counts as Git's `Subproject commit` text (den#77).
     if entry.mode == 0o160000 { return worktree.subproject_text(entry.id, false)? }
     let stored = object.read_loaded(reader, entry.id, 1000000000)?
     if stored.kind != "blob" { return invalid_tree }

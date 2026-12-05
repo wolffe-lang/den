@@ -1,4 +1,4 @@
-"""Independent positive and corruption witnesses for R-vc03-1's verifier."""
+"""Independent positive and corruption witnesses for the stat-proof verifier."""
 import hashlib, os, pathlib, runpy, shutil, struct
 R = pathlib.Path(__file__).resolve().parent.parent
 P = runpy.run_path(str(R/'tools/index-proof.py'))

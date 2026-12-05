@@ -1,4 +1,4 @@
-// Commit-specific lifecycle measured by the pinned vc03 commit phase witnesses.
+// Commit-specific lifecycle measured by the pinned commit phase witnesses (den#11).
 use index
 use object
 use oid
@@ -28,7 +28,7 @@ pub fn refresh_index(mut value: index.Index, files: List[worktree.FileState]) ->
             entries[pos].flags & 0x8000 != 0 {
             continue
         }
-        // A gitlink keeps the stat it has; Git never refreshes one (vc25).
+        // A gitlink keeps the stat it has; Git never refreshes one (den#77).
         if entries[pos].stat[6] == 0o160000 { continue }
         while disk < files.len && compare_path(files[disk].path, entries[pos].path) < 0 {
             disk += 1
@@ -122,7 +122,7 @@ fn prepare_commit_index(
     let reader = object.reader_batch(ctx.repo)
     for entry in entries {
         if entry.extended & 0x2000 != 0 { continue }
-        // A gitlink names a commit in its submodule, never this store (vc25).
+        // A gitlink names a commit in its submodule, never this store (den#77).
         if entry.stat[6] == 0o160000 { continue }
         if !object.has_loaded(reader, entry.id)? {
             // Git's words, the line twice as Git prints it, and its exit 1.

@@ -112,7 +112,7 @@ fn structure(fd: int, index: Index, strict: bool) -> int ! PackErrors {
     size
 }
 
-/// The read path's check (R-vc18-3): structure plus the idx-to-pack trailer
+/// The read path's check: structure plus the idx-to-pack trailer
 /// binding, never a whole-pack hash. Every object read is still bounded by
 /// its entry CRC32 and its reconstructed identity; verify-pack, fsck and
 /// installation keep the whole-pack checksum through verify below.
@@ -160,7 +160,7 @@ fn verify(fd: int, index: Index) -> int ! PackErrors {
     size - 20
 }
 
-// R-vc23-2: a read reconstructs at most three objects' worth along a chain.
+// A read reconstructs at most three objects' worth along a chain.
 fn reconstruction_limit() -> int { 3 * object_limit() }
 
 /// A capped read's bound, named as the object store names it.

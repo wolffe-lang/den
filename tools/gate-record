@@ -95,6 +95,8 @@ leaf prune-test python3 -I tools/gate-prune-test.py
 leaf runner-test python3 -I tools/gate-record-test.py
 leaf planner python3 -I ci/tiers-test.py
 leaf local-gate-routing python3 -I ci/local-gate-test.py
+leaf public-text-self-test python3 -I tools/check-public-text --self-test
+leaf public-text env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory 'GIT_CONFIG_VALUE_0=*' python3 -I tools/check-public-text
 leaf fetch-toolchain tools/fetch-toolchain
 leaf fetch-oracle tools/fetch-oracle
 if [ "$mode" = run ] && [ -z "${DEN_GATE_LEAF_RUNNER:-}" ]; then
@@ -147,8 +149,14 @@ leaf oracle-selftest --input target/corpus -- tools/oracle --selftest
 leaf oracle --input target/corpus -- tools/oracle
 leaf oracle-negative --input target/corpus -- tools/gate-record --internal-oracle-negative
 leaf static --input target/corpus -- tools/mkden target/dist
-if [ -n "${DEN_SSH_PEER_ROOT:-}" ]; then
-    leaf ssh-interop tools/check-ssh --host "${DEN_SSH_HOST:-kasumi}" --peer-root "$DEN_SSH_PEER_ROOT"
+# The live SSH leaf needs a peer named by the caller: DEN_SSH_HOST (the peer) and
+# DEN_SSH_PEER_ROOT (its owned, pinned fixture root). There is no default peer;
+# with either missing the leaf is not run, and stderr says so.
+if [ -n "${DEN_SSH_HOST:-}" ] && [ -n "${DEN_SSH_PEER_ROOT:-}" ]; then
+    leaf ssh-interop tools/check-ssh --host "$DEN_SSH_HOST" --peer-root "$DEN_SSH_PEER_ROOT"
+else
+    host_given=${DEN_SSH_HOST:+set} root_given=${DEN_SSH_PEER_ROOT:+set}
+    echo "NOT-RUN ssh-interop: needs both DEN_SSH_HOST (${host_given:-unset}) and DEN_SSH_PEER_ROOT (${root_given:-unset})" >&2
 fi
 leaf collect-evidence --input 'target/**/*.json' --input 'target/**/*.record' --input 'target/**/*.log' --input target/diffbinary-native --input target/diffbinary-release --input target/runs -- python3 -I tools/collect-diff-evidence.py
 leaf evidence-modes --input 'target/runs/**' -- python3 -I tools/evidence-modes.py

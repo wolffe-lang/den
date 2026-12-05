@@ -6,7 +6,7 @@
 
 use pack
 
-// The encoder as vc04 wrote it, before den#73 gave it an open-addressing
+// The encoder as den#12 wrote it, before den#73 gave it an open-addressing
 // table and a rolling fingerprint: pack.encode_delta must give its bytes.
 fn ref_number(mut out: List[byte], value: int) {
     var n = value

@@ -77,7 +77,7 @@ fn write_assembly(ctx: worktree.Context, value: index.Index) -> oid.Oid ! commit
 // Git's stash reads the index tree it wrote back whole, to build the work
 // tree's tree from it, so a stored tree of that name that does not inflate,
 // or holds other bytes, is refused there, before any stash object or ref names
-// it (contract 23, ruling 1). The write only checked that each tree exists;
+// it. The write only checked that each tree exists;
 // here each tree of the index tree is read once, in a region of its own, and a
 // read that fails runs again outside, where its error leaves.
 fn read_index_trees(ctx: worktree.Context, root: oid.Oid) -> () ! commit.CommitErrors {

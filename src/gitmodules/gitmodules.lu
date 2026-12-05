@@ -1,6 +1,6 @@
 // Clean-room: gitmodules(5), gitsubmodules(7), git-submodule(1) and
 // git-config(1) of Git v2.56.0, and black-box runs of the pinned Git
-// (notes/vc25-evidence/oracle-probe-*.jsonl and vc25's rows). No
+// (the two submodule probes, den#77, and the submodule rows). No
 // implementation source consulted.
 use repository
 
@@ -94,7 +94,7 @@ pub fn parse(text: str, file: str) -> Parsed ! Errors {
         let (name, field) = key_parts(entry.key)
         if name == "" { continue }
         if suspicious(name) {
-            // One warning per key of the section (vc25 rows: three keys,
+            // One warning per key of the section (submodule rows: three keys,
             // three warnings; a url-only section, one).
             (mut warnings).push("ignoring suspicious submodule name: {name}")
             continue
