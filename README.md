@@ -1190,10 +1190,23 @@ measurements do not complete M5 or remove any M3 limit.
 
 Owned SSH fixtures accept an explicit `ssh-peer.py --lane` owner; the default
 retains the earlier fixture contract. Mismatched owners and paths escaping their
-lane directory are refused before fixture writes. The live client takes its
-host and fixture root from the plan (`DEN_SSH_HOST`, `DEN_SSH_PEER_ROOT`) and
-refuses any other before network access. This changes only the test endpoint,
-not SSH configuration, keys or the supported wire protocols.
+owner's directory are refused before fixture writes. This changes only the test
+endpoint, not SSH configuration, keys or the supported wire protocols. The live
+SSH leg has no peer of its own; three variables name one:
+
+- `DEN_SSH_HOST`: the SSH peer the live leg connects to (a host name ssh
+  resolves). The client refuses any other host before network access.
+- `DEN_SSH_PEER_ROOT`: the owned fixture directory on that peer, installed by
+  `tools/ssh-peer.py`. The client refuses any other root before network access.
+- `DEN_SSH_CORE_LOCK`: read on the peer when the fixture is installed: the
+  absolute path prefix of the lock files that reserve its CPU slots. The
+  reservation takes `<prefix>-<slot>.lock` (for example `-4-7.lock`), so the
+  fixture shares those cores' lock with whatever else uses them. The installer
+  refuses to run without it.
+
+`tools/gate-record` runs its `ssh-interop` leaf only when both `DEN_SSH_HOST`
+and `DEN_SSH_PEER_ROOT` are set; otherwise it prints a `NOT-RUN ssh-interop`
+line on stderr saying which is missing, and every other leaf runs as before.
 
 ## Loose objects and historical measurements
 

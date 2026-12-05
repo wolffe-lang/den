@@ -348,15 +348,18 @@ fixture directory. Those wrappers export GIT_PROTOCOL=version=2 and exec the
 pinned services. They do not change sshd or SSH configuration, install keys, or
 provide a protocol fallback.
 
-The fixture installer accepts `--lane` (legacy default `vc16`). Its root guard
-checks the declared owner and resolves symlinks before writing; mismatches and
-path escapes fail by name. Default fixture config/service bytes are regression
-tested, and scope units use synthetic homes confined to their own checkout.
-The live client checks its host and fixture root against the plan
-(`DEN_SSH_HOST`, `DEN_SSH_PEER_ROOT`) before any network access: the root must be
-normalized, inside a lane and equal to the planned root. With nothing planned it
-keeps the vc16 default host and owner check. The installer still writes the vc16
-host's reservation lock name; a fixture on another host keeps its own wrapper.
+The fixture installer accepts `--lane` (an owner directory name, with a legacy
+default). Its root guard checks the declared owner and resolves symlinks before
+writing; mismatches and path escapes fail by name. Default fixture
+config/service bytes are regression tested, and scope units use synthetic homes
+confined to their own checkout. The installer takes its reservation lock prefix
+from `DEN_SSH_CORE_LOCK` (absolute; the lock is `<prefix>-<slot>.lock`) and
+refuses without it. The live client checks its host and fixture root against
+the plan (`DEN_SSH_HOST`, `DEN_SSH_PEER_ROOT`) before any network access: both
+must be set, the host must equal the planned host, and the root must be
+normalized, inside an owner directory and equal to the planned root. There is
+no default host or root; `tools/gate-record` does not run the SSH leaf without
+both.
 
 System SSH starts with an argv vector. The remote command's program word goes
 bare when it is plain (letters, digits and `._/+-`), as the pinned Git sends it
