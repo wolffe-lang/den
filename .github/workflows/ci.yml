@@ -6,7 +6,8 @@
 # pinned BY DIGEST in wolf-toolchain.toml (tools/fetch-toolchain refuses
 # a mismatch; nothing is built from source but den itself).
 #
-# THE TIERS (ruling #92, wolf-lang's shape as lope has it; ci/tiers.py,
+# THE TIERS (the house rule for every repository, wolf-lang's shape as lope
+# has it; ci/tiers.py,
 # proven by ci/tiers-test.py in `plan-test`):
 #   tier full     every job: a push to trunk, the nightly, a dispatch, a
 #                 pull request carrying the `full-matrix` label, or one
@@ -212,8 +213,8 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: python3 ci/tiers.py verdict
 
-  # A red nightly opens an issue (ruling #92): a scheduled run has no lane
-  # watching it, so the red has to come and find one. One open issue per
+  # A red nightly opens an issue (the house rule): a scheduled run has no
+  # one watching it, so the red has to come and find someone. One open issue per
   # workflow, its title the dedupe key (ci/nightly-red.sh).
   nightly-red:
     name: nightly red, an issue
