@@ -7,6 +7,10 @@ ulimit -c 0
 export TMPDIR="$root/target/tmp"
 mkdir -p "$TMPDIR"
 python3 ci/tiers-test.py
+python3 -I tools/check-public-text --self-test
+# The container may see the mounted checkout as another user's: trust it for this
+# check's own git calls only.
+GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*' python3 -I tools/check-public-text
 tools/fetch-toolchain
 tools/fetch-oracle
 DEN_GIT=$(python3 -I - "$root" <<'PY'
