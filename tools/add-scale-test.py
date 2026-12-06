@@ -37,11 +37,14 @@ import hashlib
 import os
 from pathlib import Path
 import resource
+import runpy
 import shutil
 import subprocess
 import sys
 import threading
 import time
+
+true_program = runpy.run_path(str(Path(__file__).with_name('measurement-command.py')))['true_program']
 
 BOUND_KIB = 64 * 1024
 LINEAR = 2.2
@@ -129,7 +132,7 @@ def main():
         return dict(status=int(status), stdout=chunks['out'], stderr=chunks['err'],
                     wall=float(wall), cpu=float(user) + float(system), maxrss_kib=int(maxrss))
 
-    floor_kib = min(measured(['/bin/true'], out)['maxrss_kib'] for _ in range(3))
+    floor_kib = min(measured([true_program()], out)['maxrss_kib'] for _ in range(3))
     print(f'FLOOR resident set of a child of the minimal parent: {floor_kib} KiB', flush=True)
 
     def seed(name, n, committed):

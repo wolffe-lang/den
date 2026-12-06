@@ -24,7 +24,7 @@ minimum over --takes runs. Each tool is started by tools/minimal-parent.c,
 which holds almost no memory: a child's ru_maxrss starts at its parent's
 peak, so a tool started from this Python runner read at least the runner's
 own (about 48 MB), and Git's figure was that floor, not Git's (den#114). The
-floor the minimal parent gives (/bin/true started the same way) is printed
+floor the minimal parent gives (the resolved true executable started the same way) is printed
 beside them. den must stay under the stated bounds, which are well under what
 the issue's pulls took before this change (6 min 55 s for an up-to-date pull;
 3.2 GiB for a moved one).
@@ -42,9 +42,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import threading
+
+true_program = runpy.run_path(str(Path(__file__).with_name('measurement-command.py')))['true_program']
 
 BOUNDS = {
     'uptodate': dict(cpu=10.0, rss_kib=512 * 1024),
@@ -171,7 +174,7 @@ def main():
                     wall=float(wall), cpu=float(user) + float(system), user=float(user), system=float(system),
                     maxrss_kib=int(maxrss))
 
-    floor_kib = min(measured(['/bin/true'], out)['maxrss_kib'] for _ in range(3))
+    floor_kib = min(measured([true_program()], out)['maxrss_kib'] for _ in range(3))
     print(f'FLOOR resident set of a child of the minimal parent: {floor_kib} KiB', flush=True)
 
     def take(tool, argv, seed):

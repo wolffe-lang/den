@@ -44,9 +44,12 @@ import argparse
 import hashlib
 import json
 import os
+import runpy
 import shutil
 import subprocess
 from pathlib import Path
+
+true_program = runpy.run_path(str(Path(__file__).with_name('measurement-command.py')))['true_program']
 
 PARAGRAPH = ('fatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\n'
              'and the repository exists.\n')
@@ -116,7 +119,7 @@ def main():
                 k: v.hex() if isinstance(v, bytes) else v for k, v in result.items()})) + '\n')
         return result
 
-    floor = min(measured(['/bin/true'], trees, full)['kib'] for _ in range(3))
+    floor = min(measured([true_program()], trees, full)['kib'] for _ in range(3))
 
     def env_for(missing, tool, default=False):
         env = dict(full)

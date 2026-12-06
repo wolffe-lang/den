@@ -39,9 +39,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import time
+
+true_program = runpy.run_path(str(Path(__file__).with_name('measurement-command.py')))['true_program']
 
 BOUNDS = {
     'diff-quiet': dict(cpu=2.0, rss_kib=192 * 1024),
@@ -166,7 +169,7 @@ def main():
     print(f'SHAPE files={files} commits={commits} {shape}', flush=True)
 
     measurement = Measurement(root, out, a.timeout)
-    floor_kib = min(measurement.run('/bin/true', [], out)['maxrss_kib'] for _ in range(3))
+    floor_kib = min(measurement.run(true_program(), [], out)['maxrss_kib'] for _ in range(3))
     print(f'FLOOR resident set of a child of the minimal parent: {floor_kib} KiB', flush=True)
 
     def take(tool, steps, attributes=False):

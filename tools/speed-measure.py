@@ -37,9 +37,12 @@ import math
 import os
 from pathlib import Path
 import resource
+import runpy
 import shutil
 import subprocess
 import time
+
+true_program = runpy.run_path(str(Path(__file__).with_name('measurement-command.py')))['true_program']
 
 ROOT = Path(__file__).resolve().parent.parent
 STATES = ('cold', 'warm')
@@ -349,7 +352,7 @@ def main():
                         print('SAMPLE', sample, name_row, state, name, 'runs=' + str(len(results)),
                               'cpu=%.6f' % (elapsed / len(results)), flush=True)
         # Peaks, untimed: every row and status, each tool three times, the least.
-        floor_kib = min(peak('/bin/true', dict(argv=[], cwd=fixture, expect=0)) for _ in range(3))
+        floor_kib = min(peak(true_program(), dict(argv=[], cwd=fixture, expect=0)) for _ in range(3))
         memory = {}
         for name_row in ['status'] + chosen:
             row = rows[name_row]
