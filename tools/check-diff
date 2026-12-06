@@ -7,6 +7,7 @@ cd "$DEN_ROOT"
 . tools/lib-toolchain.sh
 case "${1-}" in ''|--units-only|--corpus-only) ;; *) exit 2 ;; esac
 if [ "${1-}" != --corpus-only ]; then
+    tools/env python3 -I tools/measurement-command-test.py
     tools/env python3 -I tools/diff-scale-measurement-test.py
 fi
 for tier in native release; do
