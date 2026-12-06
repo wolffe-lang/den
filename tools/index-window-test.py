@@ -103,6 +103,7 @@ def main():
     parser.add_argument('--parent', required=True, type=Path)
     parser.add_argument('--out', required=True, type=Path)
     parser.add_argument('--timeout', type=int, default=180)
+    parser.add_argument('--dry', action='store_true', help='run one real row on a small fixture')
     args = parser.parse_args()
     args.den = args.den.resolve()
     args.git = args.git.resolve()
@@ -128,7 +129,8 @@ def main():
                 stem.with_suffix('.stderr').open('wb') as stderr:
             parent = subprocess.run([str(args.parent), '--evict', '--timeout', str(args.timeout),
                                      str(stem.with_suffix('.usage')), *command, *argv],
-                                    cwd=cwd, env=env, stdout=stdout, stderr=stderr)
+                                    cwd=cwd, env=env, stdout=stdout, stderr=stderr,
+                                    preexec_fn=child_memory_limit)
         if parent.returncode:
             raise RuntimeError(f'measuring parent exited {parent.returncode} for {label}/{who}')
         code, peak, user, system, wall, timed = stem.with_suffix('.usage').read_text().split()
@@ -155,11 +157,13 @@ def main():
             print(f'  den exit={d["exit"]} stderr={d["stderr"]!r}', flush=True)
         (args.out / 'results.json').write_text(json.dumps(dict(rows=results, observations=observations), indent=2) + '\n')
 
-    for count in COUNTS:
+    for count in ((5000,) if args.dry else COUNTS):
         fixture = args.out / f'objects-{count}.git'
         metadata = generate(str(args.git), fixture, count, env)
         name, number = metadata['selected']['first']
-        if count == 400001:
+        if args.dry:
+            row('index-window-dry', fixture, ['cat-file', '-p', name], payload(number))
+        elif count == 400001:
             row('index-count-400001', fixture, ['cat-file', '-p', name], payload(number))
         elif count == 524289:
             row('index-slot-width-524289', fixture, ['verify-pack', metadata['index']])
