@@ -132,6 +132,102 @@ class Rows:
             stderr_tty=tty, stdout_tty=stdout_tty), default=str) + '\n')
         return rc, bytes(output[1]), bytes(output[2])
 
+    def interrupt(self):
+        service = self.root / 'slow-upload'
+        service.write_text('#!/usr/bin/python3 -I\n'
+            'import os, signal, subprocess, sys\n'
+            'for s in [signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM]: signal.signal(s, signal.SIG_DFL)\n'
+            'signal.pthread_sigmask(signal.SIG_SETMASK, [])\n'
+            'p = subprocess.Popen([os.environ["PROGRESS_TEST_GIT"], "upload-pack", sys.argv[1]], stdin=0, stdout=subprocess.PIPE, stderr=2)\n'
+            'total = 0\n'
+            'while True:\n'
+            ' data = os.read(p.stdout.fileno(), 4096)\n'
+            ' if not data: break\n'
+            ' os.write(1, data); total += len(data)\n'
+            ' if total >= 32768:\n'
+            '  open(os.environ["PROGRESS_TEST_MARKER"], "w").write(str(total))\n'
+            '  signal.pause()\n'
+            'sys.exit(p.wait())\n')
+        service.chmod(0o755)
+        for number, control in [(signal.SIGINT, b'\x03'), (signal.SIGQUIT, b'\x1c')]:
+            marker = self.root / f'transfer-started-{number}'
+            master, slave = pty.openpty()
+            initial = termios.tcgetattr(slave)
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 80, 0, 0))
+            pid = os.fork()
+            if pid == 0:
+                import resource
+                resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+                os.setsid()
+                fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+                for fd in [0, 1, 2]:
+                    os.dup2(slave, fd)
+                os.close(master)
+                if slave > 2:
+                    os.close(slave)
+                for signum in [signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM,
+                               signal.SIGPIPE, signal.SIGXFSZ]:
+                    signal.signal(signum, signal.SIG_DFL)
+                signal.pthread_sigmask(signal.SIG_SETMASK, [])
+                env = dict(self.env, DEN_UPLOAD_PACK=str(service),
+                    PROGRESS_TEST_GIT=self.git, PROGRESS_TEST_MARKER=str(marker))
+                argv = [self.den, 'clone', '--progress', '--no-local',
+                        'file://' + str(self.source), str(self.root / f'interrupted-{number}')]
+                os.execve(self.den, argv, env)
+            os.set_blocking(master, False)
+            trace = bytearray()
+            deadline = time.monotonic() + 15
+            status = None
+            ready = False
+            try:
+                while time.monotonic() < deadline:
+                    try:
+                        trace.extend(os.read(master, 65536))
+                    except (BlockingIOError, OSError):
+                        pass
+                    done, found = os.waitpid(pid, os.WNOHANG)
+                    if done:
+                        status = found
+                        break
+                    if marker.exists() and progress(trace):
+                        ready = True
+                        break
+                    time.sleep(0.005)
+                if status is None:
+                    os.write(master, control)
+                    deadline = time.monotonic() + 10
+                    while time.monotonic() < deadline:
+                        try:
+                            trace.extend(os.read(master, 65536))
+                        except (BlockingIOError, OSError):
+                            pass
+                        done, found = os.waitpid(pid, os.WNOHANG)
+                        if done:
+                            status = found
+                            break
+                        time.sleep(0.005)
+                assert status is not None, ('terminal interrupt did not reap owned child', pid)
+                after = termios.tcgetattr(slave)
+                sentinel = subprocess.run(['/bin/sh', '-c', "printf '\\r\\nPROGRESS-READY\\n'"],
+                    stdin=slave, stdout=slave, stderr=slave, env=self.env, timeout=5)
+                time.sleep(0.01)
+                try:
+                    trace.extend(os.read(master, 65536))
+                except (BlockingIOError, OSError):
+                    pass
+                (self.root / f'interrupt-{number}.pty').write_bytes(trace)
+                (self.root / f'interrupt-{number}.json').write_text(json.dumps(dict(
+                    pid=pid, status=status, requested_signal=number, transfer_started=ready,
+                    default_dispositions=True, initial=initial[:6], after=after[:6]), default=str) + '\n')
+                assert ready, ('no live mid-transfer progress under controlling PTY', bytes(trace))
+                assert os.WIFSIGNALED(status) and os.WTERMSIG(status) == number, status
+                assert initial == after, ('terminal modes changed', initial, after)
+                assert b'\x1b[?25l' not in trace, 'cursor was hidden'
+                assert sentinel.returncode == 0 and b'PROGRESS-READY' in trace, bytes(trace)
+            finally:
+                os.close(master)
+                os.close(slave)
+
     def quiet(self):
         for tty in [False, True]:
             for flags in [['--quiet', '--progress'], ['--progress', '--quiet'],
@@ -189,7 +285,7 @@ class Rows:
 
 ROWS = {'progress-bytes-exits': 'parity', 'progress-nontty-silent': 'nontty',
         'progress-auto-pty': 'terminal', 'progress-fd2-gate': 'fd2',
-        'progress-quiet-veto': 'quiet'}
+        'progress-quiet-veto': 'quiet', 'progress-interrupt-pty': 'interrupt'}
 
 
 def main():
