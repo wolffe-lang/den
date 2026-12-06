@@ -152,28 +152,58 @@ class Rows:
         for number, control in [(signal.SIGINT, b'\x03'), (signal.SIGQUIT, b'\x1c')]:
             marker = self.root / f'transfer-started-{number}'
             master, slave = pty.openpty()
-            initial = termios.tcgetattr(slave)
+            proof_read, proof_write = os.pipe()
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 80, 0, 0))
-            pid = os.fork()
-            if pid == 0:
-                import resource
-                resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-                os.setsid()
-                fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
-                for fd in [0, 1, 2]:
-                    os.dup2(slave, fd)
+            controller = os.fork()
+            if controller == 0:
+                # Keep a session owner alive after the foreground command dies.
+                # Without it macOS hangs up the PTY before mode inspection.
                 os.close(master)
-                if slave > 2:
-                    os.close(slave)
-                for signum in [signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM,
-                               signal.SIGPIPE, signal.SIGXFSZ]:
-                    signal.signal(signum, signal.SIG_DFL)
-                signal.pthread_sigmask(signal.SIG_SETMASK, [])
-                env = dict(self.env, DEN_UPLOAD_PACK=str(service),
-                    PROGRESS_TEST_GIT=self.git, PROGRESS_TEST_MARKER=str(marker))
-                argv = [self.den, 'clone', '--progress', '--no-local',
-                        'file://' + str(self.source), str(self.root / f'interrupted-{number}')]
-                os.execve(self.den, argv, env)
+                os.close(proof_read)
+                result = {}
+                try:
+                    import resource
+                    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+                    os.setsid()
+                    fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+                    signal.signal(signal.SIGTTOU, signal.SIG_IGN)
+                    initial = termios.tcgetattr(slave)
+                    worker = os.fork()
+                    if worker == 0:
+                        os.setpgid(0, 0)
+                        for fd in [0, 1, 2]:
+                            os.dup2(slave, fd)
+                        if slave > 2:
+                            os.close(slave)
+                        for signum in [signal.SIGHUP, signal.SIGINT, signal.SIGQUIT,
+                                       signal.SIGTERM, signal.SIGPIPE, signal.SIGXFSZ,
+                                       signal.SIGTTOU, signal.SIGTTIN, signal.SIGTSTP]:
+                            signal.signal(signum, signal.SIG_DFL)
+                        signal.pthread_sigmask(signal.SIG_SETMASK, [])
+                        # Wait until the controller installs this foreground group.
+                        while os.tcgetpgrp(0) != os.getpgrp():
+                            time.sleep(0.001)
+                        env = dict(self.env, DEN_UPLOAD_PACK=str(service),
+                            PROGRESS_TEST_GIT=self.git, PROGRESS_TEST_MARKER=str(marker))
+                        argv = [self.den, 'clone', '--progress', '--no-local',
+                            'file://' + str(self.source), str(self.root / f'interrupted-{number}')]
+                        os.execve(self.den, argv, env)
+                    os.setpgid(worker, worker)
+                    os.tcsetpgrp(slave, worker)
+                    _, status = os.waitpid(worker, 0)
+                    os.tcsetpgrp(slave, os.getpgrp())
+                    after = termios.tcgetattr(slave)
+                    sentinel = subprocess.run(['/bin/sh', '-c', "printf '\\r\\nPROGRESS-READY\\n'"],
+                        stdin=slave, stdout=slave, stderr=slave, env=self.env, timeout=5)
+                    result = dict(pid=worker, status=status, requested_signal=number,
+                        default_dispositions=True, mode_equal=initial == after,
+                        initial=initial[:6], after=after[:6], sentinel=sentinel.returncode)
+                except BaseException as exc:
+                    result = dict(error=repr(exc))
+                os.write(proof_write, json.dumps(result).encode())
+                os._exit(0 if 'error' not in result else 1)
+            os.close(proof_write)
+            os.close(slave)
             os.set_blocking(master, False)
             trace = bytearray()
             deadline = time.monotonic() + 15
@@ -185,7 +215,7 @@ class Rows:
                         trace.extend(os.read(master, 65536))
                     except (BlockingIOError, OSError):
                         pass
-                    done, found = os.waitpid(pid, os.WNOHANG)
+                    done, found = os.waitpid(controller, os.WNOHANG)
                     if done:
                         status = found
                         break
@@ -201,32 +231,29 @@ class Rows:
                             trace.extend(os.read(master, 65536))
                         except (BlockingIOError, OSError):
                             pass
-                        done, found = os.waitpid(pid, os.WNOHANG)
+                        done, found = os.waitpid(controller, os.WNOHANG)
                         if done:
                             status = found
                             break
                         time.sleep(0.005)
-                assert status is not None, ('terminal interrupt did not reap owned child', pid)
-                after = termios.tcgetattr(slave)
-                sentinel = subprocess.run(['/bin/sh', '-c', "printf '\\r\\nPROGRESS-READY\\n'"],
-                    stdin=slave, stdout=slave, stderr=slave, env=self.env, timeout=5)
-                time.sleep(0.01)
+                assert status is not None, ('terminal interrupt did not reap owned session', controller)
+                proof = json.loads(os.read(proof_read, 65536))
                 try:
                     trace.extend(os.read(master, 65536))
                 except (BlockingIOError, OSError):
                     pass
                 (self.root / f'interrupt-{number}.pty').write_bytes(trace)
-                (self.root / f'interrupt-{number}.json').write_text(json.dumps(dict(
-                    pid=pid, status=status, requested_signal=number, transfer_started=ready,
-                    default_dispositions=True, initial=initial[:6], after=after[:6]), default=str) + '\n')
+                proof['transfer_started'] = ready
+                (self.root / f'interrupt-{number}.json').write_text(json.dumps(proof) + '\n')
+                assert 'error' not in proof, proof
                 assert ready, ('no live mid-transfer progress under controlling PTY', bytes(trace))
-                assert os.WIFSIGNALED(status) and os.WTERMSIG(status) == number, status
-                assert initial == after, ('terminal modes changed', initial, after)
+                assert os.WIFSIGNALED(proof['status']) and os.WTERMSIG(proof['status']) == number, proof
+                assert proof['mode_equal'], proof
                 assert b'\x1b[?25l' not in trace, 'cursor was hidden'
-                assert sentinel.returncode == 0 and b'PROGRESS-READY' in trace, bytes(trace)
+                assert proof['sentinel'] == 0 and b'PROGRESS-READY' in trace, (proof, bytes(trace))
             finally:
                 os.close(master)
-                os.close(slave)
+                os.close(proof_read)
 
     def quiet(self):
         for tty in [False, True]:
