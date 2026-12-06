@@ -1,0 +1,42 @@
+#!/bin/sh
+# Progress state machine and real terminal integration, with explicit tiers.
+set -eu
+DEN_ROOT=$(cd "$(dirname "$0")/.." && pwd)
+export DEN_ROOT SHELL=/bin/sh
+cd "$DEN_ROOT"
+. tools/lib-toolchain.sh
+tiers='native release'
+units_only=0
+for arg in "$@"; do
+    case "$arg" in
+        --native) tiers=native ;;
+        --units-only) units_only=1 ;;
+        *) echo "check-progress: unknown option $arg" >&2; exit 2 ;;
+    esac
+done
+mkdir -p target/tmp
+export TMPDIR="$DEN_ROOT/target/tmp"
+for tier in $tiers; do
+    mkdir -p "target/$tier"
+    flag=
+    if [ "$tier" = release ]; then flag=--release; fi
+    "$WOLF" build $flag --deny-warnings src/progress_test.lu -o "target/$tier/progress-test"
+    "target/$tier/progress-test"
+    if [ "$units_only" = 0 ]; then
+        case_root=$(mktemp -d "$DEN_ROOT/target/progress-$tier.XXXXXX")
+        for row in progress-bytes-exits progress-nontty-silent progress-auto-pty progress-fd2-gate progress-quiet-veto progress-interrupt-pty; do
+            tools/env python3 -I tools/progress-test.py \
+                --den "$DEN_ROOT/target/$tier/den" \
+                --git "${DEN_GIT:-/usr/bin/git}" \
+                --root "$case_root/$row" --row "$row"
+        done
+    fi
+done
+"$WOLF" conform-run src/progress_test.lu --checked --json >target/progress-checked.json
+cat target/progress-checked.json
+python3 -I - target/progress-checked.json <<'PY'
+import json, sys
+rows = [json.loads(line) for line in open(sys.argv[1]) if line.startswith('{')]
+assert len(rows) == 1 and rows[0].get('verdict') == 'exit(0)', rows
+print('PASS progress-checked')
+PY
