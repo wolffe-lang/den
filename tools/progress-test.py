@@ -132,6 +132,16 @@ class Rows:
             stderr_tty=tty, stdout_tty=stdout_tty), default=str) + '\n')
         return rc, bytes(output[1]), bytes(output[2])
 
+    def quiet(self):
+        for tty in [False, True]:
+            for flags in [['--quiet', '--progress'], ['--progress', '--quiet'],
+                          ['-q', '--progress'], ['--progress', '-q']]:
+                row = self.call(['clone'] + flags + [str(self.source),
+                    f'quiet-{self.serial}'], tty=tty)
+                assert row == (0, b'', b''), (flags, tty, row)
+        bad = self.call(['clone', '--quiet', '--progress', 'missing-source', 'quiet-bad'], tty=True)
+        assert bad[0] != 0 and b'does not exist' in bad[2] and not progress(bad[2]), bad
+
     def terminal(self):
         row = self.call(['clone', str(self.source), 'terminal-auto'], tty=True)
         assert row[0] == 0 and row[1] == b'', row
@@ -178,7 +188,8 @@ class Rows:
 
 
 ROWS = {'progress-bytes-exits': 'parity', 'progress-nontty-silent': 'nontty',
-        'progress-auto-pty': 'terminal', 'progress-fd2-gate': 'fd2'}
+        'progress-auto-pty': 'terminal', 'progress-fd2-gate': 'fd2',
+        'progress-quiet-veto': 'quiet'}
 
 
 def main():
