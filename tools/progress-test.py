@@ -132,6 +132,19 @@ class Rows:
             stderr_tty=tty, stdout_tty=stdout_tty), default=str) + '\n')
         return rc, bytes(output[1]), bytes(output[2])
 
+    def terminal(self):
+        row = self.call(['clone', str(self.source), 'terminal-auto'], tty=True)
+        assert row[0] == 0 and row[1] == b'', row
+        assert progress(row[2]) and b'\r' in row[2], ('real stderr PTY has no live phase', row)
+
+    def fd2(self):
+        row = self.call(['clone', str(self.source), 'fd2-auto'], tty=True)
+        inverted = self.call(['clone', str(self.source), 'fd1-auto'], stdout_tty=True)
+        forced = self.call(['clone', '--progress', str(self.source), 'fd2-force'])
+        assert row[0] == inverted[0] == forced[0] == 0, (row, inverted, forced)
+        assert progress(row[2]) and not progress(inverted[2]), (row, inverted)
+        assert progress(forced[2]) and b'\r' not in forced[2], forced
+
     def nontty(self):
         off = self.call(['clone', '--no-progress', str(self.source), 'pipe-off'])
         auto = self.call(['clone', str(self.source), 'pipe-auto'])
@@ -164,7 +177,8 @@ class Rows:
         assert self.call(['checkout', '--no-progress', 'missing-branch'], self.source)[:2] == self.call(['checkout', '--progress', 'missing-branch'], self.source)[:2]
 
 
-ROWS = {'progress-bytes-exits': 'parity', 'progress-nontty-silent': 'nontty'}
+ROWS = {'progress-bytes-exits': 'parity', 'progress-nontty-silent': 'nontty',
+        'progress-auto-pty': 'terminal', 'progress-fd2-gate': 'fd2'}
 
 
 def main():
