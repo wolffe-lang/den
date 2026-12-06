@@ -135,9 +135,11 @@ class Rows:
     def interrupt(self):
         service = self.root / 'slow-upload'
         service.write_text('#!/usr/bin/python3 -I\n'
-            'import os, signal, subprocess, sys\n'
+            'import json, os, signal, subprocess, sys\n'
             'for s in [signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM]: signal.signal(s, signal.SIG_DFL)\n'
             'signal.pthread_sigmask(signal.SIG_SETMASK, [])\n'
+            'isolated = os.environ.get("PROGRESS_TEST_QUIT") == "1"\n'
+            'if isolated: os.setpgid(0, 0)\n'
             'p = subprocess.Popen([os.environ["PROGRESS_TEST_GIT"], "upload-pack", sys.argv[1]], stdin=0, stdout=subprocess.PIPE, stderr=2)\n'
             'total = 0\n'
             'while True:\n'
@@ -145,7 +147,17 @@ class Rows:
             ' if not data: break\n'
             ' os.write(1, data); total += len(data)\n'
             ' if total >= 32768:\n'
-            '  open(os.environ["PROGRESS_TEST_MARKER"], "w").write(str(total))\n'
+            '  marker = os.environ["PROGRESS_TEST_MARKER"]\n'
+            '  metadata = dict(bytes=total, helper_pid=os.getpid(), helper_pgid=os.getpgrp(), subject_pgid=int(os.environ["PROGRESS_TEST_SUBJECT_PGID"]), isolated=isolated)\n'
+            '  with open(marker + ".tmp", "w") as f: json.dump(metadata, f)\n'
+            '  os.replace(marker + ".tmp", marker)\n'
+            '  if isolated:\n'
+            '   while os.read(0, 4096): pass\n'
+            '   p.stdout.close()\n'
+            '   code = p.wait()\n'
+            '   with open(marker + ".helper-exit.tmp", "w") as f: json.dump(dict(python_exit=0, service_exit=code), f)\n'
+            '   os.replace(marker + ".helper-exit.tmp", marker + ".helper-exit")\n'
+            '   sys.exit(0)\n'
             '  signal.pause()\n'
             'sys.exit(p.wait())\n')
         service.chmod(0o755)
@@ -184,7 +196,9 @@ class Rows:
                         while os.tcgetpgrp(0) != os.getpgrp():
                             time.sleep(0.001)
                         env = dict(self.env, DEN_UPLOAD_PACK=str(service),
-                            PROGRESS_TEST_GIT=self.git, PROGRESS_TEST_MARKER=str(marker))
+                            PROGRESS_TEST_GIT=self.git, PROGRESS_TEST_MARKER=str(marker),
+                            PROGRESS_TEST_SUBJECT_PGID=str(os.getpgrp()),
+                            PROGRESS_TEST_QUIT='1' if number == signal.SIGQUIT else '0')
                         argv = [self.den, 'clone', '--progress', '--no-local',
                             'file://' + str(self.source), str(self.root / f'interrupted-{number}')]
                         os.execve(self.den, argv, env)
@@ -223,8 +237,14 @@ class Rows:
                         ready = True
                         break
                     time.sleep(0.005)
+                helper = json.loads(marker.read_text()) if marker.exists() else None
+                quit_safe = (helper is not None and helper['isolated'] and
+                             helper['helper_pgid'] != helper['subject_pgid'])
                 if status is None:
-                    os.write(master, control)
+                    # Never send QUIT unless the Python forwarder proved that it
+                    # left the subject's foreground group. INT is safe cleanup.
+                    sent = control if number != signal.SIGQUIT or quit_safe else b'\x03'
+                    os.write(master, sent)
                     deadline = time.monotonic() + 10
                     while time.monotonic() < deadline:
                         try:
@@ -244,6 +264,16 @@ class Rows:
                     pass
                 (self.root / f'interrupt-{number}.pty').write_bytes(trace)
                 proof['transfer_started'] = ready
+                proof['helper'] = helper
+                if ready and number == signal.SIGQUIT:
+                    receipt = pathlib.Path(str(marker) + '.helper-exit')
+                    deadline = time.monotonic() + 5
+                    while not receipt.exists() and time.monotonic() < deadline:
+                        time.sleep(0.005)
+                    assert quit_safe and helper['subject_pgid'] == proof['pid'], (helper, proof)
+                    assert receipt.exists(), 'isolated Python helper did not exit on pipe EOF'
+                    proof['helper_exit'] = json.loads(receipt.read_text())
+                    assert proof['helper_exit']['python_exit'] == 0, proof
                 (self.root / f'interrupt-{number}.json').write_text(json.dumps(proof) + '\n')
                 assert 'error' not in proof, proof
                 assert ready, ('no live mid-transfer progress under controlling PTY', bytes(trace))
