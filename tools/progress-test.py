@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""Terminal progress integration rows; only owned fixtures and explicit argv."""
+import argparse
+import errno
+import hashlib
+import json
+import os
+import pathlib
+import pty
+import pwd
+import selectors
+import signal
+import struct
+import subprocess
+import sys
+import termios
+import time
+import fcntl
+
+PHASES = (b'Preparing transfer', b'Copying objects', b'Counting objects',
+          b'Compressing objects', b'Receiving objects', b'Writing objects',
+          b'Verifying objects', b'Resolving deltas', b'Updating files',
+          b'Updating index', b'Scanning files', b'Walking history')
+
+
+def progress(data):
+    return b'den: ' in data and any(x in data for x in PHASES)
+
+
+class Rows:
+    def __init__(self, args):
+        self.args = args
+        self.root = pathlib.Path(args.root).resolve()
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.git = str(pathlib.Path(args.git).resolve())
+        self.den = str(pathlib.Path(args.den).resolve())
+        self.home = self.root / 'home'
+        self.home.mkdir(exist_ok=True)
+        config = self.root / 'gitconfig'
+        config.write_text('[user]\n name = Progress Fixture\n email = progress@example.invalid\n'
+                          '[commit]\n gpgsign = false\n[pack]\n threads = 2\n'
+                          '[init]\n defaultBranch = main\n[core]\n pager = cat\n')
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+        self.env.update(HOME=str(self.home), SHELL='/bin/sh', LC_ALL='C.UTF-8', TZ='UTC',
+                        XDG_CONFIG_HOME=str(self.home / 'xdg'), GIT_CONFIG_NOSYSTEM='1',
+                        GIT_CONFIG_GLOBAL=str(config), GIT_TERMINAL_PROMPT='0',
+                        GIT_AUTHOR_DATE='1700000000 +0000', GIT_COMMITTER_DATE='1700000000 +0000',
+                        GIT_PAGER='cat', PAGER='cat', GIT_EDITOR='/usr/bin/false',
+                        TMPDIR=str(self.root), TERM='xterm-256color')
+        self.genv = dict(self.env, HOME=pwd.getpwuid(os.getuid()).pw_dir)
+        self.source = self.root / 'source'
+        self.g(['init', '-q', '-b', 'main', str(self.source)])
+        stream = bytearray()
+        for n in range(16):
+            stream.extend(f'commit refs/heads/main\nmark :{n+1}\ncommitter Progress Fixture <progress@example.invalid> {1700000000+n} +0000\ndata {len(str(n))+8}\nfixture {n}\n'.encode())
+            if n:
+                stream.extend(f'from :{n}\n'.encode())
+            data = b''.join(hashlib.sha256(f'{n}:{k}'.encode()).digest() for k in range(512))
+            stream.extend(f'M 100644 inline f{n:02d}\ndata {len(data)}\n'.encode())
+            stream.extend(data + b'\n\n')
+        stream.extend(b'done\n')
+        self.g(['fast-import', '--quiet'], cwd=self.source, data=bytes(stream))
+        self.g(['reset', '--hard', '-q', 'HEAD'], cwd=self.source)
+        self.g(['branch', 'alternate', 'HEAD~5'], cwd=self.source)
+        self.serial = 0
+
+    def g(self, argv, cwd=None, data=None):
+        p = subprocess.run([self.git] + list(map(str, argv)), cwd=cwd or self.root,
+                           env=self.genv, input=data, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, timeout=60)
+        if p.returncode:
+            raise AssertionError(('fixture git', argv, p.returncode, p.stderr))
+        return p.stdout
+
+    def fresh(self, name):
+        p = self.root / name
+        self.g(['clone', '-q', str(self.source), str(p)])
+        self.g(['branch', 'alternate', 'origin/alternate'], cwd=p)
+        return p
+
+    def call(self, argv, cwd=None, tty=False, stdout_tty=False, extra=None):
+        """Capture both fds independently; PTY is real, not an isatty mock."""
+        self.serial += 1
+        masters, slaves = {}, {}
+        for fd, enabled in [(1, stdout_tty), (2, tty)]:
+            if enabled:
+                m, s = pty.openpty()
+                attr = termios.tcgetattr(s)
+                attr[1] &= ~termios.ONLCR
+                termios.tcsetattr(s, termios.TCSANOW, attr)
+                fcntl.ioctl(s, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 80, 0, 0))
+                assert os.isatty(s)
+                masters[fd], slaves[fd] = m, s
+        env = dict(self.env)
+        env.update(extra or {})
+        child = subprocess.Popen([self.den] + list(map(str, argv)), cwd=cwd or self.root,
+                                 env=env, stdin=subprocess.DEVNULL,
+                                 stdout=slaves.get(1, subprocess.PIPE),
+                                 stderr=slaves.get(2, subprocess.PIPE))
+        for s in slaves.values():
+            os.close(s)
+        selector = selectors.DefaultSelector()
+        for fd, stream in [(1, child.stdout), (2, child.stderr)]:
+            selector.register(masters[fd] if fd in masters else stream, selectors.EVENT_READ, fd)
+        output = {1: bytearray(), 2: bytearray()}
+        started = time.monotonic()
+        while selector.get_map():
+            if time.monotonic() - started > 60:
+                raise AssertionError('owned command exceeded integration deadline')
+            for key, _ in selector.select(1):
+                try:
+                    data = os.read(key.fd, 65536)
+                except OSError as exc:
+                    if exc.errno != errno.EIO:
+                        raise
+                    data = b''
+                if data:
+                    output[key.data].extend(data)
+                else:
+                    selector.unregister(key.fileobj)
+        selector.close()
+        rc = child.wait(timeout=5)
+        for m in masters.values():
+            os.close(m)
+        for stream in [child.stdout, child.stderr]:
+            if stream:
+                stream.close()
+        prefix = self.root / f'command-{self.serial:03d}'
+        prefix.with_suffix('.stdout').write_bytes(output[1])
+        prefix.with_suffix('.stderr').write_bytes(output[2])
+        prefix.with_suffix('.json').write_text(json.dumps(dict(argv=argv, exit=rc,
+            stderr_tty=tty, stdout_tty=stdout_tty), default=str) + '\n')
+        return rc, bytes(output[1]), bytes(output[2])
+
+    def parity(self):
+        for command, rest in [('status', ['--porcelain=v1', '-z']),
+                              ('log', ['--format=%H%00%s', '-n', '3']),
+                              ('checkout', ['alternate'])]:
+            plain = self.fresh(command + '-plain')
+            forced = self.fresh(command + '-forced')
+            a = self.call([command, '--no-progress'] + rest, plain)
+            b = self.call([command, '--progress'] + rest, forced)
+            assert a[0] == b[0] == 0, (command, a, b)
+            assert a[:2] == b[:2], (command, a, b)
+            assert progress(b[2]), (command, 'force did not emit a phase', b)
+            if command == 'checkout':
+                assert self.g(['rev-parse', 'HEAD'], plain) == self.g(['rev-parse', 'HEAD'], forced)
+                assert self.g(['status', '--porcelain'], plain) == self.g(['status', '--porcelain'], forced)
+        a = self.call(['clone', '--no-progress', str(self.source), 'clone-plain'])
+        b = self.call(['clone', '--progress', str(self.source), 'clone-forced'])
+        assert a[0] == b[0] == 0 and a[:2] == b[:2], (a, b)
+        assert progress(b[2]), b
+        for flag in ['--no-progress', '--progress']:
+            bad = self.call(['checkout', flag, 'missing-branch'], self.source)
+            assert bad[0] != 0 and bad[1] == b'', bad
+        assert self.call(['checkout', '--no-progress', 'missing-branch'], self.source)[:2] == self.call(['checkout', '--progress', 'missing-branch'], self.source)[:2]
+
+
+ROWS = {'progress-bytes-exits': 'parity'}
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument('--den', required=True)
+    p.add_argument('--git', default='/usr/bin/git')
+    p.add_argument('--root', required=True)
+    p.add_argument('--row', choices=list(ROWS), required=True)
+    args = p.parse_args()
+    try:
+        rows = Rows(args)
+        getattr(rows, ROWS[args.row])()
+    except (AssertionError, OSError, subprocess.SubprocessError) as exc:
+        print('FAIL', args.row, str(exc), flush=True)
+        return 1
+    print('PASS', args.row, flush=True)
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
