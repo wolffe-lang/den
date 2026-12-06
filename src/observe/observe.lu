@@ -1,0 +1,78 @@
+// Numeric operation events, independent of repository layout or terminal UI.
+// A caller owns the sink and its bounded context. No process-global observer,
+// extra object walk, string formatting or clock read on the disabled path.
+
+/// Eight opaque integer registers belong to the callback, not the algorithms.
+/// Returning scalars avoids allocating/copying a context list on every event.
+/// This shape uses the pinned language's read-only function-value parameters.
+pub struct Observer {
+    enabled: bool,
+    state: List[int],
+    notify: fn(List[int], int, int, int, int) -> (int, int, int, int, int, int, int, int),
+}
+
+fn discard(state: List[int], phase: int, done: int, total: int, bytes: int) -> (
+    int,
+    int,
+    int,
+    int,
+    int,
+    int,
+    int,
+    int,
+) {
+    let _ = state.len
+    let _ = phase
+    let _ = done
+    let _ = total
+    let _ = bytes
+    (0, 0, 0, 0, 0, 0, 0, 0)
+}
+
+/// Library entry points are silent unless their caller supplies an observer.
+pub fn disabled() -> Observer {
+    Observer { enabled: false, state: List[int](), notify: discard }
+}
+
+/// Report completed work. A negative total is unknown, never a percentage.
+/// bytes is cumulative within this phase. Call only after successful work.
+pub fn event(mut sink: Observer, phase: int, done: int, total: int, bytes: int) {
+    if !sink.enabled || sink.state.len != 8 { return }
+    let notify = sink.notify
+    let (a, b, c, d, e, f, g, h) = notify(sink.state, phase, done, total, bytes)
+    sink.state[0] = a
+    sink.state[1] = b
+    sink.state[2] = c
+    sink.state[3] = d
+    sink.state[4] = e
+    sink.state[5] = f
+    sink.state[6] = g
+    sink.state[7] = h
+}
+
+/// Make room for ordinary output without resetting the operation's clock.
+pub fn clear(mut sink: Observer) { event(mut sink, 0, 0, 0, 0) }
+
+pub fn preparing() -> int { 1 }
+
+pub fn copying() -> int { 2 }
+
+pub fn counting() -> int { 3 }
+
+pub fn compressing() -> int { 4 }
+
+pub fn receiving() -> int { 5 }
+
+pub fn writing() -> int { 6 }
+
+pub fn verifying() -> int { 7 }
+
+pub fn resolving() -> int { 8 }
+
+pub fn checkout() -> int { 9 }
+
+pub fn index() -> int { 10 }
+
+pub fn scanning() -> int { 11 }
+
+pub fn history() -> int { 12 }
