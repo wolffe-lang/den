@@ -66,7 +66,7 @@ class MeasurementTest(unittest.TestCase):
             with self.subTest(timeout=timeout):
                 report = self.work / 'invalid-usage'
                 result = subprocess.run([str(measurement.parent), '--timeout', timeout,
-                                         str(report), sys.executable])
+                                         str(report), sys.executable, '-I', '-c', ''])
                 self.assertEqual(result.returncode, 64)
                 self.assertFalse(report.exists())
 
