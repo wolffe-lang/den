@@ -11,6 +11,16 @@
 - Read local time zones and identities as Git does, name directories the walk cannot open, and handle submodules and the everyday wire gaps over smart HTTP.
 - The entries below give the detail of each part of this release.
 
+### a portable native child for measurement floors
+
+- Resolve `true` through `PATH` for the add, pull, diff, transport-helper and speed
+  measurement floors and the process-measurement regression. macOS supplies
+  `/usr/bin/true`, not `/bin/true`; the regression failed with child exit 127
+  before its memory assertion. A missing executable now refuses by name, and
+  a relative `PATH` yields a stable absolute command before the child changes
+  directory. No native-parent behavior, oracle identity or measurement bound
+  changes. The diff unit gate includes the resolver's path and refusal rows.
+
 ### the release gate completes after a planned skip; the field leg is information
 
 - The release workflows call the shared release infrastructure at
