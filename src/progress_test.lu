@@ -1,0 +1,37 @@
+//! member: false
+
+use progress
+
+fn main() -> int {
+    assert(!progress.tick_due(0, -100000000, 250000000, 249999999))
+    assert(progress.tick_due(0, -100000000, 250000000, 250000000))
+    assert(!progress.tick_due(0, 250000000, 0, 349999999))
+    assert(progress.tick_due(0, 250000000, 0, 350000000))
+    assert(!progress.tick_due(0, 250000000, 0, 200000000))
+    let auto = progress.policy(["clone", "source", "destination"], false)
+    assert(!auto.enabled && auto.words.len == 3)
+    let terminal = progress.policy(["clone", "source"], true)
+    assert(terminal.enabled && !terminal.forced)
+    let forced = progress.policy(["clone", "--progress", "source"], false)
+    assert(forced.enabled && forced.forced && forced.words.len == 2)
+    for words in [
+        ["clone", "--quiet", "--progress", "source"],
+        ["clone", "--progress", "--quiet", "source"],
+    ] {
+        let quiet = progress.policy(words, true)
+        assert(!quiet.enabled && quiet.quiet)
+    }
+    let off = progress.policy(["clone", "--progress", "--no-progress", "source"], true)
+    assert(!off.enabled)
+    let on = progress.policy(["clone", "--no-progress", "--progress", "source"], false)
+    assert(on.enabled)
+    let path = progress.policy(["status", "--", "--progress"], false)
+    assert(!path.enabled && path.words.len == 3 && path.words[2] == "--progress")
+    assert(progress.clipped("abc", 2) == "ab")
+    assert(progress.clipped("⠹ xyz", 3) == "⠹ x")
+    assert(progress.clipped("⠹ xyz", 0) == "")
+    print("PASS progress-refresh-cap")
+    print("PASS progress-display-width")
+    print("PASS progress-policy")
+    0
+}
