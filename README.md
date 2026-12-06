@@ -131,6 +131,17 @@ tiers must agree on their E1010 count, since that agreement is why the test
 programs build on native alone. `tools/mkden OUTDIR` checks ET_EXEC/no PT_INTERP
 and prints full/stripped binary digests. No host-specific glibc is substituted.
 
+### Measurement floor child
+
+The add, pull, diff, transport-helper and speed measurements resolve the native
+`true` executable through `PATH` with `tools/measurement-command.py`, rather
+than assuming `/bin/true` exists. The selected path is made absolute before a
+child changes directory. A missing or non-executable `true` refuses with
+`measurement-true-unavailable`, before a failed exec can be counted as a floor.
+`tools/check-diff` runs the resolver rows and process-measurement regressions on
+both supported host systems. Oracle identities and measurement bounds do not
+change.
+
 ### Speed rows
 
 `tools/check-status-speed` holds four everyday commands to a multiple of the
