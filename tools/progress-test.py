@@ -132,6 +132,14 @@ class Rows:
             stderr_tty=tty, stdout_tty=stdout_tty), default=str) + '\n')
         return rc, bytes(output[1]), bytes(output[2])
 
+    def nontty(self):
+        off = self.call(['clone', '--no-progress', str(self.source), 'pipe-off'])
+        auto = self.call(['clone', str(self.source), 'pipe-auto'])
+        stdout_terminal = self.call(['clone', str(self.source), 'stdout-terminal'], stdout_tty=True)
+        assert off[0] == auto[0] == stdout_terminal[0] == 0, (off, auto, stdout_terminal)
+        for row in [off, auto, stdout_terminal]:
+            assert not progress(row[2]) and b'\r' not in row[2], row
+
     def parity(self):
         for command, rest in [('status', ['--porcelain=v1', '-z']),
                               ('log', ['--format=%H%00%s', '-n', '3']),
@@ -156,7 +164,7 @@ class Rows:
         assert self.call(['checkout', '--no-progress', 'missing-branch'], self.source)[:2] == self.call(['checkout', '--progress', 'missing-branch'], self.source)[:2]
 
 
-ROWS = {'progress-bytes-exits': 'parity'}
+ROWS = {'progress-bytes-exits': 'parity', 'progress-nontty-silent': 'nontty'}
 
 
 def main():
