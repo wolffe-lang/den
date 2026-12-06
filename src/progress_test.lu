@@ -1,8 +1,35 @@
 //! member: false
 
 use progress
+use observe
+
+fn remember(state: List[int], phase: int, done: int, total: int, bytes: int) -> (
+    int,
+    int,
+    int,
+    int,
+    int,
+    int,
+    int,
+    int,
+) {
+    (state[0] + 1, phase, done, total, bytes, state[5], state[6], state[7])
+}
 
 fn main() -> int {
+    var sink = observe.Observer {
+        enabled: false,
+        state: [0, 0, 0, 0, 0, 0, 0, 0],
+        notify: remember,
+    }
+    observe.event(mut sink, observe.receiving(), 2, -1, 4096)
+    assert(sink.state[0] == 0)
+    sink.enabled = true
+    observe.event(mut sink, observe.receiving(), 2, -1, 4096)
+    assert(sink.state[0] == 1 && sink.state[1] == observe.receiving())
+    assert(sink.state[2] == 2 && sink.state[3] == -1 && sink.state[4] == 4096)
+    observe.clear(mut sink)
+    assert(sink.state[0] == 2 && sink.state[1] == 0)
     assert(!progress.tick_due(0, -100000000, 250000000, 249999999))
     assert(progress.tick_due(0, -100000000, 250000000, 250000000))
     assert(!progress.tick_due(0, 250000000, 0, 349999999))
