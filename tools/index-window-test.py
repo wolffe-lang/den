@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""Real index boundaries beside Git, without retaining fixture payloads.
+
+Generate packed unique blobs through Git fast-import in fixed-size batches.
+The 400,001-object case crosses the old count bound; 524,289 crosses the
+old offset sort's 19-bit slot representation; 600,001 crosses a 16 MiB
+idx-v2. Selected objects cover the first/last slots and fanout edges.
+Only Git commands and documented object formats are used as the oracle.
+
+This driver does not accept a refusal as a pass. Every child result and its
+minimal-parent resource reading is retained in a fresh output directory.
+Timings are observations here, not a substitute for the campaign scoreboard.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import resource
+import struct
+import subprocess
+import sys
+
+
+COUNTS = (400001, 524289, 600001)
+BATCH = 1024
+
+
+def payload(number):
+    return f'windowed index object {number:08d}\n'.encode('ascii')
+
+
+def child_memory_limit():
+    # macOS maps system images above a practical RLIMIT_AS. Bound its data
+    # segment instead; fixture input and our batches are independently bounded.
+    kind = resource.RLIMIT_DATA if sys.platform == 'darwin' else resource.RLIMIT_AS
+    limit = 2 * 1024 * 1024 * 1024
+    _, hard = resource.getrlimit(kind)
+    if hard != resource.RLIM_INFINITY:
+        limit = min(limit, hard)
+    resource.setrlimit(kind, (limit, limit))
+
+
+def generate(git, directory, count, env):
+    subprocess.run([git, 'init', '--bare', '-q', str(directory)], env=env, check=True)
+    first, last = {}, {}
+    with (directory / 'fast-import.stdout').open('wb') as stdout, \
+            (directory / 'fast-import.stderr').open('wb') as stderr:
+        command = [git, '-c', 'pack.threads=2', '-c', 'gc.auto=0',
+                   '-c', 'fastimport.unpackLimit=0', 'fast-import', '--quiet']
+        process = subprocess.Popen(command, cwd=directory, env=env, stdin=subprocess.PIPE,
+                                   stdout=stdout, stderr=stderr, preexec_fn=child_memory_limit)
+        try:
+            for start in range(0, count, BATCH):
+                batch = bytearray()
+                for number in range(start, min(start + BATCH, count)):
+                    body = payload(number)
+                    name = hashlib.sha1(b'blob ' + str(len(body)).encode() + b'\0' + body).hexdigest()
+                    bucket = name[:2]
+                    if bucket not in first or name < first[bucket][0]:
+                        first[bucket] = (name, number)
+                    if bucket not in last or name > last[bucket][0]:
+                        last[bucket] = (name, number)
+                    batch.extend(b'blob\ndata ' + str(len(body)).encode() + b'\n' + body + b'\n')
+                process.stdin.write(batch)
+                if start % (100 * BATCH) == 0:
+                    print(f'fixture {count}: emitted {min(start + BATCH, count)} objects', flush=True)
+            process.stdin.write(b'done\n')
+        finally:
+            process.stdin.close()
+            code = process.wait()
+        if code:
+            raise RuntimeError(f'fixture fast-import exited {code}; see {directory}/fast-import.stderr')
+    indexes = list((directory / 'objects' / 'pack').glob('*.idx'))
+    if len(indexes) != 1:
+        raise RuntimeError(f'expected one fixture index, found {indexes}')
+    index = indexes[0]
+    with index.open('rb') as source:
+        header = source.read(1032)
+    if header[:8] != b'\xfftOc\0\0\0\x02':
+        raise RuntimeError('fixture did not produce an idx-v2')
+    actual = struct.unpack_from('>I', header, 1028)[0]
+    if actual != count:
+        raise RuntimeError(f'fixture has {actual} objects, expected {count}')
+    if count == 600001 and index.stat().st_size <= 16 * 1024 * 1024:
+        raise RuntimeError('fixture did not cross the index byte boundary')
+    selected = {'first': min(first.values()), 'last': max(last.values())}
+    for bucket in ('00', '01', '7f', '80', 'fe', 'ff'):
+        if bucket not in first:
+            raise RuntimeError(f'fixture has no bucket {bucket}')
+        selected[f'bucket-{bucket}-first'] = first[bucket]
+        selected[f'bucket-{bucket}-last'] = last[bucket]
+    metadata = dict(count=count, index=str(index), index_bytes=index.stat().st_size,
+                    pack_bytes=index.with_suffix('.pack').stat().st_size, selected=selected)
+    (directory / 'fixture.json').write_text(json.dumps(metadata, indent=2) + '\n')
+    return metadata
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--den', required=True, type=Path)
+    parser.add_argument('--git', required=True, type=Path)
+    parser.add_argument('--parent', required=True, type=Path)
+    parser.add_argument('--out', required=True, type=Path)
+    parser.add_argument('--timeout', type=int, default=180)
+    args = parser.parse_args()
+    args.den = args.den.resolve()
+    args.git = args.git.resolve()
+    args.parent = args.parent.resolve()
+    args.out = args.out.resolve()
+    for binary in (args.den, args.git, args.parent):
+        if not binary.is_file() or not os.access(binary, os.X_OK):
+            raise RuntimeError(f'not an executable: {binary}')
+    args.out.mkdir(parents=True, exist_ok=False)
+    home = args.out / 'home'
+    home.mkdir()
+    env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+    env.update(HOME=str(home), SHELL='/bin/sh', LC_ALL='C',
+               GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null',
+               GIT_TERMINAL_PROMPT='0', GIT_OPTIONAL_LOCKS='0')
+    results = []
+    observations = []
+
+    def measure(label, who, cwd, argv):
+        stem = args.out / f'{label}-{who}'
+        command = [str(args.git), '-c', 'pack.threads=2'] if who == 'git' else [str(args.den)]
+        with stem.with_suffix('.stdout').open('wb') as stdout, \
+                stem.with_suffix('.stderr').open('wb') as stderr:
+            parent = subprocess.run([str(args.parent), '--evict', '--timeout', str(args.timeout),
+                                     str(stem.with_suffix('.usage')), *command, *argv],
+                                    cwd=cwd, env=env, stdout=stdout, stderr=stderr)
+        if parent.returncode:
+            raise RuntimeError(f'measuring parent exited {parent.returncode} for {label}/{who}')
+        code, peak, user, system, wall, timed = stem.with_suffix('.usage').read_text().split()
+        result = dict(label=label, tool=who, command=argv, exit=int(code), peak_kib=int(peak),
+                      cpu_s=float(user) + float(system), wall_s=float(wall), timed_out=bool(int(timed)),
+                      stdout=stem.with_suffix('.stdout').read_bytes(),
+                      stderr=stem.with_suffix('.stderr').read_bytes())
+        if who == 'git' and (result['exit'] or result['timed_out']):
+            raise RuntimeError(f'oracle failed for {label}: {result}')
+        observations.append({**result, 'stdout': result['stdout'].hex(), 'stderr': result['stderr'].hex()})
+        print(f'COST {label} tool={who} exit={code} wall={wall} cpu={result["cpu_s"]:.6f} '
+              f'peak_kib={peak} timed_out={timed}', flush=True)
+        return result
+
+    def row(label, cwd, argv, expected=b''):
+        g = measure(label, 'git', cwd, argv)
+        d = measure(label, 'den', cwd, argv)
+        if g['stdout'] != expected or g['stderr']:
+            raise RuntimeError(f'unexpected oracle bytes for {label}: {g}')
+        passed = not d['timed_out'] and (d['exit'], d['stdout'], d['stderr']) == (0, g['stdout'], g['stderr'])
+        results.append(dict(name=label, passed=passed))
+        print(('PASS ' if passed else 'FAIL ') + label, flush=True)
+        if not passed:
+            print(f'  den exit={d["exit"]} stderr={d["stderr"]!r}', flush=True)
+        (args.out / 'results.json').write_text(json.dumps(dict(rows=results, observations=observations), indent=2) + '\n')
+
+    for count in COUNTS:
+        fixture = args.out / f'objects-{count}.git'
+        metadata = generate(str(args.git), fixture, count, env)
+        name, number = metadata['selected']['first']
+        if count == 400001:
+            row('index-count-400001', fixture, ['cat-file', '-p', name], payload(number))
+        elif count == 524289:
+            row('index-slot-width-524289', fixture, ['verify-pack', metadata['index']])
+        else:
+            for position in ('first', 'last'):
+                name, number = metadata['selected'][position]
+                row(f'index-bytes-over-16m-{position}', fixture,
+                    ['cat-file', '-p', name], payload(number))
+            name, number = metadata['selected']['first']
+            row('index-first-slot', fixture, ['cat-file', '-p', name], payload(number))
+            for key, (name, number) in sorted(metadata['selected'].items()):
+                if not key.startswith('bucket-'):
+                    continue
+                row(f'index-fanout-{key}', fixture, ['cat-file', '-p', name], payload(number))
+    failures = sum(not row['passed'] for row in results)
+    print(f'index-window: {len(results)} rows, {failures} failures; zero skips', flush=True)
+    return int(failures != 0)
+
+
+if __name__ == '__main__':
+    try:
+        raise SystemExit(main())
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        print(f'ERROR index-window infrastructure: {error}', file=sys.stderr, flush=True)
+        raise SystemExit(2)
