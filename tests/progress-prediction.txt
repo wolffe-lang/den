@@ -1,0 +1,8 @@
+1. Forced progress will not change command stdout, exit codes or repository results when compared with disabled progress on equivalent fixtures.
+2. Automatic progress will examine stderr, not stdout: a pipe is silent, a real terminal displays live phases, and an explicit force renders ASCII newline records into a pipe.
+3. Quiet will veto forced progress in either argument order without hiding failures or changing existing result semantics.
+4. The observer will leave terminal modes and cursor visibility unchanged. A real terminal interrupt and default terminating signals will preserve the command's signal outcome and leave an immediately usable terminal.
+5. Numeric phase/count/byte events will be separate from rendering, reusable by streaming object and transport implementations, and disabled observation will avoid formatting, clock reads and extra repository scans.
+6. One top-level clock will cap updates at ten per second. Transfer labels start immediately; other work waits a quarter second unless forced. Completion clears an active row without another summary.
+7. Garbage collection, repack bounds, wire framing and HTTP sideband diagnostics will remain unchanged. Existing warnings and stdout are not progress payloads.
+8. Interleaved measurements will state time and memory beside Git and hold added observer cost within max(5%, 20 ms) wall and max(2%, 1 MiB) peak memory, with less than 16 KiB observer state.
