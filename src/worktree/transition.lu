@@ -3,6 +3,7 @@ use std.os
 use ignore
 use index
 use object
+use observe
 use oid
 
 fn same_flat(a: List[FlatEntry], ai: int, b: List[FlatEntry], bi: int) -> bool {
@@ -20,7 +21,28 @@ pub fn transition(
     target: List[FlatEntry],
     mode: str,
 ) -> () ! WorkErrors {
-    transition_mode(ctx, mut value, target, mode, false, Map[str, List[byte]](), false)?
+    var observer = observe.disabled()
+    transition_observed(ctx, mut value, target, mode, mut observer)?
+}
+
+/// The result and failures of `transition`, with caller-owned observation.
+pub fn transition_observed(
+    ctx: Context,
+    mut value: index.Index,
+    target: List[FlatEntry],
+    mode: str,
+    mut observer: observe.Observer,
+) -> () ! WorkErrors {
+    transition_mode_observed(
+        ctx,
+        mut value,
+        target,
+        mode,
+        false,
+        Map[str, List[byte]](),
+        false,
+        mut observer,
+    )?
 }
 
 /// transition for a caller that may hold value validated: as index.parse
@@ -32,7 +54,29 @@ pub fn transition_held(
     mode: str,
     validated: bool,
 ) -> () ! WorkErrors {
-    transition_mode(ctx, mut value, target, mode, false, Map[str, List[byte]](), validated)?
+    var observer = observe.disabled()
+    transition_held_observed(ctx, mut value, target, mode, validated, mut observer)?
+}
+
+/// The result and failures of `transition_held`, with caller-owned observation.
+pub fn transition_held_observed(
+    ctx: Context,
+    mut value: index.Index,
+    target: List[FlatEntry],
+    mode: str,
+    validated: bool,
+    mut observer: observe.Observer,
+) -> () ! WorkErrors {
+    transition_mode_observed(
+        ctx,
+        mut value,
+        target,
+        mode,
+        false,
+        Map[str, List[byte]](),
+        validated,
+        mut observer,
+    )?
 }
 
 /// Validate merge worktree/index safety without publishing blobs or entries.
@@ -75,9 +119,32 @@ pub fn transition_scanned(
     mode: str,
     scanned: List[Snapshot],
 ) -> () ! WorkErrors {
+    var observer = observe.disabled()
+    transition_scanned_observed(ctx, mut value, target, mode, scanned, mut observer)?
+}
+
+/// The result and failures of `transition_scanned`, with caller-owned observation.
+pub fn transition_scanned_observed(
+    ctx: Context,
+    mut value: index.Index,
+    target: List[FlatEntry],
+    mode: str,
+    scanned: List[Snapshot],
+    mut observer: observe.Observer,
+) -> () ! WorkErrors {
     if mode != "switch" && mode != "merge" && mode != "hard" && mode != "mixed" { return invalid }
     if scanned.len != 1 { return invalid }
-    transition_staged(ctx, mut value, target, mode, false, Map[str, List[byte]](), false, scanned)?
+    transition_staged_observed(
+        ctx,
+        mut value,
+        target,
+        mode,
+        false,
+        Map[str, List[byte]](),
+        false,
+        scanned,
+        mut observer,
+    )?
 }
 
 /// Validate merge safety before publishing newly synthesized blob bodies. Map
@@ -163,8 +230,32 @@ fn transition_mode(
     supplied: Map[str, List[byte]],
     validated: bool,
 ) -> () ! WorkErrors {
+    var observer = observe.disabled()
+    transition_mode_observed(ctx, mut value, target, mode, dry, supplied, validated, mut observer)?
+}
+
+fn transition_mode_observed(
+    ctx: Context,
+    mut value: index.Index,
+    target: List[FlatEntry],
+    mode: str,
+    dry: bool,
+    supplied: Map[str, List[byte]],
+    validated: bool,
+    mut observer: observe.Observer,
+) -> () ! WorkErrors {
     if mode != "switch" && mode != "merge" && mode != "hard" && mode != "mixed" { return invalid }
-    transition_staged(ctx, mut value, target, mode, dry, supplied, validated, List[Snapshot]())?
+    transition_staged_observed(
+        ctx,
+        mut value,
+        target,
+        mode,
+        dry,
+        supplied,
+        validated,
+        List[Snapshot](),
+        mut observer,
+    )?
 }
 
 // What a transition's scratch region hands on. kind 0: nothing (a dry run
@@ -198,6 +289,31 @@ fn transition_staged(
     validated: bool,
     scanned: List[Snapshot],
 ) -> () ! WorkErrors {
+    var observer = observe.disabled()
+    transition_staged_observed(
+        ctx,
+        mut value,
+        target,
+        mode,
+        dry,
+        supplied,
+        validated,
+        scanned,
+        mut observer,
+    )?
+}
+
+fn transition_staged_observed(
+    ctx: Context,
+    mut value: index.Index,
+    target: List[FlatEntry],
+    mode: str,
+    dry: bool,
+    supplied: Map[str, List[byte]],
+    validated: bool,
+    scanned: List[Snapshot],
+    mut observer: observe.Observer,
+) -> () ! WorkErrors {
     var error_payload = "", raised = 0
     var kind = 0
     var next = index.Index {
@@ -208,7 +324,7 @@ fn transition_staged(
     var stale = List[List[byte]]()
     region staged {
         var one = List[Prepared]()
-        prepare_into(
+        prepare_into_observed(
             ctx,
             value,
             target,
@@ -218,6 +334,7 @@ fn transition_staged(
             validated,
             scanned,
             mut one,
+            mut observer,
         ) else |e| match e {
             invalid_index => { return invalid_index },
             unmerged => { return unmerged },
@@ -312,8 +429,44 @@ fn prepare_into(
     scanned: List[Snapshot],
     mut out: List[Prepared],
 ) -> () ! WorkErrors {
+    var observer = observe.disabled()
+    prepare_into_observed(
+        ctx,
+        value,
+        target,
+        mode,
+        dry,
+        supplied,
+        validated,
+        scanned,
+        mut out,
+        mut observer,
+    )?
+}
+
+fn prepare_into_observed(
+    ctx: Context,
+    value: index.Index,
+    target: List[FlatEntry],
+    mode: str,
+    dry: bool,
+    supplied: Map[str, List[byte]],
+    validated: bool,
+    scanned: List[Snapshot],
+    mut out: List[Prepared],
+    mut observer: observe.Observer,
+) -> () ! WorkErrors {
     if scanned.len == 1 {
-        let prepared = prepare(ctx, value, target, mode, dry, supplied, scanned[0])?
+        let prepared = prepare_observed(
+            ctx,
+            value,
+            target,
+            mode,
+            dry,
+            supplied,
+            scanned[0],
+            mut observer,
+        )?
         (mut out).push(prepared)
         return
     }
@@ -329,11 +482,20 @@ fn prepare_into(
     }
     if failed {
         let snapshot = scan_index_held(ctx, value, validated)?
-        let prepared = prepare(ctx, value, target, mode, dry, supplied, snapshot)?
+        let prepared = prepare_observed(
+            ctx,
+            value,
+            target,
+            mode,
+            dry,
+            supplied,
+            snapshot,
+            mut observer,
+        )?
         (mut out).push(prepared)
         return
     }
-    let prepared = prepare(ctx, value, target, mode, dry, supplied, held[0])?
+    let prepared = prepare_observed(ctx, value, target, mode, dry, supplied, held[0], mut observer)?
     (mut out).push(prepared)
 }
 
@@ -359,6 +521,20 @@ fn prepare(
     dry: bool,
     supplied: Map[str, List[byte]],
     snapshot: Snapshot,
+) -> Prepared ! WorkErrors {
+    var observer = observe.disabled()
+    prepare_observed(ctx, value, target, mode, dry, supplied, snapshot, mut observer)?
+}
+
+fn prepare_observed(
+    ctx: Context,
+    value: index.Index,
+    target: List[FlatEntry],
+    mode: str,
+    dry: bool,
+    supplied: Map[str, List[byte]],
+    snapshot: Snapshot,
+    mut observer: observe.Observer,
 ) -> Prepared ! WorkErrors {
     if mode != "switch" && mode != "merge" && mode != "hard" && mode != "mixed" { return invalid }
     // A diagnostic built in a scratch region below is copied out of it (raised:
@@ -574,7 +750,10 @@ fn prepare(
     let attributes = planned_tree_attributes(ctx, reader, target, supplied)?
     // Incoming rules can require a refusal even for a kept path. A policy-free
     // safety-only check still avoids reading unchanged bodies, as before.
+    var verified = 0
     for entry in target {
+        observe.event(mut observer, observe.verifying(), verified, target.len, 0)
+        verified += 1
         if entry.mode == 0o160000 { continue }
         if !attributes.possible && (dry || (keep[text(entry.path)?] else false)) { continue }
         // A path a hard transition leaves as it is (its index entry and its
@@ -691,6 +870,7 @@ fn prepare(
                     } else {
                         "Operation not permitted"
                     }
+                    observe.clear(mut observer)
                     eprint("warning: unable to unlink '{text(path)?}': {reason}")
                 } else {
                     remove_file(ctx, path)?
@@ -699,7 +879,11 @@ fn prepare(
         }
     }
     var entries = List[index.Entry]()
+    var completed = 0
+    observe.event(mut observer, observe.checkout(), 0, paths.len, 0)
     for path in paths {
+        observe.event(mut observer, observe.checkout(), completed, paths.len, 0)
+        completed += 1
         let at = index_at(previous.entries, path)
         let next = flat_at(target, path)
         if keep[text(path)?] else false {
