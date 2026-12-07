@@ -12,8 +12,21 @@ pub struct PackedEntry {
     base: str,
 }
 
-/// Owned physical rows and the complete pack's logical byte count.
-pub struct Inspection { objects: List[PackedEntry], bytes: int }
+/// Owned physical rows and the complete pack's logical byte count. Entry work
+/// counts reconstruction reads/reservations, not index/checksum I/O or RSS.
+/// Cumulative counters saturate at the native integer maximum.
+pub struct Inspection {
+    objects: List[PackedEntry],
+    bytes: int,
+    entry_read: int,
+    entry_reserved: int,
+    entry_window: int,
+}
+
+fn inspection_sum(total: int, count: int) -> int {
+    if count < 0 || count > 9223372036854775807 - total { return 9223372036854775807 }
+    total + count
+}
 
 fn entry_meta(
     fd: int,
@@ -110,6 +123,7 @@ pub fn inspect(path: str) -> Inspection ! PackErrors {
     // An object's diagnostic is built in object_check: it is copied out and
     // raised once the region is freed.
     var error_payload = "", failed = false
+    var entry_read = 0, entry_reserved = 0, entry_window = 0
     for slot in index.by_offset {
         var row = PackedEntry {
             name: name_hex(index, slot)?,
@@ -120,13 +134,9 @@ pub fn inspect(path: str) -> Inspection ! PackErrors {
             depth: 0,
             base: "",
         }
+        var read_n = 0, reserved_n = 0, window_n = 0
         region object_check {
-            var seen = Map[int, bool](),
-                total = 0,
-                read_n = 0,
-                reserved_n = 0,
-                window_n = 0,
-                span_n = 0
+            var seen = Map[int, bool](), total = 0, span_n = 0
             let body = unpack(
                 fd,
                 end,
@@ -184,11 +194,20 @@ pub fn inspect(path: str) -> Inspection ! PackErrors {
             row.base = copy base
             row.depth = depth
         }
+        entry_read = inspection_sum(entry_read, read_n)
+        entry_reserved = inspection_sum(entry_reserved, reserved_n)
+        if window_n > entry_window { entry_window = window_n }
         (mut objects).push(take row)
     }
     if failed { return Unsupported(error_payload) }
     if file_size(index_fd)? != index.size { return Unsupported("pack index changed") }
-    Inspection { objects: objects, bytes: end + 20 }
+    Inspection {
+        objects: objects,
+        bytes: end + 20,
+        entry_read: entry_read,
+        entry_reserved: entry_reserved,
+        entry_window: entry_window,
+    }
 }
 
 /// Validated pack-index paths. No partial or unsupported pack metadata is hidden.
