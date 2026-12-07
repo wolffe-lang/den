@@ -848,8 +848,8 @@ pub fn prefix_counted(gitdir: str, prefix: str) -> Prefixed ! PackErrors {
             let _ = bounds(fd, index)?
             if key.len == 20 && out.len < 2 {
                 let first = key[0] as int
-                var lo = if first == 0 then 0 else index.fanout[first - 1]
-                var hi = index.fanout[first]
+                var lo = if first == 0 then 0 else index_fanout(index, first - 1)
+                var hi = index_fanout(index, first)
                 var exact = -1
                 while lo < hi && exact < 0 {
                     let mid = lo + (hi - lo) / 2

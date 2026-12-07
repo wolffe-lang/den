@@ -7,7 +7,7 @@ use hash
 struct Index {
     path: str,
     number: int,
-    fanout: List[int],
+    head: List[byte],
     size: int,
     count: int,
     offsets: List[int],
@@ -94,8 +94,8 @@ fn slot_named_cached(index: Index, name: str, mut windows: IndexWindows) -> int 
         defer fs_close(fd) else |_| {}
         if file_size(fd)? != index.size { return Unsupported("pack index changed") }
         let first = raw[0] as int
-        var lo = if first == 0 then 0 else index.fanout[first - 1]
-        var hi = index.fanout[first]
+        var lo = if first == 0 then 0 else index_fanout(index, first - 1)
+        var hi = index_fanout(index, first)
         while lo < hi {
             let mid = lo + (hi - lo) / 2
             var cmp = 0
@@ -360,7 +360,7 @@ fn validate_entries(index: Index) -> () ! PackErrors {
             let pos = 1032 + 20 * i
             let first = index_byte(fd, index.size, 0, mut windows, pos)?
             while bucket < first {
-                if index.fanout[bucket] != i { return Unsupported("pack index fanout") }
+                if index_fanout(index, bucket) != i { return Unsupported("pack index fanout") }
                 bucket += 1
             }
             var cmp = 0
@@ -388,7 +388,7 @@ fn validate_entries(index: Index) -> () ! PackErrors {
             if offset < 12 { return Unsupported("pack index offsets") }
         }
         while bucket < 256 {
-            if index.fanout[bucket] != count { return Unsupported("pack index fanout") }
+            if index_fanout(index, bucket) != count { return Unsupported("pack index fanout") }
             bucket += 1
         }
         if used_count != large_count { return Unsupported("pack index large offsets") }
@@ -406,47 +406,59 @@ fn validate_entries(index: Index) -> () ! PackErrors {
 /// the format's unsigned 32-bit word, not an application-sized allocation cap.
 fn parse_index(path: str, fd: int, size: int, summed: bool) -> Index ! PackErrors {
     if size < 1072 { return Unsupported("pack index truncated") }
-    var out = Index {
+    var reads: int = 0, pushed: int = 0
+    let head = index_part(fd, 0, 1032, mut reads, mut pushed)?
+    if be32(head, 0) != 0xff744f63 || be32(head, 4) != 2 {
+        return Unsupported("pack index version (requires v2)")
+    }
+    if summed && !summed_ok(fd, size, mut reads)? { return Unsupported("pack index checksum") }
+    let count = be32(head, 1028)
+    let fixed = 1032 + count * 28 + 40
+    if fixed > size || (size - fixed) % 8 != 0 { return Unsupported("pack index length") }
+    var previous: int = 0
+    for i in 0..256 {
+        let n = be32(head, 8 + 4 * i)
+        if n < previous || n > count { return Unsupported("pack index fanout") }
+        previous = n
+    }
+    let pack_sum = index_part(fd, size - 40, 20, mut reads, mut pushed)?
+    Index {
         path: copy path,
         number: 0,
-        fanout: List[int](),
+        head: head,
         size: size,
-        count: 0,
+        count: count,
         offsets: List[int](),
         by_offset: List[int](),
         ordered: false,
-        pack_sum: List[byte](),
-        reads: 0,
-        pushed: 0,
+        pack_sum: pack_sum,
+        reads: reads,
+        pushed: pushed,
         sorted: 0,
         resolved: 0,
     }
-    region header {
-        var windows = index_windows()
-        if index_word(fd, size, 0, mut windows, 0)? != 0xff744f63 ||
-            index_word(fd, size, 0, mut windows, 4)? != 2 {
-            return Unsupported("pack index version (requires v2)")
-        }
-        if summed && !summed_ok(fd, size, mut out.reads)? {
-            return Unsupported("pack index checksum")
-        }
-        out.count = index_word(fd, size, 0, mut windows, 1028)?
-        let fixed = 1032 + out.count * 28 + 40
-        if fixed > size || (size - fixed) % 8 != 0 { return Unsupported("pack index length") }
-        var previous: int = 0
-        (mut out.fanout).reserve(256)
-        for i in 0..256 {
-            let n = index_word(fd, size, 0, mut windows, 8 + 4 * i)?
-            if n < previous || n > out.count { return Unsupported("pack index fanout") }
-            (mut out.fanout).push(n)
-            previous = n
-        }
-        (mut out.pack_sum).reserve(20)
-        for k in 0..20 {
-            (mut out.pack_sum).push(index_byte(fd, size, 0, mut windows, size - 40 + k)? as byte)
-        }
-        out.reads += windows.reads
-        out.pushed += windows.bytes_read
-    }
-    out
 }
+
+// Fixed metadata reads keep the runtime's buffer. Only a short read needs
+// joining; the extra buffer lives in its own region, never a whole index.
+fn index_part(
+    fd: int,
+    start: int,
+    count: int,
+    mut reads: int,
+    mut pushed: int,
+) -> List[byte] ! PackErrors {
+    var bytes = read_window(fd, start, count)?
+    reads += 1
+    while bytes.len < count {
+        region tail {
+            let more = read_window(fd, start + bytes.len, count - bytes.len)?
+            reads += 1
+            pushed += more.len
+            for b in more { (mut bytes).push(b) }
+        }
+    }
+    bytes
+}
+
+fn index_fanout(index: Index, bucket: int) -> int { be32(index.head, 8 + 4 * bucket) }
