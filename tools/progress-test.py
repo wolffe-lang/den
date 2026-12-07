@@ -38,16 +38,18 @@ class Rows:
         self.home.mkdir(exist_ok=True)
         config = self.root / 'gitconfig'
         config.write_text('[user]\n name = Progress Fixture\n email = progress@example.invalid\n'
-                          '[commit]\n gpgsign = false\n[pack]\n threads = 2\n'
+                          '[commit]\n gpgsign = false\n'
                           '[init]\n defaultBranch = main\n[core]\n pager = cat\n')
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+        self.env = {'PATH': os.environ.get('PATH', '/usr/bin:/bin')}
         self.env.update(HOME=str(self.home), SHELL='/bin/sh', LC_ALL='C.UTF-8', TZ='UTC',
                         XDG_CONFIG_HOME=str(self.home / 'xdg'), GIT_CONFIG_NOSYSTEM='1',
                         GIT_CONFIG_GLOBAL=str(config), GIT_TERMINAL_PROMPT='0',
                         GIT_AUTHOR_DATE='1700000000 +0000', GIT_COMMITTER_DATE='1700000000 +0000',
                         GIT_PAGER='cat', PAGER='cat', GIT_EDITOR='/usr/bin/false',
                         TMPDIR=str(self.root), TERM='xterm-256color')
-        self.genv = dict(self.env, HOME=pwd.getpwuid(os.getuid()).pw_dir)
+        self.genv = dict(self.env, HOME=pwd.getpwuid(os.getuid()).pw_dir,
+                         GIT_CONFIG_COUNT='1', GIT_CONFIG_KEY_0='pack.threads',
+                         GIT_CONFIG_VALUE_0='2')
         self.source = self.root / 'source'
         self.g(['init', '-q', '-b', 'main', str(self.source)])
         stream = bytearray()
@@ -76,6 +78,14 @@ class Rows:
         p = self.root / name
         self.g(['clone', '-q', str(self.source), str(p)])
         self.g(['branch', 'alternate', 'origin/alternate'], cwd=p)
+        return p
+
+    def lagged(self, name):
+        p = self.root / name
+        self.g(['clone', '-q', '--no-local', '--single-branch', '-b', 'alternate', str(self.source), str(p)])
+        self.g(['branch', '-m', 'main'], cwd=p)
+        self.g(['config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'], cwd=p)
+        self.g(['config', 'branch.main.merge', 'refs/heads/main'], cwd=p)
         return p
 
     def call(self, argv, cwd=None, tty=False, stdout_tty=False, extra=None):
@@ -135,7 +145,7 @@ class Rows:
     def interrupt(self):
         service = self.root / 'slow-upload'
         service.write_text('#!/usr/bin/python3 -I\n'
-            'import json, os, signal, subprocess, sys\n'
+            'import json, os, signal, subprocess, sys, time\n'
             'for s in [signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM]: signal.signal(s, signal.SIG_DFL)\n'
             'signal.pthread_sigmask(signal.SIG_SETMASK, [])\n'
             'isolated = os.environ.get("PROGRESS_TEST_QUIT") == "1"\n'
@@ -146,6 +156,7 @@ class Rows:
             ' data = os.read(p.stdout.fileno(), 4096)\n'
             ' if not data: break\n'
             ' os.write(1, data); total += len(data)\n'
+            ' if total >= 16384 and total < 20480: time.sleep(0.15)\n'
             ' if total >= 32768:\n'
             '  marker = os.environ["PROGRESS_TEST_MARKER"]\n'
             '  metadata = dict(bytes=total, helper_pid=os.getpid(), helper_pgid=os.getpgrp(), subject_pgid=int(os.environ["PROGRESS_TEST_SUBJECT_PGID"]), isolated=isolated)\n'
@@ -233,7 +244,7 @@ class Rows:
                     if done:
                         status = found
                         break
-                    if marker.exists() and progress(trace):
+                    if marker.exists() and b'Receiving objects' in trace and progress(trace):
                         ready = True
                         break
                     time.sleep(0.005)
@@ -334,6 +345,33 @@ class Rows:
         b = self.call(['clone', '--progress', str(self.source), 'clone-forced'])
         assert a[0] == b[0] == 0 and a[:2] == b[:2], (a, b)
         assert progress(b[2]), b
+        for command in ['fetch', 'pull']:
+            results = []
+            clients = []
+            for mode, flag in [('plain', '--no-progress'), ('forced', '--progress')]:
+                client = self.lagged(command + '-' + mode)
+                clients.append(client)
+                args = [command, flag] + (['--ff-only'] if command == 'pull' else ['origin'])
+                results.append(self.call(args, client))
+            assert results[0][0] == results[1][0] == 0, (command, results)
+            assert results[0][:2] == results[1][:2] and progress(results[1][2]), (command, results)
+            assert self.g(['rev-parse', 'refs/remotes/origin/main'], clients[0]) == self.g(['rev-parse', 'refs/remotes/origin/main'], clients[1])
+            if command == 'pull':
+                assert self.g(['rev-parse', 'HEAD'], clients[0]) == self.g(['rev-parse', 'HEAD'], clients[1])
+                assert self.g(['status', '--porcelain'], clients[0]) == self.g(['status', '--porcelain'], clients[1])
+        pushes = []
+        for mode, flag in [('plain', '--no-progress'), ('forced', '--progress')]:
+            target = self.root / ('push-' + mode + '.git')
+            self.g(['init', '-q', '--bare', str(target)])
+            client = self.fresh('push-client-' + mode)
+            pushes.append((self.call(['push', flag, 'file://' + str(target), 'main:refs/heads/main'], client), target))
+        assert pushes[0][0][0] == pushes[1][0][0] == 0, pushes
+        assert pushes[0][0][:2] == pushes[1][0][:2] and progress(pushes[1][0][2]), pushes
+        assert self.g(['rev-parse', 'refs/heads/main'], pushes[0][1]) == self.g(['rev-parse', 'refs/heads/main'], pushes[1][1])
+        maintenance = self.fresh('maintenance')
+        off = self.call(['repack', '--no-progress', '-a', '-n', '-q'], maintenance)
+        forced = self.call(['repack', '--progress', '-a', '-n', '-q'], maintenance)
+        assert off == forced == (0, b'', b''), (off, forced)
         for flag in ['--no-progress', '--progress']:
             bad = self.call(['checkout', flag, 'missing-branch'], self.source)
             assert bad[0] != 0 and bad[1] == b'', bad
