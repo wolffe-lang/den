@@ -1,5 +1,5 @@
 // count-objects reports storage metadata; it is not an object verifier.
-// Each scoped operation copies a diagnostic out before reclaiming its scratch.
+// Each scoped operation raises its literal diagnostic after reclaiming scratch.
 use std.fs
 use oid
 use pack
@@ -96,7 +96,7 @@ fn count_directory(
                 mut reader,
                 mut out,
             ) else |e| match e {
-                Unsupported(message) => { payload = copy message; failed = true },
+                Unsupported(message) => { payload = message; failed = true },
                 not_found => { return not_found },
                 denied => { return denied },
                 io => { return io },
@@ -113,7 +113,7 @@ fn count_inventory(repo: repository.Repo, verbose: bool) -> CountedInventory ! p
             var payload = "", failed = false
             region metadata {
                 count_metadata(path, mut out) else |e| match e {
-                    Unsupported(message) => { payload = copy message; failed = true },
+                    Unsupported(message) => { payload = message; failed = true },
                     not_found => { return not_found },
                     denied => { return denied },
                     io => { return io },
@@ -135,7 +135,7 @@ fn count_inventory(repo: repository.Repo, verbose: bool) -> CountedInventory ! p
         var payload = "", failed = false
         region directory {
             count_directory(root, prefix, dir.kind, verbose, mut reader, mut out) else |e| match e {
-                Unsupported(message) => { payload = copy message; failed = true },
+                Unsupported(message) => { payload = message; failed = true },
                 not_found => { return not_found },
                 denied => { return denied },
                 io => { return io },
