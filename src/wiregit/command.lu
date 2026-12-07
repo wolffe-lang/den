@@ -180,7 +180,12 @@ fn execute(args: List[str], mut observer: observe.Observer) -> () ! object.Store
 }
 
 /// Dispatch the measured bounded wire CLI; print named refusals and return 2 on any failed operation.
-fn run_inner(args: List[str], mut observer: observe.Observer) -> int {
+fn run_inner(args: List[str]) -> int {
+    var observer = observe.disabled()
+    run_inner_observed(args, mut observer)
+}
+
+fn run_inner_observed(args: List[str], mut observer: observe.Observer) -> int {
     let missing = absent_remote_command(args) else |e| {
         observe.clear(mut observer)
         eprint("den: wire: {transport.redact("{e}")}")
