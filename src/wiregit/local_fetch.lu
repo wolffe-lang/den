@@ -1,10 +1,16 @@
 use object
+use observe
 use oid
 use refs
 use remote
 use repository
 
-fn local_fetch_command(operands: List[str], quiet: bool, force: bool) -> () ! object.StoreErrors {
+fn local_fetch_command(
+    operands: List[str],
+    quiet: bool,
+    force: bool,
+    mut observer: observe.Observer,
+) -> () ! object.StoreErrors {
     if operands.len == 0 || operands.len > 2 { return Unsupported("local fetch refspec count") }
     let repo = repository.discover(".")?
     let url = operands[0]
@@ -30,10 +36,10 @@ fn local_fetch_command(operands: List[str], quiet: bool, force: bool) -> () ! ob
     let before = if destination == "" then List[oid.Oid]() else refs.optional(repo, destination)?
     var id = ""
     if destination != "" {
-        fetch_into_context(repo, url, source, destination, forced, identity, action)?
+        fetch_into_context(repo, url, source, destination, forced, identity, action, mut observer)?
         id = oid.hex(refs.read(repo, destination)?)?
     } else {
-        for record in fetch_view(repo, url, source, true)? {
+        for record in fetch_view(repo, url, source, true, mut observer)? {
             if record.name == source && record.id != "unborn" { id = copy record.id }
         }
         if id == "" { return Unsupported("couldn't find remote ref {source}") }
@@ -81,9 +87,12 @@ fn local_fetch_command(operands: List[str], quiet: bool, force: bool) -> () ! ob
         })
     }
     if source != "HEAD" {
-        let followed = fetch_tags(repo, url, [id], identity, action, mut rows)?
+        let followed = fetch_tags(repo, url, [id], identity, action, mut rows, mut observer)?
         fetch_head = "{fetch_head}{followed}"
     }
     write_fetch_head(repo, fetch_head)?
-    if !quiet { fetch_report(repo, url, rows)? }
+    if !quiet {
+        observe.clear(mut observer)
+        fetch_report(repo, url, rows)?
+    }
 }
