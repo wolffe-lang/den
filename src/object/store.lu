@@ -280,7 +280,7 @@ pub fn kind_cached(mut r: Reader, id: oid.Oid) -> str ! StoreErrors {
 }
 
 /// Whether the object is stored, never reading its body when the reader's
-/// packs are opened: their parsed indexes, then the loose path, as Git checks
+/// packs are opened: the loose path, then their indexes, as Git checks
 /// that a blob exists. Through an unopened reader a packed object is found by
 /// reading it, as before: not_found is absence, any other answer presence.
 pub fn has_loaded(r: Reader, id: oid.Oid) -> bool ! StoreErrors {
