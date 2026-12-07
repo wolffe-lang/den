@@ -825,6 +825,10 @@ objects are visited in physical order without an insertion sort.
 
 A read reads an entry's header in one read of at most 4 KiB, then its stream in
 windows of at most a MiB, each inflated in its own region into one output list.
+Full verification (`verify-pack`, `fsck`) walks every entry, so its first read
+of each entry is 128 bytes instead, enough for the longest header; only that
+first read's size differs. An entry whose size hint lies between 128 bytes and
+4 KiB therefore takes two reads there instead of one.
 Each window starts at the stream's last whole block, where the inflater goes on
 from (`zlib.inflate_resume`), so a window reads again at most the block it
 stopped in and a read holds one window at a time. The stream may run no further
