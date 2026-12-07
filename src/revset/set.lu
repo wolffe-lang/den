@@ -1,5 +1,6 @@
 // Original commit-set layer, separate from syntax and single-object evaluation.
 use object
+use observe
 use oid
 use repository
 use revision
@@ -71,6 +72,19 @@ pub fn collect(
     skip: int,
     first_parent: bool,
 ) -> List[walk.Commit] ! worktree.WorkErrors {
+    var observer = observe.disabled()
+    collect_observed(repo, selected, count, skip, first_parent, mut observer)?
+}
+
+/// The result and failures of `collect`, with caller-owned observation.
+pub fn collect_observed(
+    repo: repository.Repo,
+    selected: Selection,
+    count: int,
+    skip: int,
+    first_parent: bool,
+    mut observer: observe.Observer,
+) -> List[walk.Commit] ! worktree.WorkErrors {
     var out = List[walk.Commit](), skipped = 0
     if count == 0 { return out }
     let enough = if selected.excluded.len == 0 && count + skip < 100000 {
@@ -78,7 +92,15 @@ pub fn collect(
     } else {
         100000
     }
-    for item in walk.collect(repo, selected.starts, enough, 0, 10000, first_parent)? {
+    for item in walk.collect_observed(
+        repo,
+        selected.starts,
+        enough,
+        0,
+        10000,
+        first_parent,
+        mut observer,
+    )? {
         if selected.excluded[oid.hex(item.id)?] else false { continue }
         if skipped < skip { skipped += 1; continue }
         (mut out).push(copy item)

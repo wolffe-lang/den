@@ -5,6 +5,7 @@ use commit_format
 use diff
 use notes
 use object
+use observe
 use oid
 use pretty
 use repository
@@ -82,7 +83,7 @@ pub fn patch(
     diff.collect_render(ctx, display)?
 }
 
-fn dispatch(args: List[str]) -> int ! worktree.WorkErrors {
+fn dispatch(args: List[str], mut observer: observe.Observer) -> int ! worktree.WorkErrors {
     let repo = repository.discover(".")?
     let found = if (repo.config["core.bare"] else "false") == "true" {
         worktree.Context { repo: repo, root: "", cwd: ".", prefix: "" }
@@ -317,14 +318,16 @@ fn dispatch(args: List[str]) -> int ! worktree.WorkErrors {
         if display.abbreviate == 0 { display.abbreviate = start }
         if minimum == 0 { minimum = start }
     }
+    observe.event(mut observer, observe.history(), 0, -1, 0)
     var commits = List[walk.Commit](), out = List[byte](), printed_commit = false
     if !show {
-        commits = revset.collect(
+        commits = revset.collect_observed(
             ctx.repo,
             revset.expand(ctx.repo, revisions)?,
             count,
             skip,
             first_parent,
+            mut observer,
         )?
     }
     let length = if show then starts.len else commits.len
@@ -369,6 +372,7 @@ fn dispatch(args: List[str]) -> int ! worktree.WorkErrors {
                             ) else |e| match e {
                                 Fatal(message) => {
                                     var stdout = fs.stdout()
+                                    observe.clear(mut observer)
                                     fs.write_chunk(mut stdout, out)?
                                     eprint("fatal: {message}")
                                     return 128
@@ -430,6 +434,7 @@ fn dispatch(args: List[str]) -> int ! worktree.WorkErrors {
             ) else |e| match e {
                 Fatal(message) => {
                     var stdout = fs.stdout()
+                    observe.clear(mut observer)
                     fs.write_chunk(mut stdout, out)?
                     eprint("fatal: {message}")
                     return 128
@@ -453,6 +458,7 @@ fn dispatch(args: List[str]) -> int ! worktree.WorkErrors {
                 let id = if abbrev then ids[0] else oid.hex(value.id)?
                 add(mut out, "commit {id}\n".bytes())
                 var stdout = fs.stdout()
+                observe.clear(mut observer)
                 fs.write_chunk(mut stdout, out)?
                 eprint("fatal: {message}")
                 return 128
@@ -495,19 +501,42 @@ fn dispatch(args: List[str]) -> int ! worktree.WorkErrors {
         if out.len > 134217728 { return limit }
     }
     var stdout = fs.stdout()
+    observe.clear(mut observer)
     fs.write_chunk(mut stdout, out)?
     0
 }
 
 /// CLI boundary: exact measured output or an explicit unsupported feature.
 pub fn run(args: List[str]) -> int {
+    var observer = observe.disabled()
+    run_observed(args, mut observer)
+}
+
+/// The result and failures of `run`, with caller-owned observation.
+pub fn run_observed(args: List[str], mut observer: observe.Observer) -> int {
     repository.check_config(".") else |e| match e {
-        ConfigDiagnostic(message) => { eprint(message); return 128 },
+        ConfigDiagnostic(message) => {
+            observe.clear(mut observer)
+            eprint(message)
+            return 128
+        },
         _ => {},
     }
-    dispatch(args) else |e| match e {
-        Unsupported(feature) => { eprint("den: not yet implemented: {feature}"); 2 },
-        Fatal(message) => { eprint("fatal: {message}"); 128 },
-        _ => { eprint("fatal: {e}"); 128 },
+    dispatch(args, mut observer) else |e| match e {
+        Unsupported(feature) => {
+            observe.clear(mut observer)
+            eprint("den: not yet implemented: {feature}")
+            2
+        },
+        Fatal(message) => {
+            observe.clear(mut observer)
+            eprint("fatal: {message}")
+            128
+        },
+        _ => {
+            observe.clear(mut observer)
+            eprint("fatal: {e}")
+            128
+        },
     }
 }
