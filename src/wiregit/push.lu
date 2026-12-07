@@ -1,5 +1,6 @@
 use std.fs
 use object
+use observe
 use oid
 use pack
 use pktline
@@ -192,11 +193,42 @@ pub fn push_plans(
     mut outcomes: List[PushOutcome],
     mut refused: List[str],
 ) -> () ! object.StoreErrors {
+    var observer = observe.disabled()
+    push_plans_observed(
+        repo,
+        url,
+        plans,
+        force,
+        atomic,
+        given,
+        name,
+        requests,
+        mut outcomes,
+        mut refused,
+        mut observer,
+    )?
+}
+
+/// The result and failures of `push_plans`, with caller-owned observation.
+pub fn push_plans_observed(
+    repo: repository.Repo,
+    url: str,
+    plans: List[PushPlan],
+    force: bool,
+    atomic: bool,
+    given: List[PushLease],
+    name: str,
+    requests: List[str],
+    mut outcomes: List[PushOutcome],
+    mut refused: List[str],
+    mut observer: observe.Observer,
+) -> () ! object.StoreErrors {
     if plans.len == 0 || outcomes.len != 0 {
         return invalid
     }
     let opened = wire_url(repo.gitdir, repo.config, url, true)?
     transport.check_http_configuration(opened, repo.config)?
+    observe.event(mut observer, observe.preparing(), 0, -1, 0)
     var p = transport.peer(opened, "receive-pack")?
     var active = true, started = false, advertised = false
     defer {
@@ -346,13 +378,16 @@ pub fn push_plans(
     // read whole.
     var response = List[byte]()
     if roots.len > 0 && p.stream.len == 1 {
-        let file = pack_file(repo, roots, [], "ofs")?
+        let file = pack_file_observed(repo, roots, [], "ofs", mut observer)?
         defer fs.remove(file.path) else |_| {}
         transport.write(p.stream[0], request)?
-        send_raw_pack(p.stream[0], file)?
+        send_raw_pack(p.stream[0], file, mut observer)?
         response = transport.message(p.stream[0], 2097152)?
     } else {
-        if roots.len > 0 { wire.append(mut request, pack_for(repo, roots, [], "ofs")?) }
+        if roots.len > 0 {
+            wire.append(mut request, pack_for_observed(repo, roots, [], "ofs", mut observer)?)
+        }
+        observe.event(mut observer, observe.writing(), 0, -1, 0)
         response = transport.exchange(mut p, request, 2097152)?
     }
     if sideband {
@@ -362,6 +397,7 @@ pub fn push_plans(
                 return Unsupported("HTTP non-UTF-8 sideband diagnostic")
             }
             let safe = transport.redact(text)
+            observe.clear(mut observer)
             fs_write_chunk(2, safe.bytes())?
         }
         if decoded.fatal { return Unsupported("HTTP receive-pack fatal") }
@@ -453,9 +489,14 @@ fn receive_pack_bytes(c: transport.Channel) -> List[byte] ! object.StoreErrors {
 }
 
 // A written pack to a stream, in 64 KiB windows.
-fn send_raw_pack(c: transport.Channel, file: PackFile) -> () ! object.StoreErrors {
+fn send_raw_pack(
+    c: transport.Channel,
+    file: PackFile,
+    mut observer: observe.Observer,
+) -> () ! object.StoreErrors {
     let fd = fs_open(file.path) else |_| { return io }
     defer fs_close(fd) else |_| {}
+    observe.event(mut observer, observe.writing(), 0, file.size, 0)
     var pos = 0
     while pos < file.size {
         region window {
@@ -464,6 +505,7 @@ fn send_raw_pack(c: transport.Channel, file: PackFile) -> () ! object.StoreError
             if bytes.len == 0 { return truncated }
             transport.write(c, bytes)?
             pos += bytes.len
+            observe.event(mut observer, observe.writing(), pos, file.size, pos)
         }
     }
 }

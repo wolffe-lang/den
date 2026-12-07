@@ -6,6 +6,7 @@
 // disk with the bodies on the walk's path bounded. No implementation source.
 use std.fs
 use hash
+use observe
 use oid
 use zlib
 
@@ -163,7 +164,7 @@ fn slot_hex(t: Table, slot: int) -> str ! PackErrors {
 // Pass 1: every entry's extent, CRC-32, type and size; whole objects named;
 // deltas' bases and declared target sizes recorded. The trailer is checked
 // against the SHA-1 of every byte before it.
-fn scan(path: str, mut t: Table) -> List[byte] ! PackErrors {
+fn scan(path: str, mut t: Table, mut observer: observe.Observer) -> List[byte] ! PackErrors {
     let fd = open_pack(path)?
     defer fs_close(fd) else |_| {}
     let size = file_size(fd)?
@@ -182,6 +183,7 @@ fn scan(path: str, mut t: Table) -> List[byte] ! PackErrors {
     let end = size - 20
     var pos: int = 12
     var error_payload = "", failed = false
+    observe.event(mut observer, observe.verifying(), 0, count, 0)
     for slot in 0..count {
         if pos >= end { return Unsupported("pack truncated") }
         region entry {
@@ -197,6 +199,7 @@ fn scan(path: str, mut t: Table) -> List[byte] ! PackErrors {
             }
         }
         if failed { return Unsupported(error_payload) }
+        observe.event(mut observer, observe.verifying(), slot + 1, count, pos)
     }
     if pos != end { return Unsupported("pack trailing bytes") }
     let trailer = range_bytes(fd, end, 20)?
@@ -527,13 +530,15 @@ fn visit_from(fd: int, mut t: Table, slot: int, mut deferred: List[int]) -> () !
 }
 
 // Pass 2: resolve every delta from the whole objects outward.
-fn resolve(path: str, mut t: Table) -> () ! PackErrors {
+fn resolve(path: str, mut t: Table, mut observer: observe.Observer) -> () ! PackErrors {
     let fd = open_pack(path)?
     defer fs_close(fd) else |_| {}
+    observe.event(mut observer, observe.resolving(), 0, -1, 0)
     link(mut t)
     var deferred = List[int]()
     var error_payload = "", failed = false
     for slot in 0..t.kinds.len {
+        observe.event(mut observer, observe.resolving(), 0, -1, 0)
         if t.kinds[slot] > 4 { continue }
         if t.child_start[slot + 1] == t.child_start[slot] && ref_children(t, slot).len == 0 {
             continue
@@ -553,6 +558,7 @@ fn resolve(path: str, mut t: Table) -> () ! PackErrors {
     }
     var next = 0
     while next < deferred.len {
+        observe.event(mut observer, observe.resolving(), 0, -1, 0)
         let slot = deferred[next]
         next += 1
         region again {
@@ -626,13 +632,22 @@ fn rev_bytes(order: List[int], sum: List[byte]) -> List[byte] {
 /// the trailer, every object's name; deltas resolved. The idx is built in
 /// memory (28 bytes an object). On failure the caller aborts the receiver.
 pub fn received_index(mut r: Receiver) -> Indexed ! PackErrors {
+    var observer = observe.disabled()
+    received_index_observed(mut r, mut observer)?
+}
+
+/// The result and failures of `received_index`, with caller-owned observation.
+pub fn received_index_observed(
+    mut r: Receiver,
+    mut observer: observe.Observer,
+) -> Indexed ! PackErrors {
     if r.fd < 0 { return Unsupported("pack receiver closed") }
     fs_sync(r.fd) else |_| { return Unsupported("pack write failed") }
     fs_close(r.fd) else |_| { return Unsupported("pack write failed") }
     r.fd = -1
     var t = empty_table()
-    let sum = scan(r.path, mut t)?
-    resolve(r.path, mut t)?
+    let sum = scan(r.path, mut t, mut observer)?
+    resolve(r.path, mut t, mut observer)?
     var slots = List[int]()
     for slot in 0..t.kinds.len { (mut slots).push(slot) }
     let order = order_by(t.names, slots)
