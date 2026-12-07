@@ -11,6 +11,16 @@
 - Read local time zones and identities as Git does, name directories the walk cannot open, and handle submodules and the everyday wire gaps over smart HTTP.
 - The entries below give the detail of each part of this release.
 
+### probe builds outside the per-command bounds
+
+- The ancestry-reads and transition-rerun rows built their probes under the
+  bound each of their fixture commands gets, 300 and 120 seconds. A release
+  build on a slower host can take longer than that, and the leaf failed before
+  any row ran. check-merge and check-worktree now build both probes, as they
+  build the other probes, and pass them with `--probe`; a probe that is not
+  there is refused by name. No row, expected result or bound on a fixture
+  command changes.
+
 ### a portable native child for measurement floors
 
 - Resolve `true` through `PATH` for the add, pull, diff, transport-helper and speed
