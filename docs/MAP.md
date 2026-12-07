@@ -9,6 +9,29 @@ remain separate work; M2, M3, M4 and M5 are not complete. Diff's known hunk
 alignment differences and binary representation exceptions are explicit below,
 not a blanket byte-parity claim.
 
+## Operation observation
+
+`observe.Observer` is a caller-owned numeric sink, separate from the terminal
+renderer. Algorithms report a stable phase token, completed count, known total
+(or a negative unknown total), and cumulative bytes within the phase through
+`observe.event`. Eight opaque integer registers and a function value carry the
+sink's bounded state. An event's scratch region retains only scalar register
+updates; it holds no object bodies, path inventory or remote messages.
+
+Existing library entrypoints remain silent. Their `_observed` twins take an
+explicit mutable observer, so object-store and streaming implementations can
+report work without knowing a display style. `observe.disabled` avoids callback,
+clock, formatting and terminal work. `observe.clear` makes room for ordinary
+output without resetting the operation's refresh clock.
+
+`progress.policy` filters command-scoped switches while retaining ordinary
+options, option values and operands after `--`. `progress.begin` applies the
+stderr terminal decision and creates the CLI sink. The renderer uses monotonic
+time, a shared 100 ms refresh interval, fixed labels and UTF-8-safe clipping.
+It uses no background thread, subprocess, terminal mode changes or cursor hiding.
+Quiet and redirected automatic runs emit no new progress; forced redirected
+runs use ASCII newline records. Existing HTTP sideband diagnostics are separate.
+
 ## Modules and lanes
 
 | Milestone | Modules and scope |
