@@ -6,6 +6,8 @@ use std.term
 use std.time
 use observe
 
+/// Filtered command arguments and the resolved progress policy. Quiet vetoes
+/// force; words preserves ordinary options and literal operands. No I/O.
 pub struct Policy { words: List[str], enabled: bool, forced: bool, quiet: bool }
 
 fn covered(command: str) -> bool {
