@@ -2,6 +2,7 @@ use std.fs
 use commit
 use commit_format
 use index
+use observe
 use oid
 use refs
 use repository
@@ -99,7 +100,7 @@ pub fn lists_changes(args: List[str]) -> bool {
     named || args[0] == "checkout" && (!create || create_force)
 }
 
-fn switch_branch(args: List[str]) -> int ! commit.CommitErrors {
+fn switch_branch(args: List[str], mut observer: observe.Observer) -> int ! commit.CommitErrors {
     let ctx = worktree.discover(".")?
     controls(ctx, args[0])?
     let old = worktree.head(ctx)?
@@ -199,8 +200,16 @@ fn switch_branch(args: List[str]) -> int ! commit.CommitErrors {
     if !(creating && names.len == 0 && !force) {
         var tx = index_start(ctx)?
         defer index.abort(mut tx)
-        worktree.transition(ctx, mut tx.value, tree, if force then "hard" else "switch")?
+        worktree.transition_observed(
+            ctx,
+            mut tx.value,
+            tree,
+            if force then "hard" else "switch",
+            mut observer,
+        )?
+        observe.event(mut observer, observe.index(), 0, 1, 0)
         index.commit(mut tx)?
+        observe.event(mut observer, observe.index(), 1, 1, 0)
     }
     if creating && target.len > 0 {
         let start = if names.len == 0 then "HEAD" else operand
@@ -254,6 +263,7 @@ fn switch_branch(args: List[str]) -> int ! commit.CommitErrors {
             "checkout: moving from {from} to {destination}",
         ) else |e| match e {
             exists => {
+                observe.clear(mut observer)
                 eprint("error: cannot lock ref 'HEAD': {lock_text("{ctx.repo.gitdir}/HEAD.lock")}")
                 return Fatal("unable to update HEAD")
             },
@@ -278,28 +288,36 @@ fn switch_branch(args: List[str]) -> int ! commit.CommitErrors {
         if implicit_detach &&
             !old.detached &&
             worktree.config_bool(ctx, "advice.detachedhead", true)? {
+            observe.clear(mut observer)
             eprint(
                 "Note: switching to '{operand}'.\n\nYou are in 'detached HEAD' state. You can look around, make experimental\nchanges and commit them, and you can discard any commits you make in this\nstate without impacting any branches by switching back to a branch.\n\nIf you want to create a new branch to retain commits you create, you may\ndo so (now or later) by using -c with the switch command. Example:\n\n  git switch -c <new-branch-name>\n\nOr undo this operation with:\n\n  git switch -\n\nTurn off this advice by setting config variable advice.detachedHead to false\n",
             )
         }
         if old.detached && target.len > 0 && !oid.equal(old.commits[0], target[0]) {
+            observe.clear(mut observer)
             eprint(
                 "Previous HEAD position was {abbrev(ctx.repo, old.commits[0])?} {title(ctx, old.commits[0])?}",
             )
         }
         if detach {
+            observe.clear(mut observer)
             eprint("HEAD is now at {abbrev(ctx.repo, target[0])?} {title(ctx, target[0])?}")
         } else if creating {
             if previous.len == 0 {
+                observe.clear(mut observer)
                 eprint("Switched to a new branch '{branch}'")
             } else if old.reference == "refs/heads/{branch}" {
+                observe.clear(mut observer)
                 eprint("Reset branch '{branch}'")
             } else {
+                observe.clear(mut observer)
                 eprint("Switched to and reset branch '{branch}'")
             }
         } else if old.reference == "refs/heads/{branch}" {
+            observe.clear(mut observer)
             eprint("Already on '{branch}'")
         } else {
+            observe.clear(mut observer)
             eprint("Switched to branch '{branch}'")
         }
     }
@@ -322,7 +340,7 @@ fn orig_head(ctx: worktree.Context, old: List[oid.Oid]) -> () ! commit.CommitErr
     active = false
 }
 
-fn reset(args: List[str]) -> int ! commit.CommitErrors {
+fn reset(args: List[str], mut observer: observe.Observer) -> int ! commit.CommitErrors {
     let ctx = worktree.discover(".")?
     controls(ctx, "reset")?
     var mode = "mixed", name = "HEAD", quiet = false, supplied = false
@@ -356,10 +374,15 @@ fn reset(args: List[str]) -> int ! commit.CommitErrors {
         if target.len > 0 { tree = worktree.flatten_tree(ctx.repo, target[0])? }
         var tx = index_start(ctx)?
         defer index.abort(mut tx)
-        worktree.transition(ctx, mut tx.value, tree, mode)?
+        worktree.transition_observed(ctx, mut tx.value, tree, mode, mut observer)?
+        observe.event(mut observer, observe.index(), 0, 1, 0)
         index.commit(mut tx)?
+        observe.event(mut observer, observe.index(), 1, 1, 0)
     }
-    if !quiet && mode == "mixed" { reset_changes(ctx)? }
+    if !quiet && mode == "mixed" {
+        observe.clear(mut observer)
+        reset_changes(ctx)?
+    }
     orig_head(ctx, old.commits)?
     if target.len > 0 {
         let committer = commit.environment_identity(ctx, "COMMITTER", "")?
@@ -388,6 +411,7 @@ fn reset(args: List[str]) -> int ! commit.CommitErrors {
         }
     }
     if !quiet && mode == "hard" && target.len > 0 {
+        observe.clear(mut observer)
         print("HEAD is now at {abbrev(ctx.repo, target[0])?} {title(ctx, target[0])?}")
     }
     cleanup_state(ctx)
