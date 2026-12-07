@@ -19,7 +19,9 @@ def main():
     block = workflow.split('\n  macos-progress:\n', 1)[1].split('\n  macos:\n', 1)[0]
     assert 'runs-on: macos-latest' in block and 'run: tools/check-progress --native' in block
     assert not re.search(r'^    continue-on-error: true$', block, re.M)
-    assert 'macos-progress' in jobs['tier'], 'tier does not judge terminal progress'
+    tier_block = workflow.split('\n  tier:\n', 1)[1].split('\n  nightly-red:\n', 1)[0]
+    tier_needs = re.findall(r'^      - ([a-z-]+)$', tier_block, re.M)
+    assert 'macos-progress' in tier_needs, 'tier does not judge terminal progress'
     assert 'tools/check-progress' in gate.splitlines(), 'portable gate omits progress'
     assert 'leaf progress tools/check-progress' in record.splitlines(), 'record plan omits progress'
     planned = planner['plan'](SimpleNamespace(event='schedule', action=None, label=None,

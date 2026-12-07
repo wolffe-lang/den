@@ -161,6 +161,32 @@ jobs:
             target/runs
             target/dist/sums.txt
 
+  macos-progress:
+    name: macOS native progress
+    needs: plan
+    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-matrix') || contains(github.event.pull_request.labels.*.name, 'ci') || contains(github.event.pull_request.labels.*.name, 'release-matrix')) && (contains(fromJSON(needs.plan.outputs.jobs || '[]'), 'macos-progress')) }}
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v4
+        with:
+          path: .wolf-bin
+          key: den-macos-progress-${{ hashFiles('wolf-toolchain.toml', 'tools/fetch-toolchain') }}
+      - run: tools/fetch-toolchain
+      - run: tools/build --native
+      - run: tools/check-progress --native
+      - name: progress evidence, including failures
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-progress-evidence
+          path: |
+            target/progress-checked.json
+            target/runs/progress-*
+
   macos:
     name: macOS Homebrew git field leg (nonblocking)
     needs: plan
@@ -204,6 +230,7 @@ jobs:
       - plan
       - plan-test
       - linux
+      - macos-progress
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

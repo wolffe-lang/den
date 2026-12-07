@@ -16,6 +16,7 @@ for arg in "$@"; do
 done
 mkdir -p target/tmp target/runs
 export TMPDIR="$DEN_ROOT/target/tmp"
+python3 -I tools/progress-ci-test.py
 for tier in $tiers; do
     mkdir -p "target/$tier"
     flag=
