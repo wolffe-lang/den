@@ -66,7 +66,7 @@ fn name_cmp(index: Index, slot: int, raw: List[byte]) -> int ! PackErrors {
     region compare {
         value = name_cmp_work(index, slot, raw) else |e| match e {
             Unsupported(message) => {
-                payload = copy message
+                payload = message
                 failed = true
                 0
             },
@@ -99,7 +99,7 @@ fn name_hex(index: Index, slot: int) -> str ! PackErrors {
     region name {
         let result = name_hex_work(index, slot) else |e| match e {
             Unsupported(message) => {
-                payload = copy message
+                payload = message
                 failed = true
                 ""
             },
@@ -128,7 +128,7 @@ fn slot_crc(index: Index, slot: int) -> int ! PackErrors {
     region word {
         value = slot_crc_work(index, slot) else |e| match e {
             Unsupported(message) => {
-                payload = copy message
+                payload = message
                 failed = true
                 0
             },
@@ -175,7 +175,7 @@ fn slot_named_cached(index: Index, name: str, mut windows: IndexWindows) -> int 
     region search {
         value = slot_named_cached_work(index, name, mut windows) else |e| match e {
             Unsupported(message) => {
-                payload = copy message
+                payload = message
                 failed = true
                 -1
             },
@@ -203,7 +203,7 @@ fn slot_named(index: Index, name: str) -> int ! PackErrors {
     region lookup {
         value = slot_named_work(index, name) else |e| match e {
             Unsupported(message) => {
-                payload = copy message
+                payload = message
                 failed = true
                 -1
             },
@@ -262,7 +262,7 @@ fn slot_pack_offset(index: Index, slot: int) -> int ! PackErrors {
     region offset {
         value = slot_pack_offset_work(index, slot) else |e| match e {
             Unsupported(message) => {
-                payload = copy message
+                payload = message
                 failed = true
                 -1
             },
@@ -400,7 +400,7 @@ fn offset_order(
     var payload = "", failed = false
     region order_storage {
         offset_order_work(path, size, count, mut offsets, mut order, mut steps) else |e| match e {
-            Unsupported(message) => { payload = copy message; failed = true },
+            Unsupported(message) => { payload = message; failed = true },
             not_found => { return not_found },
             denied => { return denied },
             io => { return io },
@@ -523,7 +523,7 @@ fn validate_entries(index: Index) -> () ! PackErrors {
     var payload = "", failed = false
     region entries {
         validate_entries_work(index) else |e| match e {
-            Unsupported(message) => { payload = copy message; failed = true },
+            Unsupported(message) => { payload = message; failed = true },
             not_found => { return not_found },
             denied => { return denied },
             io => { return io },

@@ -188,7 +188,7 @@ pub fn index_count(path: str) -> int ! PackErrors {
     region header {
         count = index_count_work(path) else |e| match e {
             Unsupported(message) => {
-                payload = copy message
+                payload = message
                 failed = true
                 0
             },
