@@ -15,7 +15,7 @@ pub struct PackedEntry {
 /// Owned physical rows and the complete pack's logical byte count.
 pub struct Inspection { objects: List[PackedEntry], bytes: int }
 
-fn entry_meta(fd: int, end: int, index: Index, slot: int, depth: int) -> (
+fn entry_meta(fd: int, end: int, index: Index, slot: int, mut depths: List[int], depth: int) -> (
     int,
     int,
     str,
@@ -66,9 +66,16 @@ fn entry_meta(fd: int, end: int, index: Index, slot: int, depth: int) -> (
     }
     if kind == 6 || kind == 7 {
         if base < 0 { return Unsupported("thin pack REF_DELTA base") }
-        let (_, _, _, links) = entry_meta(fd, end, index, base, depth + 1)?
+        var links = depths[base]
+        if links < 0 {
+            let (_, _, _, found) = entry_meta(fd, end, index, base, mut depths, depth + 1)?
+            links = found
+        }
+        if links >= 64 - depth { return Unsupported("limit: a delta chain deeper than 64") }
+        depths[slot] = links + 1
         return (size, next - offset, name_hex(index, base)?, links + 1)
     }
+    depths[slot] = 0
     (size, next - offset, "", 0)
 }
 
@@ -81,8 +88,10 @@ pub fn inspect(path: str) -> Inspection ! PackErrors {
     let fd = open_pack("{path[0..path.len - 4]}.pack")?
     defer fs_close(fd) else |_| {}
     let end = verify(fd, index)?
-    var objects = List[PackedEntry](), cache = base_cache()
+    var objects = List[PackedEntry](), cache = base_cache(), depths = List[int]()
     (mut objects).reserve(index.count)
+    (mut depths).reserve(index.count)
+    for _ in 0..index.count { (mut depths).push(-1) }
     // An object's diagnostic is built in object_check: it is copied out and
     // raised once the region is freed.
     var error_payload = "", failed = false
@@ -136,14 +145,30 @@ pub fn inspect(path: str) -> Inspection ! PackErrors {
                 failed = true
                 break
             }
-            let (size, stored, base, depth) = entry_meta(fd, end, index, slot, 0)?
+            let (size, stored, base, depth) = entry_meta(
+                fd,
+                end,
+                index,
+                slot,
+                mut depths,
+                0,
+            ) else |e| match e {
+                Unsupported(message) => {
+                    error_payload = copy message
+                    failed = true
+                    break
+                },
+                not_found => { return not_found },
+                denied => { return denied },
+                io => { return io },
+            }
             row.kind = copy body.kind
             row.size = size
             row.stored = stored
             row.base = copy base
             row.depth = depth
         }
-        (mut objects).push(row)
+        (mut objects).push(take row)
     }
     if failed { return Unsupported(error_payload) }
     Inspection { objects: objects, bytes: end + 20 }
