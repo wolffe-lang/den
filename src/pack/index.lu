@@ -295,6 +295,7 @@ fn order(mut index: Index) -> () ! PackErrors {
         index.path,
         index.size,
         index.count,
+        index.fd,
         mut index.offsets,
         mut index.by_offset,
         mut steps,
@@ -347,6 +348,7 @@ fn offset_order_work(
     path: str,
     size: int,
     count: int,
+    borrowed: int,
     mut offsets: List[int],
     mut order: List[int],
     mut steps: int,
@@ -354,8 +356,9 @@ fn offset_order_work(
     var n = 0, top: int = 0
     (mut offsets).reserve(count)
 
-    let fd = fs_open(path)?
-    defer fs_close(fd) else |_| {}
+    let owned = borrowed < 0
+    let fd = if owned then fs_open(path)? else borrowed
+    defer { if owned { fs_close(fd) else |_| {} } }
     var windows = index_windows()
     for slot in 0..count {
         let value = offset_in_file(fd, size, count, mut windows, slot)?
@@ -402,13 +405,22 @@ fn offset_order(
     path: str,
     size: int,
     count: int,
+    borrowed: int,
     mut offsets: List[int],
     mut order: List[int],
     mut steps: int,
 ) -> () ! PackErrors {
     var payload = "", failed = false
     region order_storage {
-        offset_order_work(path, size, count, mut offsets, mut order, mut steps) else |e| match e {
+        offset_order_work(
+            path,
+            size,
+            count,
+            borrowed,
+            mut offsets,
+            mut order,
+            mut steps,
+        ) else |e| match e {
             Unsupported(message) => { payload = message; failed = true },
             not_found => { return not_found },
             denied => { return denied },
@@ -481,8 +493,9 @@ fn validate_entries_work(index: Index) -> () ! PackErrors {
     var bucket = 0, used_count = 0, used = List[byte](), previous = List[byte]()
     for _ in 0..(tracked + 7) / 8 { (mut used).push(0 as byte) }
     for _ in 0..20 { (mut previous).push(0 as byte) }
-    let fd = fs_open(index.path)?
-    defer fs_close(fd) else |_| {}
+    let owned = index.fd < 0
+    let fd = if owned then fs_open(index.path)? else index.fd
+    defer { if owned { fs_close(fd) else |_| {} } }
     var windows = index_windows()
     for i in 0..count {
         let pos = 1032 + 20 * i
