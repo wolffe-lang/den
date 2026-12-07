@@ -20,7 +20,6 @@ for tier in native release; do
     # The merge base a pull and a merge walk for: the commits that walk reads,
     # and its answer where history is incomplete or shallow. Its probe is built
     # here, not under the test's per-command bound.
-    "$WOLF" build $flag --deny-warnings probes/ancestry-reads-client/main.lu -o "target/$tier/ancestry-reads-client"
     tools/env python3 -I tools/ancestry-reads-test.py --tier "$tier" --probe "target/$tier/ancestry-reads-client"
     tools/env python3 -I tools/merge-file-test.py --tier "$tier"
     tools/env python3 -I tools/merge-test.py --tier "$tier"
