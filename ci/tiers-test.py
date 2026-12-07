@@ -56,9 +56,9 @@ PLAN = os.path.join(ROOT, "ci", "tiers.py")
 WF = open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8").read()
 KEYS = ("EVENT", "ACTION", "LABEL", "LABELS", "HEAD_SHA", "IN_JOBS", "NEEDS")
 fails = 0
-ALL = ["plan-test", "linux", "macos"]
+ALL = ["plan-test", "linux", "macos-progress", "macos"]
 # The jobs `tier` needs and the verdict judges: ALL less the information-only field leg (T22).
-JUDGED = ["plan-test", "linux"]
+JUDGED = ["plan-test", "linux", "macos-progress"]
 PR = ["plan-test", "linux"]
 
 
@@ -174,7 +174,7 @@ linux_block = WF.split("\n  linux:\n", 1)[1].split("\n  macos:\n", 1)[0]
 say(re.search(r"^    timeout-minutes: 240$", linux_block, re.M) is not None,
     "T4-linux-budget the Linux full gauntlet has a 240-minute budget")
 jobs = re.findall(r"^  ([a-z-]+):\s*$", WF.split("\njobs:\n", 1)[1], re.M)
-say(jobs == ["plan", "plan-test", "linux", "macos", "tier", "nightly-red"], "T4 the jobs, in order: %s" % jobs)
+say(jobs == ["plan", "plan-test", "linux", "macos-progress", "macos", "tier", "nightly-red"], "T4 the jobs, in order: %s" % jobs)
 for j in ALL:
     blk = WF.split("\n  %s:\n" % j, 1)[1].split("\n  ", 1)[0] + WF.split("\n  %s:\n" % j, 1)[1].split("\n\n  ", 1)[0]
     say("needs: plan" in blk and "contains(fromJSON(needs.plan.outputs.jobs || '[]'), '%s')" % j in blk,
@@ -307,8 +307,8 @@ say(bool(written) and not said, "T8 nothing the reporter writes in public carrie
     "the plain rule and %d listed words" % len(LISTED) if LISTED else "the plain rule", ": " + ", ".join(said) if said else ""))
 
 T13_REPO = "wolffe-lang/den"
-T13_MAC = {"macOS Homebrew git field leg (nonblocking)": "macos-latest"}
-T13_IDS = {"macOS Homebrew git field leg (nonblocking)": "macos"}
+T13_MAC = {"macOS Homebrew git field leg (nonblocking)": "macos-latest", "macOS native progress": "macos-latest"}
+T13_IDS = {"macOS Homebrew git field leg (nonblocking)": "macos", "macOS native progress": "macos-progress"}
 
 # T13: the macOS job a trunk push may leave (its name: runner label), as GitHub
 # names it; T13_IDS, each one's job id; T13_LINUX, other jobs a run has; and
