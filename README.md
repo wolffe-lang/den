@@ -803,13 +803,15 @@ Each reconstructed entry checks CRC, zlib consumption, sizes, delta instructions
 and its independent object identity. Corruption is a named error, not a
 missing-object fallback.
 
-An index is read a MiB at a time, because the runtime's positional read returns
-at most a MiB, and kept as read, never copied a byte at a time. Opening it
-resolves no entry's offset and orders nothing. An index is ordered, its offsets
-resolved once and sorted by a radix sort (8-bit digits under 65,536 entries,
-16-bit from there), only when a check of every entry needs it, or a read that
-keeps its delta bases unhashed (a batch with a base cache) needs a base's slot
-by its offset.
+Opening an index retains its fixed 1,032-byte header/fan-out table and the
+20-byte pack checksum, not the whole index. Name lookups binary-search the
+selected fan-out bucket through two reusable 64-KiB windows. Ordinary opening
+resolves no entry's offset and orders nothing. Full verification, or a cached
+delta read that needs a base's slot by offset, keeps compact numeric offsets
+and slot order. The radix sort uses separate full-width offsets and slots,
+not a bit-packed key that limits object count. Full inspection reuses an open
+index descriptor, bounded delta-base storage and numeric depth metadata;
+objects are visited in physical order without an insertion sort.
 
 A read reads an entry's header in one read of at most 4 KiB, then its stream in
 windows of at most a MiB, each inflated in its own region into one output list.
@@ -822,20 +824,27 @@ window and compared once the stream has ended.
 
 Pack hashing and other file reads use reclaimed 64-KiB offset windows without
 mmap.
-Compressed entries and reconstructed bodies are bounded whole-object buffers:
-512 MiB per inflated entry/body (Git's `core.bigFileThreshold` default; it was
-16 MiB before vc23), that plus a sixteenth and 64 KiB compressed, 64 delta
-links and three objects' worth of charged reconstruction input/output per read.
+Compressed entries and reconstructed bodies still use whole-object buffers:
+512 MiB per inflated entry/body, that plus a sixteenth and 64 KiB compressed,
+64 delta links and three objects' worth of charged reconstruction input/output
+per read. These are den bounds, not Git format limits; Git's
+`core.bigFileThreshold` instead selects a strategy for large objects.
 An inflated entry's output is reserved before any byte is made to the least
 of its declared size, a MiB, and 1,032 bytes for each byte of input. Past that
 it grows as it is made: doubling to an eighth of the declared size, then to the
 size. A false declared size reserves at most a MiB, or eight times what its
 stream decodes. An entry over a MiB holds about 1.2 times its size in output
-while it is inflated, reserved once, and a MiB of its stream. Indexes are
-bounded at
-16 MiB/400,000 objects, directories at 8,192 entries and 256 packs. No persistent
-verification cache or pack-size-independent CPU cost is claimed: checksums scan
-candidate packs again on each lookup.
+while it is inflated, reserved once, and a MiB of its stream. The index reader
+has no application-sized cap on index bytes or object count and no separate
+pack-count refusal. The format's 32-bit count and native offset-overflow
+checks remain.
+Directory enumeration still materializes its entry list and refuses beyond
+8,192 entries; a streaming standard-library directory iterator is required
+before that guard can go. Directory memory is not constant. The remaining
+whole-object, received-pack and command-inventory limits are separate and
+unchanged. Ordinary reads check the pack binding and selected entry; full
+verification scans the checksums again. No persistent verification cache is
+claimed.
 
 `tools/check-pack` checks 2,442 raw objects across 34 oracle-packed fixtures per
 native/release tier, plus independent corruption/limit inputs, an importing client,
@@ -843,6 +852,15 @@ a bounded actual-checked delta/CRC program, and the existing history, refs, merg
 and replay matrices over packed copies. The fixture builder checks that packing
 preserves the entire object namespace, including unreachable objects. Existing
 M2/M3 refusals and diff representation exceptions remain unchanged.
+
+The same gate runs real-scale index/inventory rows on Linux, on native and
+release: a 300,001-object point read held to twice Git's peak memory,
+400,001- and 600,001-object indexes, the 524,289-slot ordering boundary,
+257 packs with read/count memory comparisons, a real pack over 128 MiB, and
+entry-read work measured through the importing probe. Fixture payloads are produced in bounded batches and every result is checked
+against Git. Gate-wiring rows hold both tiers, failure propagation and fresh
+record directories. Platforms without the scale driver's address-space limit
+print explicit, unmeasured SKIPs instead of a constant-memory claim.
 
 A pack whose object's stream is damaged goes through every reader (received,
 installed, read, read through each session call, inspected), and a received pack
@@ -886,7 +904,10 @@ from the bounded actual-checked delta program.
 
 `verify-pack -v` renders the validated physical object listing and chain-length
 histogram. `count-objects -v` reports actual allocated loose blocks and pack/index
-sizes; unavailable allocation metadata is a named refusal. `fsck --full` checks
+sizes without hashing pack payloads or retaining every packed object name.
+Its metadata counting path has no fixed pack-size or loose-object-count cap;
+stat's allocated blocks are 512-byte units, converted to KiB only for display.
+Unavailable allocation metadata is a named refusal. `fsck --full` checks
 objects, typed links and HEAD/ref/index/reflog roots without writes. It supports
 `--no-dangling`, `--no-reflogs` and `--no-progress`. Single-file commit graphs
 validate chunk framing, fanout, object names, parent edges, checksums and object
@@ -1022,7 +1043,8 @@ Deltas resolve depth-first from the whole objects, with the bodies on the
 walk's path bounded at 96 MiB (Git's `core.deltaBaseCacheLimit` default); a
 deeper subtree is revisited from its own reconstruction. Objects cap at
 512 MiB (`limit: a pack object larger than 536870912 bytes`), counts at
-400,000 and delta depth at 64; a repository holds at most 256 packs.
+400,000 and delta depth at 64. The reader no longer has a separate pack-count
+cap, but the 8,192-entry pack-directory guard remains as described above.
 The fetch asks for no thin pack, so the received pack is self-contained. Its
 idx v2 and its reverse index (`.rev`, which Git writes by default) are written
 and installed with it: a clone keeps the pack, as Git does,
