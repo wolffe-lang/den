@@ -49,75 +49,171 @@ fn index_span(index: Index, start: int, count: int) -> List[byte] ! PackErrors {
 }
 
 /// Compare only the selected name. The scratch bytes never survive the call.
-fn name_cmp(index: Index, slot: int, raw: List[byte]) -> int ! PackErrors {
-    region compare {
-        let bytes = index_span(index, 1032 + 20 * slot, 20)?
-        for k in 0..20 {
-            let a = bytes[k] as int, b = raw[k] as int
-            if a != b { return a - b }
-        }
+fn name_cmp_work(index: Index, slot: int, raw: List[byte]) -> int ! PackErrors {
+
+    let bytes = index_span(index, 1032 + 20 * slot, 20)?
+    for k in 0..20 {
+        let a = bytes[k] as int, b = raw[k] as int
+        if a != b { return a - b }
     }
+
     0
 }
 
-fn name_hex(index: Index, slot: int) -> str ! PackErrors {
-    var out = List[byte]()
-    (mut out).reserve(40)
-    region name {
-        let bytes = index_span(index, 1032 + 20 * slot, 20)?
-        for b in bytes {
-            let hi = b as int / 16, lo = b as int % 16
-            (mut out).push((if hi < 10 then hi + 48 else hi + 87) as byte)
-            (mut out).push((if lo < 10 then lo + 48 else lo + 87) as byte)
+fn name_cmp(index: Index, slot: int, raw: List[byte]) -> int ! PackErrors {
+    var value = 0
+    var payload = "", failed = false
+    region compare {
+        value = name_cmp_work(index, slot, raw) else |e| match e {
+            Unsupported(message) => {
+                payload = copy message
+                failed = true
+                0
+            },
+            not_found => { return not_found },
+            denied => { return denied },
+            io => { return io },
         }
     }
+    if failed { return Unsupported(payload) }
+    value
+}
+
+fn name_hex_work(index: Index, slot: int) -> str ! PackErrors {
+    var out = List[byte]()
+    (mut out).reserve(40)
+
+    let bytes = index_span(index, 1032 + 20 * slot, 20)?
+    for b in bytes {
+        let hi = b as int / 16, lo = b as int % 16
+        (mut out).push((if hi < 10 then hi + 48 else hi + 87) as byte)
+        (mut out).push((if lo < 10 then lo + 48 else lo + 87) as byte)
+    }
+
     str_from_utf8(out) else ""
 }
 
-fn slot_crc(index: Index, slot: int) -> int ! PackErrors {
-    var value: int = 0
-    region word {
-        let bytes = index_span(index, 1032 + 20 * index.count + 4 * slot, 4)?
-        value = be32(bytes, 0)
+fn name_hex(index: Index, slot: int) -> str ! PackErrors {
+    var value = ""
+    var payload = "", failed = false
+    region name {
+        let result = name_hex_work(index, slot) else |e| match e {
+            Unsupported(message) => {
+                payload = copy message
+                failed = true
+                ""
+            },
+            not_found => { return not_found },
+            denied => { return denied },
+            io => { return io },
+        }
+        value = copy result
     }
+    if failed { return Unsupported(payload) }
+    value
+}
+
+fn slot_crc_work(index: Index, slot: int) -> int ! PackErrors {
+    var value: int = 0
+
+    let bytes = index_span(index, 1032 + 20 * index.count + 4 * slot, 4)?
+    value = be32(bytes, 0)
+
+    value
+}
+
+fn slot_crc(index: Index, slot: int) -> int ! PackErrors {
+    var value = 0
+    var payload = "", failed = false
+    region word {
+        value = slot_crc_work(index, slot) else |e| match e {
+            Unsupported(message) => {
+                payload = copy message
+                failed = true
+                0
+            },
+            not_found => { return not_found },
+            denied => { return denied },
+            io => { return io },
+        }
+    }
+    if failed { return Unsupported(payload) }
     value
 }
 
 /// Fanout-bounded binary search, with a reusable byte-budgeted window cache.
 /// Return on the first equal probe, including when a malformed bucket is not
 /// sorted: preserve the existing lookup behavior, not a new whole-index check.
-fn slot_named_cached(index: Index, name: str, mut windows: IndexWindows) -> int ! PackErrors {
-    region search {
-        let raw = raw_name(name)
-        if raw.len != 20 { return -1 }
-        let fd = fs_open(index.path)?
-        defer fs_close(fd) else |_| {}
-        if file_size(fd)? != index.size { return Unsupported("pack index changed") }
-        let first = raw[0] as int
-        var lo = if first == 0 then 0 else index_fanout(index, first - 1)
-        var hi = index_fanout(index, first)
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2
-            var cmp = 0
-            for k in 0..20 {
-                let a = index_byte(fd, index.size, index.number, mut windows, 1032 + 20 * mid + k)?
-                let b = raw[k] as int
-                if a != b { cmp = a - b; break }
-            }
-            if cmp == 0 { return mid }
-            if cmp > 0 { hi = mid } else { lo = mid + 1 }
+fn slot_named_cached_work(index: Index, name: str, mut windows: IndexWindows) -> int ! PackErrors {
+
+    let raw = raw_name(name)
+    if raw.len != 20 { return -1 }
+    let fd = fs_open(index.path)?
+    defer fs_close(fd) else |_| {}
+    if file_size(fd)? != index.size { return Unsupported("pack index changed") }
+    let first = raw[0] as int
+    var lo = if first == 0 then 0 else index_fanout(index, first - 1)
+    var hi = index_fanout(index, first)
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        var cmp = 0
+        for k in 0..20 {
+            let a = index_byte(fd, index.size, index.number, mut windows, 1032 + 20 * mid + k)?
+            let b = raw[k] as int
+            if a != b { cmp = a - b; break }
         }
+        if cmp == 0 { return mid }
+        if cmp > 0 { hi = mid } else { lo = mid + 1 }
     }
+
     -1
 }
 
-fn slot_named(index: Index, name: str) -> int ! PackErrors {
-    var slot = -1
-    region lookup {
-        var windows = index_windows()
-        slot = slot_named_cached(index, name, mut windows)?
+fn slot_named_cached(index: Index, name: str, mut windows: IndexWindows) -> int ! PackErrors {
+    var value = -1
+    var payload = "", failed = false
+    region search {
+        value = slot_named_cached_work(index, name, mut windows) else |e| match e {
+            Unsupported(message) => {
+                payload = copy message
+                failed = true
+                -1
+            },
+            not_found => { return not_found },
+            denied => { return denied },
+            io => { return io },
+        }
     }
+    if failed { return Unsupported(payload) }
+    value
+}
+
+fn slot_named_work(index: Index, name: str) -> int ! PackErrors {
+    var slot = -1
+
+    var windows = index_windows()
+    slot = slot_named_cached(index, name, mut windows)?
+
     slot
+}
+
+fn slot_named(index: Index, name: str) -> int ! PackErrors {
+    var value = -1
+    var payload = "", failed = false
+    region lookup {
+        value = slot_named_work(index, name) else |e| match e {
+            Unsupported(message) => {
+                payload = copy message
+                failed = true
+                -1
+            },
+            not_found => { return not_found },
+            denied => { return denied },
+            io => { return io },
+        }
+    }
+    if failed { return Unsupported(payload) }
+    value
 }
 
 // Read the offset table through windows while scanning or ordering an index.
@@ -139,24 +235,44 @@ fn offset_in_file(
     high * 4294967296 + index_word(fd, size, 0, mut windows, start + 4)?
 }
 
-fn slot_pack_offset(index: Index, slot: int) -> int ! PackErrors {
+fn slot_pack_offset_work(index: Index, slot: int) -> int ! PackErrors {
     if index.ordered { return index.offsets[slot] }
     var out = -1
-    region offset {
-        let bytes = index_span(index, 1032 + index.count * 24 + slot * 4, 4)?
-        let value = be32(bytes, 0)
-        if value < 2147483648 {
-            out = value
-        } else {
-            let large = value - 2147483648
-            if large < (index.size - (1032 + index.count * 28 + 40)) / 8 {
-                let wide = index_span(index, 1032 + index.count * 28 + large * 8, 8)?
-                let high = be32(wide, 0)
-                if high & 0x80000000 == 0 { out = high * 4294967296 + be32(wide, 4) }
-            }
+
+    let bytes = index_span(index, 1032 + index.count * 24 + slot * 4, 4)?
+    let value = be32(bytes, 0)
+    if value < 2147483648 {
+        out = value
+    } else {
+        let large = value - 2147483648
+        if large < (index.size - (1032 + index.count * 28 + 40)) / 8 {
+            let wide = index_span(index, 1032 + index.count * 28 + large * 8, 8)?
+            let high = be32(wide, 0)
+            if high & 0x80000000 == 0 { out = high * 4294967296 + be32(wide, 4) }
         }
     }
+
     out
+}
+
+fn slot_pack_offset(index: Index, slot: int) -> int ! PackErrors {
+    if index.ordered { return index.offsets[slot] }
+    var value = -1
+    var payload = "", failed = false
+    region offset {
+        value = slot_pack_offset_work(index, slot) else |e| match e {
+            Unsupported(message) => {
+                payload = copy message
+                failed = true
+                -1
+            },
+            not_found => { return not_found },
+            denied => { return denied },
+            io => { return io },
+        }
+    }
+    if failed { return Unsupported(payload) }
+    value
 }
 
 fn order_needed() -> str { "pack index order" }
@@ -218,7 +334,7 @@ fn last_offset(index: Index) -> int {
 
 /// Stable radix ordering of slot numbers by full-width offsets. An offset and
 /// its slot are separate values: neither consumes bits from the other's range.
-fn offset_order(
+fn offset_order_work(
     path: str,
     size: int,
     count: int,
@@ -228,66 +344,69 @@ fn offset_order(
 ) -> () ! PackErrors {
     var n = 0, top: int = 0
     (mut offsets).reserve(count)
-    region read_offsets {
-        let fd = fs_open(path)?
-        defer fs_close(fd) else |_| {}
-        var windows = index_windows()
-        for slot in 0..count {
-            let value = offset_in_file(fd, size, count, mut windows, slot)?
-            (mut offsets).push(value)
-            if value >= 0 { n += 1 }
-            if value > top { top = value }
-        }
+
+    let fd = fs_open(path)?
+    defer fs_close(fd) else |_| {}
+    var windows = index_windows()
+    for slot in 0..count {
+        let value = offset_in_file(fd, size, count, mut windows, slot)?
+        (mut offsets).push(value)
+        if value >= 0 { n += 1 }
+        if value > top { top = value }
     }
+
     (mut order).reserve(n)
     let bits = if n >= 65536 then 16 else 8
     let buckets = if n >= 65536 then 65536 else 256
-    region sort {
-        var keys_a = List[int](), keys_b = List[int](), counts = List[int]()
-        (mut keys_a).reserve(n)
-        (mut keys_b).reserve(n)
-        (mut counts).reserve(buckets + 1)
-        for i in 0..offsets.len {
-            if offsets[i] < 0 { continue }
-            (mut keys_a).push(i)
-            (mut keys_b).push(0)
-        }
-        for _ in 0..buckets + 1 { (mut counts).push(0) }
-        steps += 2 * n + buckets + 1
-        var shift = 0, in_b = false
-        while shift < 63 && top >> shift > 0 {
-            var moved = false
-            if in_b {
-                moved = radix_pass(
-                    keys_b,
-                    offsets,
-                    mut keys_a,
-                    shift,
-                    buckets,
-                    mut counts,
-                    mut steps,
-                )
-            } else {
-                moved = radix_pass(
-                    keys_a,
-                    offsets,
-                    mut keys_b,
-                    shift,
-                    buckets,
-                    mut counts,
-                    mut steps,
-                )
-            }
-            if moved { in_b = !in_b }
-            shift += bits
-        }
-        if in_b {
-            for k in keys_b { (mut order).push(k) }
-        } else {
-            for k in keys_a { (mut order).push(k) }
-        }
-        steps += n
+
+    var keys_a = List[int](), keys_b = List[int](), counts = List[int]()
+    (mut keys_a).reserve(n)
+    (mut keys_b).reserve(n)
+    (mut counts).reserve(buckets + 1)
+    for i in 0..offsets.len {
+        if offsets[i] < 0 { continue }
+        (mut keys_a).push(i)
+        (mut keys_b).push(0)
     }
+    for _ in 0..buckets + 1 { (mut counts).push(0) }
+    steps += 2 * n + buckets + 1
+    var shift = 0, in_b = false
+    while shift < 63 && top >> shift > 0 {
+        var moved = false
+        if in_b {
+            moved = radix_pass(keys_b, offsets, mut keys_a, shift, buckets, mut counts, mut steps)
+        } else {
+            moved = radix_pass(keys_a, offsets, mut keys_b, shift, buckets, mut counts, mut steps)
+        }
+        if moved { in_b = !in_b }
+        shift += bits
+    }
+    if in_b {
+        for k in keys_b { (mut order).push(k) }
+    } else {
+        for k in keys_a { (mut order).push(k) }
+    }
+    steps += n
+}
+
+fn offset_order(
+    path: str,
+    size: int,
+    count: int,
+    mut offsets: List[int],
+    mut order: List[int],
+    mut steps: int,
+) -> () ! PackErrors {
+    var payload = "", failed = false
+    region order_storage {
+        offset_order_work(path, size, count, mut offsets, mut order, mut steps) else |e| match e {
+            Unsupported(message) => { payload = copy message; failed = true },
+            not_found => { return not_found },
+            denied => { return denied },
+            io => { return io },
+        }
+    }
+    if failed { return Unsupported(payload) }
 }
 
 fn radix_pass(
@@ -345,60 +464,72 @@ fn summed_ok(fd: int, size: int, mut reads: int) -> bool ! PackErrors {
     same(hash.final1(take state), trailer)
 }
 
-fn validate_entries(index: Index) -> () ! PackErrors {
-    region entries {
-        let count = index.count
-        let large_count = (index.size - (1032 + count * 28 + 40)) / 8
-        let tracked = if large_count < count then large_count else count
-        var bucket = 0, used_count = 0, used = List[byte](), previous = List[byte]()
-        for _ in 0..(tracked + 7) / 8 { (mut used).push(0 as byte) }
-        for _ in 0..20 { (mut previous).push(0 as byte) }
-        let fd = fs_open(index.path)?
-        defer fs_close(fd) else |_| {}
-        var windows = index_windows()
-        for i in 0..count {
-            let pos = 1032 + 20 * i
-            let first = index_byte(fd, index.size, 0, mut windows, pos)?
-            while bucket < first {
-                if index_fanout(index, bucket) != i { return Unsupported("pack index fanout") }
-                bucket += 1
-            }
-            var cmp = 0
-            for k in 0..20 {
-                let value = index_byte(fd, index.size, 0, mut windows, pos + k)?
-                if cmp == 0 && previous[k] as int != value { cmp = previous[k] as int - value }
-                previous[k] = value as byte
-            }
-            if i > 0 && cmp >= 0 { return Unsupported("pack index name order") }
-            var offset = index_word(fd, index.size, 0, mut windows, 1032 + count * 24 + i * 4)?
-            if offset >= 2147483648 {
-                let slot = offset - 2147483648
-                if slot >= tracked { return Unsupported("pack index large offsets") }
-                let mask = 1 << slot % 8
-                if used[slot / 8] as int & mask != 0 {
-                    return Unsupported("pack index large offsets")
-                }
-                used[slot / 8] = (used[slot / 8] as int | mask) as byte
-                used_count += 1
-                let start = 1032 + count * 28 + slot * 8
-                let high = index_word(fd, index.size, 0, mut windows, start)?
-                if high & 0x80000000 != 0 { return Unsupported("pack offset range") }
-                offset = high * 4294967296 + index_word(fd, index.size, 0, mut windows, start + 4)?
-            }
-            if offset < 12 { return Unsupported("pack index offsets") }
-        }
-        while bucket < 256 {
-            if index_fanout(index, bucket) != count { return Unsupported("pack index fanout") }
+fn validate_entries_work(index: Index) -> () ! PackErrors {
+
+    let count = index.count
+    let large_count = (index.size - (1032 + count * 28 + 40)) / 8
+    let tracked = if large_count < count then large_count else count
+    var bucket = 0, used_count = 0, used = List[byte](), previous = List[byte]()
+    for _ in 0..(tracked + 7) / 8 { (mut used).push(0 as byte) }
+    for _ in 0..20 { (mut previous).push(0 as byte) }
+    let fd = fs_open(index.path)?
+    defer fs_close(fd) else |_| {}
+    var windows = index_windows()
+    for i in 0..count {
+        let pos = 1032 + 20 * i
+        let first = index_byte(fd, index.size, 0, mut windows, pos)?
+        while bucket < first {
+            if index_fanout(index, bucket) != i { return Unsupported("pack index fanout") }
             bucket += 1
         }
-        if used_count != large_count { return Unsupported("pack index large offsets") }
-        if index.by_offset.len != count { return Unsupported("pack index offsets") }
-        for rank in 1..index.by_offset.len {
-            if index.offsets[index.by_offset[rank]] == index.offsets[index.by_offset[rank - 1]] {
-                return Unsupported("pack index offsets")
+        var cmp = 0
+        for k in 0..20 {
+            let value = index_byte(fd, index.size, 0, mut windows, pos + k)?
+            if cmp == 0 && previous[k] as int != value { cmp = previous[k] as int - value }
+            previous[k] = value as byte
+        }
+        if i > 0 && cmp >= 0 { return Unsupported("pack index name order") }
+        var offset = index_word(fd, index.size, 0, mut windows, 1032 + count * 24 + i * 4)?
+        if offset >= 2147483648 {
+            let slot = offset - 2147483648
+            if slot >= tracked { return Unsupported("pack index large offsets") }
+            let mask = 1 << slot % 8
+            if used[slot / 8] as int & mask != 0 {
+                return Unsupported("pack index large offsets")
             }
+            used[slot / 8] = (used[slot / 8] as int | mask) as byte
+            used_count += 1
+            let start = 1032 + count * 28 + slot * 8
+            let high = index_word(fd, index.size, 0, mut windows, start)?
+            if high & 0x80000000 != 0 { return Unsupported("pack offset range") }
+            offset = high * 4294967296 + index_word(fd, index.size, 0, mut windows, start + 4)?
+        }
+        if offset < 12 { return Unsupported("pack index offsets") }
+    }
+    while bucket < 256 {
+        if index_fanout(index, bucket) != count { return Unsupported("pack index fanout") }
+        bucket += 1
+    }
+    if used_count != large_count { return Unsupported("pack index large offsets") }
+    if index.by_offset.len != count { return Unsupported("pack index offsets") }
+    for rank in 1..index.by_offset.len {
+        if index.offsets[index.by_offset[rank]] == index.offsets[index.by_offset[rank - 1]] {
+            return Unsupported("pack index offsets")
         }
     }
+}
+
+fn validate_entries(index: Index) -> () ! PackErrors {
+    var payload = "", failed = false
+    region entries {
+        validate_entries_work(index) else |e| match e {
+            Unsupported(message) => { payload = copy message; failed = true },
+            not_found => { return not_found },
+            denied => { return denied },
+            io => { return io },
+        }
+    }
+    if failed { return Unsupported(payload) }
 }
 
 /// Read only fixed metadata on the ordinary path. A full check streams the
