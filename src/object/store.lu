@@ -284,8 +284,8 @@ pub fn kind_cached(mut r: Reader, id: oid.Oid) -> str ! StoreErrors {
 /// that a blob exists. Through an unopened reader a packed object is found by
 /// reading it, as before: not_found is absence, any other answer presence.
 pub fn has_loaded(r: Reader, id: oid.Oid) -> bool ! StoreErrors {
-    if pack.session_holds(r.packs, oid.hex(id)?) { return true }
     if fs.exists(path(r.repo, id)?) { return true }
+    if pack.session_holds(r.packs, oid.hex(id)?)? { return true }
     if r.packs.loaded { return false }
     let _ = read_object(r.repo, id, pack.object_limit()) else |e| match e {
         not_found => { return false },
