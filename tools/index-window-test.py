@@ -182,6 +182,7 @@ def main():
     parser.add_argument('--den', required=True, type=Path)
     parser.add_argument('--git', required=True, type=Path)
     parser.add_argument('--parent', required=True, type=Path)
+    parser.add_argument('--probe', type=Path, help='pack-client; defaults beside den')
     parser.add_argument('--out', required=True, type=Path)
     parser.add_argument('--timeout', type=int, default=180)
     parser.add_argument('--dry', action='store_true', help='run one real row on a small fixture')
@@ -189,8 +190,10 @@ def main():
     args.den = args.den.resolve()
     args.git = args.git.resolve()
     args.parent = args.parent.resolve()
+    args.probe = (args.probe or args.den.parent / 'pack-client').resolve()
     args.out = args.out.resolve()
-    for binary in (args.den, args.git, args.parent):
+    binaries = (args.den, args.git, args.parent) + (() if args.dry else (args.probe,))
+    for binary in binaries:
         if not binary.is_file() or not os.access(binary, os.X_OK):
             raise RuntimeError(f'not an executable: {binary}')
     args.out.mkdir(parents=True, exist_ok=False)
@@ -205,7 +208,8 @@ def main():
 
     def measure(label, who, cwd, argv):
         stem = args.out / f'{label}-{who}'
-        command = [str(args.git), '-c', 'pack.threads=2'] if who == 'git' else [str(args.den)]
+        command = ([str(args.git), '-c', 'pack.threads=2'] if who == 'git'
+                   else [str(args.probe)] if who == 'probe' else [str(args.den)])
         with stem.with_suffix('.stdout').open('wb') as stdout, \
                 stem.with_suffix('.stderr').open('wb') as stderr:
             parent = subprocess.run([str(args.parent), '--evict', '--timeout', str(args.timeout),
@@ -250,6 +254,24 @@ def main():
             print(f'  den exit={pairs[0][1]["exit"]} stderr={pairs[0][1]["stderr"]!r}', flush=True)
         (args.out / 'results.json').write_text(json.dumps(dict(rows=results, observations=observations), indent=2) + '\n')
 
+    def inspection_work(cwd, index, count):
+        label = 'index-entry-read-work'
+        result = measure(label, 'probe', cwd, ['--inspect-work', index])
+        try:
+            fields = {key: int(value) for key, value in
+                      (word.split('=', 1) for word in result['stdout'].decode().split())}
+        except (ValueError, UnicodeError):
+            fields = {}
+        budget = count * 256 + 1048576
+        passed = result['exit'] == 0 and not result['stderr'] and not result['timed_out']
+        passed = passed and fields.get('objects') == count and count <= fields.get('entry_read', -1) <= budget
+        passed = passed and fields.get('pack', 0) > 0 and fields.get('reserved', -1) >= count
+        passed = passed and 0 < fields.get('window', -1) <= 256
+        results.append(dict(name=label, passed=passed, work=fields, byte_budget=budget))
+        print(f'WORK {label} fields={fields} byte_budget={budget}', flush=True)
+        print(('PASS ' if passed else 'FAIL ') + label, flush=True)
+        (args.out / 'results.json').write_text(json.dumps(dict(rows=results, observations=observations), indent=2) + '\n')
+
     for count in ((5000,) if args.dry else COUNTS):
         fixture = args.out / f'objects-{count}.git'
         metadata = generate(str(args.git), fixture, count, env)
@@ -262,6 +284,7 @@ def main():
             row('index-count-400001', fixture, ['cat-file', '-p', name], payload(number))
         elif count == 524289:
             row('index-slot-width-524289', fixture, ['verify-pack', metadata['index']])
+            inspection_work(fixture, metadata['index'], count)
         else:
             for position in ('first', 'last'):
                 name, number = metadata['selected'][position]
