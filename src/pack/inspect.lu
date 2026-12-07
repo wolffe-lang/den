@@ -116,7 +116,7 @@ pub fn inspect(path: str) -> Inspection ! PackErrors {
     let fd = open_pack("{path[0..path.len - 4]}.pack")?
     defer fs_close(fd) else |_| {}
     let end = verify(fd, index)?
-    var objects = List[PackedEntry](), cache = base_cache(), depths = List[int]()
+    var objects = List[PackedEntry](), cache = inspection_cache(), depths = List[int]()
     (mut objects).reserve(index.count)
     (mut depths).reserve(index.count)
     for _ in 0..index.count { (mut depths).push(-1) }
