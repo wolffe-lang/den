@@ -23,6 +23,7 @@ import random
 import struct
 import subprocess
 import sys
+import zlib
 
 
 COUNTS = (300001, 400001, 524289, 600001)
@@ -135,6 +136,47 @@ def large_pack(git, directory, env):
         pack_bytes=packs[0].stat().st_size), indent=2) + '\n')
 
 
+def many_packs(git, directory, env):
+    """257 genuine one-object pack/idx pairs, independently checked by Git."""
+    subprocess.run([git, 'init', '--bare', '-q', str(directory)], env=env, check=True)
+    indexes = []
+    selected = None
+    for number in range(257):
+        body = f'pack-count object {number:04d}\n'.encode('ascii')
+        name = hashlib.sha1(b'blob ' + str(len(body)).encode() + b'\0' + body).digest()
+        length = len(body)
+        header = bytearray([(3 << 4) | (length & 15)])
+        length >>= 4
+        while length:
+            header[-1] |= 128
+            header.append(length & 127)
+            length >>= 7
+        entry = bytes(header) + zlib.compress(body)
+        pack = b'PACK' + struct.pack('>II', 2, 1) + entry
+        pack_sum = hashlib.sha1(pack).digest()
+        pack += pack_sum
+        fanout = b''.join(struct.pack('>I', int(bucket >= name[0])) for bucket in range(256))
+        index = b'\xfftOc' + struct.pack('>I', 2) + fanout + name
+        index += struct.pack('>II', zlib.crc32(entry), 12) + pack_sum
+        index += hashlib.sha1(index).digest()
+        stem = directory / 'objects/pack' / ('pack-' + pack_sum.hex())
+        stem.with_suffix('.pack').write_bytes(pack)
+        idx = stem.with_suffix('.idx')
+        idx.write_bytes(index)
+        indexes.append(str(idx))
+        selected = (name.hex(), body)
+    assert len(list((directory / 'objects/pack').glob('*.idx'))) == 257
+    result = subprocess.run([git, '-c', 'pack.threads=2', 'verify-pack', *indexes], cwd=directory,
+                            env=env, capture_output=True, timeout=60, preexec_fn=child_memory_limit)
+    (directory / 'fixture-verify.stdout').write_bytes(result.stdout)
+    (directory / 'fixture-verify.stderr').write_bytes(result.stderr)
+    if result.returncode or result.stdout or result.stderr:
+        raise RuntimeError(f'257-pack fixture failed Git verification: {result.returncode}')
+    (directory / 'fixture.json').write_text(json.dumps(dict(packs=257, objects=257,
+        selected=selected[0]), indent=2) + '\n')
+    return selected
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--den', required=True, type=Path)
@@ -235,6 +277,10 @@ def main():
         fixture = args.out / 'inventory-large-pack.git'
         large_pack(str(args.git), fixture, env)
         row('inventory-pack-over-128m', fixture, ['count-objects', '-v'], expected=None)
+        fixture = args.out / 'packs-257.git'
+        name, body = many_packs(str(args.git), fixture, env)
+        row('index-packs-257-read', fixture, ['cat-file', '-p', name], body, memory=True)
+        row('index-packs-257-count', fixture, ['count-objects', '-v'], expected=None, memory=True)
     failures = sum(not row['passed'] for row in results)
     print(f'index-window: {len(results)} rows, {failures} failures; zero skips', flush=True)
     return int(failures != 0)
