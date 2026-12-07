@@ -166,6 +166,7 @@ pub fn inspect(path: str) -> Inspection ! PackErrors {
                 index,
                 slot,
                 mut depths,
+                cache,
                 0,
             ) else |e| match e {
                 Unsupported(message) => {
