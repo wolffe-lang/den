@@ -205,7 +205,9 @@ fn render(state: List[int], phase: int, done: int, total: int, bytes: int) -> (
         if terminal && state[6] > 0 {
             region erase {
                 var text = "\r"
-                for _ in 0..state[6] { text += " " }
+                let limit = columns() - 1
+                let erase_width = if state[6] < limit then state[6] else limit
+                for _ in 0..erase_width { text += " " }
                 text += "\r"
                 if !write_frame(text.bytes(), true) { failed = 1 }
             }
@@ -237,11 +239,13 @@ fn render(state: List[int], phase: int, done: int, total: int, bytes: int) -> (
         let elapsed = (now - state[2]) / 1000000000
         if elapsed > 0 { text += " {elapsed}s" }
         if terminal {
-            text = clipped(text, columns() - 1)
+            let limit = columns() - 1
+            text = clipped(text, limit)
             let encoded = text.bytes()
             for b in encoded { if b as int & 192 != 128 { width += 1 } }
             var line = "\r{text}"
-            for _ in width..state[6] { line += " " }
+            let erase_width = if state[6] < limit then state[6] else limit
+            for _ in width..erase_width { line += " " }
             line += "\r"
             failed = !write_frame(line.bytes(), true)
         } else {
