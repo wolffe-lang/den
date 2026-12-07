@@ -41,7 +41,10 @@ prepare row), as a merge's transition does:
                           doubled entry.
 
 The trunk figures were read with trunk's own build of this probe on this
-fixture (the probe calls only what trunk already has).
+fixture (the probe calls only what trunk already has). tools/check-worktree
+builds the probe for the tier and passes it as --probe: its build may take
+longer on a slow host than the 120 seconds each command here is allowed. A
+probe that is not there is refused by name.
 """
 import argparse
 import resource
@@ -69,7 +72,8 @@ TRUNK = {
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--tier', choices=('native', 'release'), default='native')
-    parser.add_argument('--wolf', required=True, help="the pinned wolf (tools/lib-toolchain.sh's $WOLF)")
+    parser.add_argument('--probe', required=True,
+                        help='probes/transition-rerun-client built for the tier (tools/check-worktree builds it)')
     parser.add_argument('--observe', action='store_true', help='print each case as read, for the trunk figures')
     a = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
@@ -90,10 +94,9 @@ def main():
             assert p.returncode == 0, (args, p.stdout[-300:], p.stderr[-300:])
         return p
 
-    probe = root / 'target' / a.tier / 'transition-rerun-client'
-    probe.parent.mkdir(parents=True, exist_ok=True)
-    flags = ['--release'] if a.tier == 'release' else []
-    run([a.wolf, 'build', *flags, '--deny-warnings', root / 'probes/transition-rerun-client/main.lu', '-o', probe], root)
+    probe = Path(a.probe).resolve()
+    if not (probe.is_file() and os.access(probe, os.X_OK)):
+        raise SystemExit('FAIL transition-rerun-probe-%s: no built probe at %s' % (a.tier, a.probe))
 
     seed = trees / 'seed'
     run([git, 'init', '-q', '-b', 'main', seed], trees)

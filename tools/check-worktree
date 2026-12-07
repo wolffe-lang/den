@@ -24,8 +24,10 @@ for tier in native release; do
     # its caller holds validated, one for any other, and a malformed value refused.
     tools/env python3 -I tools/scan-validations-test.py --tier "$tier" --wolf "$WOLF"
     # A transition's refusals inside its scan's and its cache tree's regions,
-    # beside trunk's: the same text, exit, work tree and index.
-    tools/env python3 -I tools/transition-rerun-test.py --tier "$tier" --wolf "$WOLF"
+    # beside trunk's: the same text, exit, work tree and index. Its probe is
+    # built here, not under the test's per-command bound.
+    "$WOLF" build $flag --deny-warnings probes/transition-rerun-client/main.lu -o "target/$tier/transition-rerun-client"
+    tools/env python3 -I tools/transition-rerun-test.py --tier "$tier" --probe "target/$tier/transition-rerun-client"
     # den#185: a transition refuses or completes as Git does, never half-applied:
     # what stands in a new path's way, beside the pinned Git (den follows Git).
     tools/env python3 -I tools/transition-obstruction-test.py --tier "$tier"
