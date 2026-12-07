@@ -161,7 +161,7 @@ fn slot_named_cached_work(index: Index, name: str, mut windows: IndexWindows) ->
     defer { if owned { fs_close(fd) else |_| {} } }
     if owned && file_size(fd)? != index.size { return Unsupported("pack index changed") }
     let first = raw[0] as int
-    var lo = if first == 0 then 0 else index_fanout(index, first - 1)
+    var lo = if first == 0 then 1 else index_fanout(index, first - 1)
     var hi = index_fanout(index, first)
     while lo < hi {
         let mid = lo + (hi - lo) / 2
