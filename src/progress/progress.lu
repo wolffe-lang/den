@@ -187,7 +187,7 @@ fn context(state: List[int], last: int, frame: int, width: int, failed: int) -> 
     (state[0], state[1], state[2], last, state[4], frame, width, failed)
 }
 
-fn render(state: List[int], phase: int, done: int, total: int, bytes: int) -> (
+fn render_operation_progress(state: List[int], phase: int, done: int, total: int, bytes: int) -> (
     int,
     int,
     int,
@@ -289,7 +289,7 @@ pub fn begin(args: List[str]) -> (List[str], observe.Observer) {
                 0,
                 0,
             ],
-            notify: render,
+            notify: render_operation_progress,
         },
     )
 }
