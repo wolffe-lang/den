@@ -33,7 +33,7 @@ class MeasurementTest(unittest.TestCase):
         for offset in range(0, len(held), 4096):
             held[offset] = 1
         measurement = scale.Measurement(ROOT, self.work, 10)
-        result = measurement.run(scale.true_program(), [], self.work)
+        result = measurement.run('/bin/true', [], self.work)
         self.assertEqual(result['status'], 0)
         self.assertFalse(result['ended'])
         self.assertLess(result['maxrss_kib'], 32 * 1024, result)
