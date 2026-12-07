@@ -359,8 +359,8 @@ fn push_planned(
     if error_text != "" && !rejected { return Unsupported("push: {error_text}") }
     observe.clear(mut observer)
     publish_push_tracking(repo, name, outcomes, upstream, quiet)?
-    let failed = observe.clear(mut observer)
-    push_report(repo, url, outcomes, quiet)?
+    observe.clear(mut observer)
+    let failed = push_report(repo, url, outcomes, quiet)?
     if error_text != "" && !failed { return Unsupported("push: {error_text}") }
     if failed then 1 else 0
 }
