@@ -27,5 +27,5 @@ pub fn run_observed(args: List[str], mut observer: observe.Observer) -> int {
         return 2
     }
     defer restore_service(take state)
-    run_inner(filtered, mut observer)
+    run_inner_observed(filtered, mut observer)
 }
