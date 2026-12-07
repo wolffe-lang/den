@@ -552,7 +552,10 @@ only after validating the existing pack against the new idx. Housekeeping is bel
 `Inspection.objects`, with the pack's logical size in `bytes`. Its
 `entry_read`, `entry_reserved` and `entry_window` counters describe entry
 reconstruction work, excluding index/checksum I/O; they are not RSS.
-Cumulative work counters saturate at the native integer maximum. For deltas,
+Cumulative work counters saturate at the native integer maximum. Inspection's
+first read of each entry is 128 bytes (`inspection_cache`); ordinary reads keep
+4 KiB. The stream is then read from the entry's start in the same windows, so
+refusals and CRC checks are unchanged. For deltas,
 `size` is the instruction-stream size, not the reconstructed body size; `stored`
 includes the header/reference/zlib bytes. `paths` and `names` provide validated
 pack inventories. All checksums, CRCs, delta application and canonical identities
