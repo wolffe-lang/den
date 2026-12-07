@@ -15,12 +15,15 @@ pub struct PackedEntry {
 /// Owned physical rows and the complete pack's logical byte count.
 pub struct Inspection { objects: List[PackedEntry], bytes: int }
 
-fn entry_meta(fd: int, end: int, index: Index, slot: int, mut depths: List[int], depth: int) -> (
-    int,
-    int,
-    str,
-    int,
-) ! PackErrors {
+fn entry_meta(
+    fd: int,
+    end: int,
+    index: Index,
+    slot: int,
+    mut depths: List[int],
+    cache: Cache,
+    depth: int,
+) -> (int, int, str, int) ! PackErrors {
     if depth > 64 { return Unsupported("limit: a delta chain deeper than 64") }
     let offset = slot_offset(index, slot, end)?
     let next = next_offset(index, offset, end)
