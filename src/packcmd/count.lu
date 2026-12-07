@@ -1,7 +1,6 @@
 // count-objects reports storage metadata; it is not an object verifier.
-// In particular, counting a large pack must not hash it or retain its names.
+// Each scoped operation copies a diagnostic out before reclaiming its scratch.
 use std.fs
-use object
 use oid
 use pack
 use repository
@@ -15,25 +14,112 @@ struct CountedInventory {
     prune: int,
 }
 
-fn count_add(left: int, right: int) -> int ! object.StoreErrors {
+fn count_add(left: int, right: int) -> int ! pack.PackErrors {
     if right < 0 || right > 9223372036854775807 - left {
         return Unsupported("count-objects arithmetic overflow")
     }
     left + right
 }
 
-fn count_inventory(repo: repository.Repo, verbose: bool) -> CountedInventory ! object.StoreErrors {
+fn count_metadata(path: str, mut out: CountedInventory) -> () ! pack.PackErrors {
+    out.packed = count_add(out.packed, pack.index_count(path)?)?
+    let idx = fs_lstat(path)?
+    let data = fs_lstat("{path[0..path.len - 4]}.pack")?
+    if idx[0] != 0 || data[0] != 0 { return Unsupported("pack file type") }
+    out.bytes = count_add(count_add(out.bytes, idx[1])?, data[1])?
+    out.packs = count_add(out.packs, 1)?
+}
+
+fn count_loose_file(
+    root: str,
+    prefix: str,
+    leaf: List[byte],
+    verbose: bool,
+    mut reader: pack.Session,
+    mut out: CountedInventory,
+) -> () ! pack.PackErrors {
+    let suffix = str_from_utf8(leaf) else |_| { return Unsupported("non-UTF-8 object path") }
+    let name = "{prefix}{suffix}"
+    let _ = oid.parse("sha1", name) else |_| { return Unsupported("object inventory garbage") }
+    let stat = fs_lstat("{root}/{prefix}/{suffix}")?
+    if stat[0] != 0 { return Unsupported("object inventory file type") }
+    if stat[3] & 256 == 0 || stat[8] < 0 { return Unsupported("count-objects allocated blocks") }
+    // The stat word counts 512-byte blocks, not bytes.
+    out.blocks = count_add(out.blocks, stat[8])?
+    out.loose = count_add(out.loose, 1)?
+    if verbose && pack.session_contains(mut reader, name)? { out.prune = count_add(out.prune, 1)? }
+}
+
+fn count_directory(
+    root: str,
+    prefix: str,
+    kind: int,
+    verbose: bool,
+    mut reader: pack.Session,
+    mut out: CountedInventory,
+) -> () ! pack.PackErrors {
+    if prefix == "info" {
+        for item in fs.entries("{root}/info")? {
+            let name = str_from_utf8(item.name) else ""
+            if name == "alternates" { return Unsupported("object inventory alternates") }
+            if name == "http-alternates" { return Unsupported("object inventory http-alternates") }
+        }
+        return
+    }
+    if prefix == "pack" {
+        for item in fs.entries("{root}/pack")? {
+            let name = str_from_utf8(item.name) else ""
+            if !name.starts_with("pack-") {
+                return Unsupported("object inventory temporary or garbage")
+            }
+            if name.ends_with(".keep") { return Unsupported("pack .keep policy") }
+            if name.ends_with(".mtimes") { return Unsupported("cruft packs") }
+            if name.ends_with(".rev") { continue }
+            if !name.ends_with(".idx") && !name.ends_with(".pack") {
+                return Unsupported("object inventory garbage")
+            }
+        }
+        return
+    }
+    if kind != 1 || prefix.len != 2 { return Unsupported("object inventory garbage") }
+    let _ = oid.parse("sha1", "{prefix}00000000000000000000000000000000000000") else |_| {
+        return Unsupported("object inventory garbage")
+    }
+    for item in fs.entries("{root}/{prefix}")? {
+        var payload = "", failed = false
+        region entry {
+            count_loose_file(
+                root,
+                prefix,
+                item.name,
+                verbose,
+                mut reader,
+                mut out,
+            ) else |e| match e {
+                Unsupported(message) => { payload = copy message; failed = true },
+                not_found => { return not_found },
+                denied => { return denied },
+                io => { return io },
+            }
+        }
+        if failed { return Unsupported(payload) }
+    }
+}
+
+fn count_inventory(repo: repository.Repo, verbose: bool) -> CountedInventory ! pack.PackErrors {
     var out = CountedInventory { loose: 0, packed: 0, packs: 0, blocks: 0, bytes: 0, prune: 0 }
     if verbose {
         for path in pack.paths(repo.gitdir)? {
+            var payload = "", failed = false
             region metadata {
-                out.packed = count_add(out.packed, pack.index_count(path)?)?
-                let idx = fs_lstat(path)?
-                let data = fs_lstat("{path[0..path.len - 4]}.pack")?
-                if idx[0] != 0 || data[0] != 0 { return Unsupported("pack file type") }
-                out.bytes = count_add(count_add(out.bytes, idx[1])?, data[1])?
-                out.packs = count_add(out.packs, 1)?
+                count_metadata(path, mut out) else |e| match e {
+                    Unsupported(message) => { payload = copy message; failed = true },
+                    not_found => { return not_found },
+                    denied => { return denied },
+                    io => { return io },
+                }
             }
+            if failed { return Unsupported(payload) }
         }
     }
     let root = "{repo.gitdir}/objects"
@@ -43,63 +129,19 @@ fn count_inventory(repo: repository.Repo, verbose: bool) -> CountedInventory ! o
             return Unsupported("non-UTF-8 object path")
         }
         if prefix != "info" && prefix != "pack" && verbose && !reader.loaded {
-            // Load before the per-directory/per-entry regions: no index
-            // descriptor may refer to storage those regions will reclaim.
+            // Load descriptors before entering either scratch region.
             reader = pack.session_open(repo.gitdir)?
         }
+        var payload = "", failed = false
         region directory {
-            if prefix == "info" {
-                for item in fs.entries("{root}/info")? {
-                    let name = str_from_utf8(item.name) else ""
-                    if name == "alternates" { return Unsupported("object inventory alternates") }
-                    if name == "http-alternates" {
-                        return Unsupported("object inventory http-alternates")
-                    }
-                }
-                continue
-            }
-            if prefix == "pack" {
-                for item in fs.entries("{root}/pack")? {
-                    let name = str_from_utf8(item.name) else ""
-                    if !name.starts_with("pack-") {
-                        return Unsupported("object inventory temporary or garbage")
-                    }
-                    if name.ends_with(".keep") { return Unsupported("pack .keep policy") }
-                    if name.ends_with(".mtimes") { return Unsupported("cruft packs") }
-                    if name.ends_with(".rev") { continue }
-                    if !name.ends_with(".idx") && !name.ends_with(".pack") {
-                        return Unsupported("object inventory garbage")
-                    }
-                }
-                continue
-            }
-            if dir.kind != 1 || prefix.len != 2 { return Unsupported("object inventory garbage") }
-            let _ = oid.parse("sha1", "{prefix}00000000000000000000000000000000000000") else |_| {
-                return Unsupported("object inventory garbage")
-            }
-            for item in fs.entries("{root}/{prefix}")? {
-                region entry {
-                    let suffix = str_from_utf8(item.name) else |_| {
-                        return Unsupported("non-UTF-8 object path")
-                    }
-                    let name = "{prefix}{suffix}"
-                    let _ = oid.parse("sha1", name) else |_| {
-                        return Unsupported("object inventory garbage")
-                    }
-                    let stat = fs_lstat("{root}/{prefix}/{suffix}")?
-                    if stat[0] != 0 { return Unsupported("object inventory file type") }
-                    if stat[3] & 256 == 0 || stat[8] < 0 {
-                        return Unsupported("count-objects allocated blocks")
-                    }
-                    // The stat word is a count of 512-byte blocks, not bytes.
-                    out.blocks = count_add(out.blocks, stat[8])?
-                    out.loose = count_add(out.loose, 1)?
-                    if verbose && pack.session_contains(mut reader, name)? {
-                        out.prune = count_add(out.prune, 1)?
-                    }
-                }
+            count_directory(root, prefix, dir.kind, verbose, mut reader, mut out) else |e| match e {
+                Unsupported(message) => { payload = copy message; failed = true },
+                not_found => { return not_found },
+                denied => { return denied },
+                io => { return io },
             }
         }
+        if failed { return Unsupported(payload) }
     }
     out
 }

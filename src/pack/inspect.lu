@@ -179,8 +179,22 @@ pub fn names(path: str) -> List[str] ! PackErrors {
 
 /// Object count after the ordinary structural index checks, without reading
 /// names or hashing the index/pack. Counting storage is not verification.
+fn index_count_work(path: str) -> int ! PackErrors { load_read_index(path)?.count }
+
 pub fn index_count(path: str) -> int ! PackErrors {
-    var count: int = 0
-    region header { count = load_read_index(path)?.count }
+    var count: int = 0, payload = "", failed = false
+    region header {
+        count = index_count_work(path) else |e| match e {
+            Unsupported(message) => {
+                payload = copy message
+                failed = true
+                0
+            },
+            not_found => { return not_found },
+            denied => { return denied },
+            io => { return io },
+        }
+    }
+    if failed { return Unsupported(payload) }
     count
 }
