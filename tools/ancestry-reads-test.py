@@ -14,7 +14,10 @@ clone of it with HEAD reset MOVED commits back and one local commit on top
 (the merge shape), and HEAD MOVED behind with no local commit (the
 fast-forward shape). probes/ancestry-reads-client prints a walk's bases and the
 commits it read (mergetree.bases_counted), or the pull's two answers and its
-reads (wiregit.pull_ancestry), or the refusal.
+reads (wiregit.pull_ancestry), or the refusal. tools/check-merge builds the
+probe for the tier, beside the other merge probes, and passes it as --probe:
+its release build may take longer on a slow host than the 300 seconds each
+command here is allowed. A probe that is not there is refused by name.
 
 Rows:
 
@@ -74,7 +77,8 @@ TRUNK_AT_BASE_MERGE = (128, '', 'fatal: not_found\n')
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--tier', choices=('native', 'release'), default='native')
-    parser.add_argument('--wolf', required=True, help="the pinned wolf (tools/lib-toolchain.sh's $WOLF)")
+    parser.add_argument('--probe', required=True,
+                        help='probes/ancestry-reads-client built for the tier (tools/check-merge builds it)')
     parser.add_argument('--den', help='the den to run (default target/<tier>/den)')
     a = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
@@ -95,10 +99,9 @@ def main():
     def text(args, cwd):
         return run(args, cwd).stdout.decode().strip()
 
-    probe = root / 'target' / a.tier / 'ancestry-reads-client'
-    probe.parent.mkdir(parents=True, exist_ok=True)
-    flags = ['--release'] if a.tier == 'release' else []
-    run([a.wolf, 'build', *flags, '--deny-warnings', root / 'probes/ancestry-reads-client/main.lu', '-o', probe], root)
+    probe = Path(a.probe).resolve()
+    if not (probe.is_file() and os.access(probe, os.X_OK)):
+        raise SystemExit('FAIL ancestry-reads-probe-%s: no built probe at %s' % (a.tier, a.probe))
 
     origin = out / 'origin.git'
     run([git, 'init', '-q', '--bare', '-b', 'main', origin], out)
