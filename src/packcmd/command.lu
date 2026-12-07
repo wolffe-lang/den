@@ -104,13 +104,10 @@ fn count_objects(args: List[str]) -> int ! object.StoreErrors {
         }
     }
     let repo = repository.discover(".")?
-    let items = inventory(repo)?
-    if !verbose { print("{items.loose.len} objects, {items.loose_blocks / 2} kilobytes"); return 0 }
-    var present = Map[str, bool](), prune = 0
-    for name in items.packed { present[name] = true }
-    for name in items.loose { if present[name] else false { prune += 1 } }
+    let items = count_inventory(repo, verbose)?
+    if !verbose { print("{items.loose} objects, {items.blocks / 2} kilobytes"); return 0 }
     print(
-        "count: {items.loose.len}\nsize: {items.loose_blocks / 2}\nin-pack: {items.packed.len}\npacks: {items.indexes.len}\nsize-pack: {items.pack_bytes / 1024}\nprune-packable: {prune}\ngarbage: 0\nsize-garbage: 0",
+        "count: {items.loose}\nsize: {items.blocks / 2}\nin-pack: {items.packed}\npacks: {items.packs}\nsize-pack: {items.bytes / 1024}\nprune-packable: {items.prune}\ngarbage: 0\nsize-garbage: 0",
     )
     0
 }
