@@ -673,7 +673,8 @@ fn entry_kind(
 /// Git's form of the idea). Direct-mapped slots, each holding an object of
 /// at most cache_object_limit() bytes, each as its rebuild from the pack gave
 /// it (only the object a read returns has its identity checked). Without
-/// slots (no_cache) nothing is kept.
+/// slots (no_cache) no bodies are kept. The five header fields are only a
+/// scalar hint for the most recently verified root entry, not another body.
 pub struct Cache {
     keys: List[int],
     kinds: List[int],
