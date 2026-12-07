@@ -1,6 +1,7 @@
 // Original bounded walker. Git 2.56.0 rev-list-options: Commit Ordering.
 use commit_format
 use object
+use observe
 use oid
 use repository
 use worktree
@@ -80,6 +81,20 @@ pub fn collect(
     max_nodes: int,
     first_parent: bool,
 ) -> List[Commit] ! worktree.WorkErrors {
+    var observer = observe.disabled()
+    collect_observed(repo, starts, max_count, skip, max_nodes, first_parent, mut observer)?
+}
+
+/// The result and failures of `collect`, with caller-owned observation.
+pub fn collect_observed(
+    repo: repository.Repo,
+    starts: List[oid.Oid],
+    max_count: int,
+    skip: int,
+    max_nodes: int,
+    first_parent: bool,
+    mut observer: observe.Observer,
+) -> List[Commit] ! worktree.WorkErrors {
     if max_count < 0 || skip < 0 || max_nodes < 1 || max_nodes > 100000 { return invalid }
     var total = 0
     var nodes = List[Commit](), active = List[bool](), queued = 0
@@ -113,6 +128,7 @@ pub fn collect(
         let item = copy nodes[best]
         if visited >= skip { (mut out).push(copy item) }
         visited += 1
+        observe.event(mut observer, observe.history(), visited, -1, 0)
         if out.len == max_count { break }
         for i in 0..item.parents.len {
             if first_parent && i > 0 { break }

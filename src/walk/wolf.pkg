@@ -1,4 +1,5 @@
 pkg {
     name: "walk", edition: "1", capabilities: [env, fs],
-    deps: {commit_format: {path: "../commit_format"}, object: {path: "../object"}, oid: {path: "../oid"}, repository: {path: "../repository"}, worktree: {path: "../worktree"}},
+    deps: {
+        observe: {path: "../observe"},commit_format: {path: "../commit_format"}, object: {path: "../object"}, oid: {path: "../oid"}, repository: {path: "../repository"}, worktree: {path: "../worktree"}},
 }
