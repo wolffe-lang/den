@@ -26,51 +26,61 @@ fn entry_meta(fd: int, end: int, index: Index, slot: int, mut depths: List[int],
     if depth > 64 { return Unsupported("limit: a delta chain deeper than 64") }
     let offset = slot_offset(index, slot, end)?
     let next = next_offset(index, offset, end)
-    let bytes = range_bytes(fd, offset, if next - offset > 40 then 40 else next - offset)?
-    var b = bytes[0] as int, pos = 1, size = b & 15, scale = 16
-    let kind = b >> 4 & 7
-    while b >= 128 {
-        if pos >= bytes.len { return Unsupported("pack entry header") }
-        b = bytes[pos] as int
-        pos += 1
-        if b & 127 > (16777216 - size) / scale {
-            return Unsupported("limit: a pack object larger than 16777216 bytes")
-        }
-        size += (b & 127) * scale
-        if b >= 128 {
-            if scale > 16777216 / 128 {
-                return Unsupported("limit: a pack object larger than 16777216 bytes")
-            }
-            scale *= 128
-        }
-    }
-    var base = -1
-    if kind == 6 {
-        if pos >= bytes.len { return Unsupported("pack OFS_DELTA offset") }
-        b = bytes[pos] as int
-        pos += 1
-        var distance = b & 127
+    var size = 0, kind = 0, base = -1
+    if cache.header_pack == 0 && cache.header_at == offset {
+        size = cache.header_size
+        kind = cache.header_kind
+        base = cache.header_base
+        // This existing object-size boundary belongs to the later streaming
+        // object work; reusing a header must not silently change it here.
+        if size > 16777216 { return Unsupported("limit: a pack object larger than 16777216 bytes") }
+    } else {
+        let bytes = range_bytes(fd, offset, if next - offset > 40 then 40 else next - offset)?
+        var b = bytes[0] as int, pos = 1, scale = 16
+        size = b & 15
+        kind = b >> 4 & 7
         while b >= 128 {
-            if pos >= bytes.len || distance >= offset / 128 {
-                return Unsupported("pack OFS_DELTA offset")
-            }
+            if pos >= bytes.len { return Unsupported("pack entry header") }
             b = bytes[pos] as int
             pos += 1
-            distance = (distance + 1) * 128 + (b & 127)
+            if b & 127 > (16777216 - size) / scale {
+                return Unsupported("limit: a pack object larger than 16777216 bytes")
+            }
+            size += (b & 127) * scale
+            if b >= 128 {
+                if scale > 16777216 / 128 {
+                    return Unsupported("limit: a pack object larger than 16777216 bytes")
+                }
+                scale *= 128
+            }
         }
-        base = slot_at(index, offset - distance)
-    } else if kind == 7 {
-        if bytes.len - pos < 20 { return Unsupported("pack REF_DELTA name") }
-        let id = oid.from_bytes("sha1", bytes[pos..pos + 20]) else |_| {
-            return Unsupported("pack REF_DELTA name")
+        if kind == 6 {
+            if pos >= bytes.len { return Unsupported("pack OFS_DELTA offset") }
+            b = bytes[pos] as int
+            pos += 1
+            var distance = b & 127
+            while b >= 128 {
+                if pos >= bytes.len || distance >= offset / 128 {
+                    return Unsupported("pack OFS_DELTA offset")
+                }
+                b = bytes[pos] as int
+                pos += 1
+                distance = (distance + 1) * 128 + (b & 127)
+            }
+            base = slot_at(index, offset - distance)
+        } else if kind == 7 {
+            if bytes.len - pos < 20 { return Unsupported("pack REF_DELTA name") }
+            let id = oid.from_bytes("sha1", bytes[pos..pos + 20]) else |_| {
+                return Unsupported("pack REF_DELTA name")
+            }
+            base = slot_named(index, oid.hex(id) else "")?
         }
-        base = slot_named(index, oid.hex(id) else "")?
     }
     if kind == 6 || kind == 7 {
         if base < 0 { return Unsupported("thin pack REF_DELTA base") }
         var links = depths[base]
         if links < 0 {
-            let (_, _, _, found) = entry_meta(fd, end, index, base, mut depths, depth + 1)?
+            let (_, _, _, found) = entry_meta(fd, end, index, base, mut depths, cache, depth + 1)?
             links = found
         }
         if links >= 64 - depth { return Unsupported("limit: a delta chain deeper than 64") }
