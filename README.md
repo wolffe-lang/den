@@ -142,6 +142,39 @@ child changes directory. A missing or non-executable `true` refuses with
 both supported host systems. Oracle identities and measurement bounds do not
 change.
 
+### Operation progress
+
+Clone, fetch, pull, push, branch checkout/switch/reset, status and log have
+command-scoped `--progress` and `--no-progress` switches. Automatic progress
+uses stderr only when stderr is a terminal; stdout remains the command's
+ordinary byte stream. `--progress` also works with redirected stderr, using
+ASCII newline records. `--no-progress` disables the indicator. The last of
+those two switches wins, but `-q`/`--quiet` always overrides both. Quiet status
+and log suppress the indicator, not their normal stdout.
+
+UTF-8 terminals use a compact single-line indicator, with ASCII fallback for
+other locales and dumb terminals. Updates are capped at ten per second across
+an operation. Transfers show their initial phase at once; other operations wait
+250 ms unless forced. Counts and bytes come from work already performed, with
+no percentage when the total is unknown. The indicator is cleared at completion,
+without another summary line. It changes neither terminal modes nor cursor
+visibility, and never displays repository paths or remote text in its row.
+
+For example:
+
+```sh
+den clone --progress /path/to/source destination
+den fetch --no-progress origin
+den status --quiet --porcelain=v1 -z
+```
+
+These switches do not implement unsupported operations or lift repository
+bounds. In particular, repack still requires its existing quiet form and gc
+remains unsupported. Existing warnings, errors and HTTP remote diagnostics keep
+their current behavior. `tools/check-progress --native` exercises policy and
+clock units, actual checked results, byte/exit parity and real terminal rows;
+without `--native` it exercises native and release tiers.
+
 ### Speed rows
 
 `tools/check-status-speed` holds four everyday commands to a multiple of the
