@@ -85,7 +85,9 @@ fn entry_meta(fd: int, end: int, index: Index, slot: int, mut depths: List[int],
 /// exist. Returned rows are in physical pack order, not object-name order.
 /// verify-pack's and fsck's: every index entry is checked first (load_index).
 pub fn inspect(path: str) -> Inspection ! PackErrors {
-    let index = load_index(path)?
+    let index_fd = fs_open(path)?
+    defer fs_close(index_fd) else |_| {}
+    let index = load_index_at(path, index_fd)?
     if !path.ends_with(".idx") { return Unsupported("pack index pathname") }
     let fd = open_pack("{path[0..path.len - 4]}.pack")?
     defer fs_close(fd) else |_| {}
@@ -175,6 +177,7 @@ pub fn inspect(path: str) -> Inspection ! PackErrors {
         (mut objects).push(take row)
     }
     if failed { return Unsupported(error_payload) }
+    if file_size(index_fd)? != index.size { return Unsupported("pack index changed") }
     Inspection { objects: objects, bytes: end + 20 }
 }
 

@@ -6,6 +6,8 @@ use hash
 /// additionally order compact offset/slot metadata. Names and CRCs stay on disk.
 struct Index {
     path: str,
+    // Borrowed only by a scoped inspector. Stored sessions always use -1.
+    fd: int,
     number: int,
     head: List[byte],
     size: int,
@@ -42,10 +44,16 @@ fn hex_digit(c: int) -> int {
 }
 
 fn index_span(index: Index, start: int, count: int) -> List[byte] ! PackErrors {
-    let fd = fs_open(index.path)?
-    defer fs_close(fd) else |_| {}
-    if file_size(fd)? != index.size { return Unsupported("pack index changed") }
-    range_bytes(fd, start, count)?
+    if start < 0 || count < 0 || start > 9223372036854775807 - count {
+        return Unsupported("pack offset range")
+    }
+    if count == 0 { return List[byte]() }
+    let owned = index.fd < 0
+    let fd = if owned then fs_open(index.path)? else index.fd
+    defer { if owned { fs_close(fd) else |_| {} } }
+    if owned && file_size(fd)? != index.size { return Unsupported("pack index changed") }
+    var reads: int = 0, pushed: int = 0
+    index_part(fd, start, count, mut reads, mut pushed)?
 }
 
 /// Compare only the selected name. The scratch bytes never survive the call.
@@ -148,9 +156,10 @@ fn slot_named_cached_work(index: Index, name: str, mut windows: IndexWindows) ->
 
     let raw = raw_name(name)
     if raw.len != 20 { return -1 }
-    let fd = fs_open(index.path)?
-    defer fs_close(fd) else |_| {}
-    if file_size(fd)? != index.size { return Unsupported("pack index changed") }
+    let owned = index.fd < 0
+    let fd = if owned then fs_open(index.path)? else index.fd
+    defer { if owned { fs_close(fd) else |_| {} } }
+    if owned && file_size(fd)? != index.size { return Unsupported("pack index changed") }
     let first = raw[0] as int
     var lo = if first == 0 then 0 else index_fanout(index, first - 1)
     var hi = index_fanout(index, first)
@@ -555,6 +564,7 @@ fn parse_index(path: str, fd: int, size: int, summed: bool) -> Index ! PackError
     let pack_sum = index_part(fd, size - 40, 20, mut reads, mut pushed)?
     Index {
         path: copy path,
+        fd: -1,
         number: 0,
         head: head,
         size: size,
