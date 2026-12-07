@@ -7,6 +7,7 @@
 // opportunistic remote-tracking update through the remote's configured
 // refspec; Git's report and exit status.
 use object
+use observe
 use oid
 use refs
 use remote
@@ -158,6 +159,7 @@ fn explicit_fetch(
     force: bool,
     action: str,
     upload: str,
+    mut observer: observe.Observer,
 ) -> int ! object.StoreErrors {
     let specs = specs_of(operands)?
     let url = remote.url(repo, name, false)?
@@ -176,10 +178,12 @@ fn explicit_fetch(
     }
     let identity = remote.reflog_identity(repo)?
     write_fetch_head(repo, "")?
+    observe.event(mut observer, observe.preparing(), 0, -1, 0)
     let advertised = listed(url, repo.config, [])?
     var mapped = List[Mapped](), wanted = List[str]()
     let missing = mapped_of(specs, advertised, mut mapped, mut wanted)
     if missing != "" {
+        observe.clear(mut observer)
         eprint("fatal: couldn't find remote ref {missing}")
         return 128
     }
@@ -190,6 +194,7 @@ fn explicit_fetch(
         for item in mapped {
             if head.trim() == "ref: {item.destination}" {
                 let root = worktree.discover(".") else |_| { return Unsupported("fetch worktree") }
+                observe.clear(mut observer)
                 eprint(
                     "fatal: refusing to fetch into branch '{item.destination}' checked out at '{root.root}'",
                 )
@@ -199,7 +204,9 @@ fn explicit_fetch(
     }
     var roots = List[str]()
     if wanted.len > 0 {
-        for reference in fetch_names(repo, url, wanted)? { (mut roots).push(copy reference.id) }
+        for reference in fetch_names_observed(repo, url, wanted, mut observer)? {
+            (mut roots).push(copy reference.id)
+        }
     }
     var rows = List[TransportRow](), later = List[TransportRow](), fetch_head = "", rejected = false
     var stores = false
@@ -247,7 +254,7 @@ fn explicit_fetch(
         }
     }
     if stores {
-        let followed = fetch_tags(repo, url, roots, identity, action, mut rows)?
+        let followed = fetch_tags(repo, url, roots, identity, action, mut rows, mut observer)?
         fetch_head = "{fetch_head}{followed}"
     }
     for row in later { (mut rows).push(row) }
@@ -257,6 +264,7 @@ fn explicit_fetch(
         // column, as Git prints it.
         var least = 0
         if !rejected { least = summary_least(repo)? }
+        observe.clear(mut observer)
         fetch_report_width(url, rows, least)
     }
     if rejected then 1 else 0
@@ -340,7 +348,10 @@ fn explicit_operands(args: List[str]) -> List[str] {
     if operands.len < 2 then List[str]() else operands[1..]
 }
 
-fn explicit_fetch_args(args: List[str]) -> int ! object.StoreErrors {
+fn explicit_fetch_args(
+    args: List[str],
+    mut observer: observe.Observer,
+) -> int ! object.StoreErrors {
     var name = "",
         quiet = false,
         force = false,
@@ -367,17 +378,29 @@ fn explicit_fetch_args(args: List[str]) -> int ! object.StoreErrors {
         }
     }
     let repo = repository.discover(".")?
-    explicit_fetch(repo, name, operands, quiet, force, action, upload)?
+    explicit_fetch(repo, name, operands, quiet, force, action, upload, mut observer)?
 }
 
 /// `den fetch [-q] [-f] REMOTE REFSPEC...`; returns the exit status.
 pub fn explicit_fetch_command(args: List[str]) -> int {
-    explicit_fetch_args(args) else |e| match e {
+    var observer = observe.disabled()
+    explicit_fetch_command_observed(args, mut observer)
+}
+
+/// The result and failures of `explicit_fetch_command`, with caller-owned observation.
+pub fn explicit_fetch_command_observed(args: List[str], mut observer: observe.Observer) -> int {
+    explicit_fetch_args(args, mut observer) else |e| match e {
         Unsupported(message) => {
+            observe.clear(mut observer)
             if startup_diagnostic(message) || limit_diagnostic(message) { return 128 }
+            observe.clear(mut observer)
             eprint("den: wire: Unsupported({transport.redact(message)})")
             2
         },
-        _ => { eprint("den: wire: {transport.redact("{e}")}"); 2 },
+        _ => {
+            observe.clear(mut observer)
+            eprint("den: wire: {transport.redact("{e}")}")
+            2
+        },
     }
 }

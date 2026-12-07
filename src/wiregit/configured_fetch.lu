@@ -1,6 +1,7 @@
 // Configured fetch over the existing v2 selection/import and ref CAS layers.
 use std.fs
 use object
+use observe
 use oid
 use pack
 use refs
@@ -33,6 +34,7 @@ fn named_fetch(
     prune: bool,
     selection: str,
     upload: str,
+    mut observer: observe.Observer,
 ) -> () ! object.StoreErrors {
     let url = remote.url(repo, name, false)?
     let program = if upload == "" {
@@ -62,6 +64,7 @@ fn named_fetch(
         url,
         if selection == "" then "refs/heads/" else copy selection,
         true,
+        mut observer,
     )?
     if selection != "" && advertised.len == 0 { return not_found }
     var available = Map[str, bool](), roots = List[str]()
@@ -152,12 +155,15 @@ fn named_fetch(
         })
     }
     if transport.local_path(url) {
-        local_remote_head(repo, name, url)?
+        local_remote_head(repo, name, url, mut observer)?
     }
-    let followed = fetch_tags(repo, url, roots, identity, action, mut rows)?
+    let followed = fetch_tags(repo, url, roots, identity, action, mut rows, mut observer)?
     fetch_head = "{fetch_head}{followed}"
     write_fetch_head(repo, fetch_head)?
-    if !quiet { fetch_report(repo, url, rows)? }
+    if !quiet {
+        observe.clear(mut observer)
+        fetch_report(repo, url, rows)?
+    }
 }
 
 fn fetch_tags(
@@ -167,10 +173,11 @@ fn fetch_tags(
     identity: str,
     action: str,
     mut rows: List[TransportRow],
+    mut observer: observe.Observer,
 ) -> str ! object.StoreErrors {
     var extra = ""
     var reachable = pack.nameset(), walked = false
-    for tag in fetch_view(repo, url, "refs/tags/", false)? {
+    for tag in fetch_view(repo, url, "refs/tags/", false, mut observer)? {
         if tag.id == "unborn" || refs.optional(repo, tag.name)?.len > 0 { continue }
         // The fetched objects' closure is walked once, and only when a tag
         // the repository lacks might follow: it reads every object reachable
@@ -181,7 +188,7 @@ fn fetch_tags(
         }
         let target = if tag.peeled == "" then copy tag.id else copy tag.peeled
         if !pack.names_has(reachable, target) { continue }
-        let _ = fetch_view(repo, url, tag.name, true)?
+        let _ = fetch_view(repo, url, tag.name, true, mut observer)?
         refs.update(
             repo,
             tag.name,
@@ -203,7 +210,10 @@ fn fetch_tags(
     extra
 }
 
-fn configured_fetch_command(args: List[str]) -> () ! object.StoreErrors {
+fn configured_fetch_command(
+    args: List[str],
+    mut observer: observe.Observer,
+) -> () ! object.StoreErrors {
     var name = "", quiet = false, prune = false, action = "fetch", upload = ""
     for arg in args[1..] {
         action = "{action} {arg}"
@@ -224,7 +234,7 @@ fn configured_fetch_command(args: List[str]) -> () ! object.StoreErrors {
     }
     let repo = repository.discover(".")?
     if name == "" { name = remote.default_name(repo, false)? }
-    named_fetch(repo, name, action, quiet, prune, "", upload)?
+    named_fetch(repo, name, action, quiet, prune, "", upload, mut observer)?
 }
 
 fn configured_form(args: List[str]) -> bool {

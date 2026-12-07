@@ -1,9 +1,17 @@
+use observe
+
 // Transport-only option handling: keep root paths out of fetch action/reflog
 // text, and restore the prior environment after this one command completes.
 
 /// Dispatch wire porcelain with a caller-supplied concatenated-DER TLS bundle.
 /// --tls-roots=PATH overrides DEN_TLS_ROOTS for this invocation only.
 pub fn run(args: List[str]) -> int {
+    var observer = observe.disabled()
+    run_observed(args, mut observer)
+}
+
+/// The result and failures of `run`, with caller-owned observation.
+pub fn run_observed(args: List[str], mut observer: observe.Observer) -> int {
     var roots = "", filtered = List[str](), literal = false
     for arg in args {
         if arg == "--" { literal = true }
@@ -19,5 +27,5 @@ pub fn run(args: List[str]) -> int {
         return 2
     }
     defer restore_service(take state)
-    run_inner(filtered)
+    run_inner(filtered, mut observer)
 }
