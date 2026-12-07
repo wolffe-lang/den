@@ -329,7 +329,7 @@ class Rows:
 
     def parity(self):
         for command, rest in [('status', ['--porcelain=v1', '-z']),
-                              ('log', ['--format=%H%00%s', '-n', '3']),
+                              ('log', ['--format=%H%n%s', '-n', '3']),
                               ('checkout', ['alternate'])]:
             plain = self.fresh(command + '-plain')
             forced = self.fresh(command + '-forced')
@@ -341,6 +341,8 @@ class Rows:
             if command == 'checkout':
                 assert self.g(['rev-parse', 'HEAD'], plain) == self.g(['rev-parse', 'HEAD'], forced)
                 assert self.g(['status', '--porcelain'], plain) == self.g(['status', '--porcelain'], forced)
+        rejected = [self.call(['log', flag, '--format=%H%x00%s', '-n', '1'], self.source) for flag in ['--no-progress', '--progress']]
+        assert rejected[0][0] == rejected[1][0] != 0 and rejected[0][:2] == rejected[1][:2], rejected
         a = self.call(['clone', '--no-progress', str(self.source), 'clone-plain'])
         b = self.call(['clone', '--progress', str(self.source), 'clone-forced'])
         assert a[0] == b[0] == 0 and a[:2] == b[:2], (a, b)
