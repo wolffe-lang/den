@@ -508,6 +508,15 @@ fn unpack(
     }
     if name_cmp(index, named, id.bytes)? != 0 { return Unsupported("pack object identity") }
     cache_keep(mut cache, pack_no, offset, result)
+    if depth == 0 {
+        // A fixed-size hint for the entry just verified. Inspection need not
+        // read and parse its header a second time; no payload is retained.
+        cache.header_pack = pack_no
+        cache.header_at = offset
+        cache.header_size = size
+        cache.header_kind = kind
+        cache.header_base = base_slot
+    }
     result
 }
 
@@ -669,6 +678,11 @@ pub struct Cache {
     keys: List[int],
     kinds: List[int],
     data: List[List[byte]],
+    header_pack: int,
+    header_at: int,
+    header_size: int,
+    header_kind: int,
+    header_base: int,
 }
 
 /// 256 slots of at most 16 KiB: the slots never hold more than 4 MiB.
@@ -680,10 +694,30 @@ pub fn base_cache() -> Cache {
         let slot = List[byte]()
         (mut data).push(take slot)
     }
-    Cache { keys: keys, kinds: kinds, data: data }
+    Cache {
+        keys: keys,
+        kinds: kinds,
+        data: data,
+        header_pack: -1,
+        header_at: -1,
+        header_size: 0,
+        header_kind: 0,
+        header_base: -1,
+    }
 }
 
-fn no_cache() -> Cache { Cache { keys: List[int](), kinds: List[int](), data: List[List[byte]]() } }
+fn no_cache() -> Cache {
+    Cache {
+        keys: List[int](),
+        kinds: List[int](),
+        data: List[List[byte]](),
+        header_pack: -1,
+        header_at: -1,
+        header_size: 0,
+        header_kind: 0,
+        header_base: -1,
+    }
+}
 
 fn cache_object_limit() -> int { 16384 }
 
