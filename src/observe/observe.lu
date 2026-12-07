@@ -57,26 +57,38 @@ pub fn event(mut sink: Observer, phase: int, done: int, total: int, bytes: int) 
 /// Make room for ordinary output without resetting the operation's clock.
 pub fn clear(mut sink: Observer) { event(mut sink, 0, 0, 0, 0) }
 
+/// Stable token for preparing a transport request; total and free of I/O.
 pub fn preparing() -> int { 1 }
 
+/// Stable token for copying existing object files; total and free of I/O.
 pub fn copying() -> int { 2 }
 
+/// Stable token for enumerating selected objects; total and free of I/O.
 pub fn counting() -> int { 3 }
 
+/// Stable token for encoding selected objects; total and free of I/O.
 pub fn compressing() -> int { 4 }
 
+/// Stable token for receiving pack bytes; total and free of I/O.
 pub fn receiving() -> int { 5 }
 
+/// Stable token for transmitting encoded pack bytes; total and free of I/O.
 pub fn writing() -> int { 6 }
 
+/// Stable token for validating object identities and links; total and free of I/O.
 pub fn verifying() -> int { 7 }
 
+/// Stable token for resolving received deltas; total and free of I/O.
 pub fn resolving() -> int { 8 }
 
+/// Stable token for updating worktree paths; total and free of I/O.
 pub fn checkout() -> int { 9 }
 
+/// Stable token for publishing an index; total and free of I/O.
 pub fn index() -> int { 10 }
 
+/// Stable token for examining worktree paths; total and free of I/O.
 pub fn scanning() -> int { 11 }
 
+/// Stable token for walking history; total and free of I/O.
 pub fn history() -> int { 12 }
