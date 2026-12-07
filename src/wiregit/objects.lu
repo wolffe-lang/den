@@ -1,6 +1,7 @@
 use std.fs
 use std.time
 use object
+use observe
 use oid
 use pack
 use packcmd
@@ -81,6 +82,17 @@ pub fn walk_plan(
     roots: List[str],
     omit: pack.NameSet,
 ) -> Plan ! object.StoreErrors {
+    var observer = observe.disabled()
+    walk_plan_observed(repo, roots, omit, mut observer)?
+}
+
+/// The result and failures of `walk_plan`, with caller-owned observation.
+pub fn walk_plan_observed(
+    repo: repository.Repo,
+    roots: List[str],
+    omit: pack.NameSet,
+    mut observer: observe.Observer,
+) -> Plan ! object.StoreErrors {
     var reader = object.reader_batch(repo)
     var w = Walk {
         queue: List[byte](),
@@ -94,11 +106,13 @@ pub fn walk_plan(
     // 1 Unsupported, 2 Pathspec, 3 Fatal, 4 Failure) and raised once the region
     // is freed.
     var error_payload = "", raised = 0
+    observe.event(mut observer, observe.counting(), 0, -1, 0)
     var pos = 0
     while pos < w.queue.len {
         region step {
             let name = str_from_utf8(w.queue[pos..pos + 40]) else |_| { return invalid }
             pos += 40
+            observe.event(mut observer, observe.counting(), plan_len(plan), -1, 0)
             if !pack.names_has(omit, name) {
                 walk_one(mut reader, name, mut w, mut plan) else |e| match e {
                     invalid => { return invalid },
@@ -130,6 +144,7 @@ pub fn walk_plan(
         }
     }
     if raised == 1 { return Unsupported(error_payload) }
+    observe.event(mut observer, observe.counting(), plan_len(plan), -1, 0)
     plan
 }
 
@@ -145,9 +160,19 @@ pub fn plan_into(p: Plan, mut set: pack.NameSet) {
 
 /// The closure of haves, as the set a walk omits.
 pub fn have_set(repo: repository.Repo, haves: List[str]) -> pack.NameSet ! object.StoreErrors {
+    var observer = observe.disabled()
+    have_set_observed(repo, haves, mut observer)?
+}
+
+/// The result and failures of `have_set`, with caller-owned observation.
+pub fn have_set_observed(
+    repo: repository.Repo,
+    haves: List[str],
+    mut observer: observe.Observer,
+) -> pack.NameSet ! object.StoreErrors {
     var set = pack.nameset()
     if haves.len == 0 { return set }
-    plan_into(walk_plan(repo, haves, pack.nameset())?, mut set)
+    plan_into(walk_plan_observed(repo, haves, pack.nameset(), mut observer)?, mut set)
     set
 }
 
@@ -237,11 +262,36 @@ pub fn pack_file(
     haves: List[str],
     mode: str,
 ) -> PackFile ! object.StoreErrors {
-    write_plan(repo, walk_plan(repo, roots, have_set(repo, haves)?)?, mode)?
+    var observer = observe.disabled()
+    pack_file_observed(repo, roots, haves, mode, mut observer)?
+}
+
+/// The result and failures of `pack_file`, with caller-owned observation.
+pub fn pack_file_observed(
+    repo: repository.Repo,
+    roots: List[str],
+    haves: List[str],
+    mode: str,
+    mut observer: observe.Observer,
+) -> PackFile ! object.StoreErrors {
+    let omitted = have_set_observed(repo, haves, mut observer)?
+    let planned = walk_plan_observed(repo, roots, omitted, mut observer)?
+    write_plan_observed(repo, planned, mode, mut observer)?
 }
 
 /// A planned closure written as pack_file writes it.
 pub fn write_plan(repo: repository.Repo, plan: Plan, mode: str) -> PackFile ! object.StoreErrors {
+    var observer = observe.disabled()
+    write_plan_observed(repo, plan, mode, mut observer)?
+}
+
+/// The result and failures of `write_plan`, with caller-owned observation.
+pub fn write_plan_observed(
+    repo: repository.Repo,
+    plan: Plan,
+    mode: str,
+    mut observer: observe.Observer,
+) -> PackFile ! object.StoreErrors {
     let order = planned_order(plan)
     var w = pack.writer_begin(out_dir(), plan_len(plan), mode)?
     var finished = false
@@ -251,6 +301,7 @@ pub fn write_plan(repo: repository.Repo, plan: Plan, mode: str) -> PackFile ! ob
     // 1 Unsupported, 2 Pathspec, 3 Fatal, 4 Failure) and raised once the region
     // is freed.
     var error_payload = "", raised = 0
+    observe.event(mut observer, observe.compressing(), 0, plan_len(plan), 0)
     for i in order {
         region one {
             let name = plan_name(plan, i)?
@@ -281,8 +332,10 @@ pub fn write_plan(repo: repository.Repo, plan: Plan, mode: str) -> PackFile ! ob
                 cross_device => { return cross_device },
             }
         }
+        observe.event(mut observer, observe.compressing(), w.written, plan_len(plan), w.offset)
     }
     if raised == 1 { return Unsupported(error_payload) }
+    observe.event(mut observer, observe.compressing(), w.written, plan_len(plan), w.offset)
     let (path, size) = pack.writer_finish(mut w)?
     finished = true
     PackFile { path: path, size: size }
@@ -320,7 +373,19 @@ pub fn pack_for(
     haves: List[str],
     mode: str,
 ) -> List[byte] ! object.StoreErrors {
-    let file = pack_file(repo, roots, haves, mode)?
+    var observer = observe.disabled()
+    pack_for_observed(repo, roots, haves, mode, mut observer)?
+}
+
+/// The result and failures of `pack_for`, with caller-owned observation.
+pub fn pack_for_observed(
+    repo: repository.Repo,
+    roots: List[str],
+    haves: List[str],
+    mode: str,
+    mut observer: observe.Observer,
+) -> List[byte] ! object.StoreErrors {
+    let file = pack_file_observed(repo, roots, haves, mode, mut observer)?
     defer fs.remove(file.path) else |_| {}
     repository.read_bytes(file.path, file.size)?
 }
@@ -473,8 +538,19 @@ pub fn receive_pack(
     repo: repository.Repo,
     mut s: transport.Stream,
 ) -> pack.Indexed ! object.StoreErrors {
+    var observer = observe.disabled()
+    receive_pack_observed(repo, mut s, mut observer)?
+}
+
+/// The result and failures of `receive_pack`, with caller-owned observation.
+pub fn receive_pack_observed(
+    repo: repository.Repo,
+    mut s: transport.Stream,
+    mut observer: observe.Observer,
+) -> pack.Indexed ! object.StoreErrors {
     var receiver = pack.receive_begin(repo.gitdir)?
     defer pack.receive_abort(mut receiver)
+    observe.event(mut observer, observe.receiving(), 0, -1, 0)
     let first = transport.stream_packet(mut s)?
     // A server that will not serve a want answers ERR (gitprotocol-v2(5)).
     if first.kind == 4 && wire.error_payload(first.data) {
@@ -497,12 +573,13 @@ pub fn receive_pack(
         if state == 1 {
             last = now
             started = true
+            observe.event(mut observer, observe.receiving(), 0, -1, receiver.written)
         } else if state == 0 {
             let allowed = if started then bound else 4 * bound
             if now - last > allowed * 1000000000 { return Unsupported(stalled(bound, started)) }
         }
     }
-    pack.received_index(mut receiver)?
+    pack.received_index_observed(mut receiver, mut observer)?
 }
 
 // den#118's named failure: no pack data within the bound. A literal, as a
@@ -544,9 +621,22 @@ pub fn publish_received(
     ix: pack.Indexed,
     keep: bool,
 ) -> () ! object.StoreErrors {
+    var observer = observe.disabled()
+    publish_received_observed(repo, ix, keep, mut observer)?
+}
+
+/// The result and failures of `publish_received`, with caller-owned observation.
+pub fn publish_received_observed(
+    repo: repository.Repo,
+    ix: pack.Indexed,
+    keep: bool,
+    mut observer: observe.Observer,
+) -> () ! object.StoreErrors {
     defer pack.received_discard(ix)
+    observe.event(mut observer, observe.index(), 0, 1, 0)
     if keep || pack.received_count(ix) >= 100 {
         let _ = pack.received_install(ix)?
+        observe.event(mut observer, observe.index(), 1, 1, 0)
         return
     }
     // Each write first asks whether the object is stored already: through
@@ -556,6 +646,7 @@ pub fn publish_received(
     // raised once the region is freed.
     var error_payload = "", failed = false
     for slot in 0..pack.received_count(ix) {
+        observe.event(mut observer, observe.writing(), slot, pack.received_count(ix), 0)
         region one {
             let body = pack.received_body(ix, slot) else |e| match e {
                 not_found => { return not_found },
@@ -611,6 +702,17 @@ pub fn closure_received(
     roots: List[str],
     ix: pack.Indexed,
 ) -> () ! object.StoreErrors {
+    var observer = observe.disabled()
+    closure_received_observed(repo, roots, ix, mut observer)?
+}
+
+/// The result and failures of `closure_received`, with caller-owned observation.
+pub fn closure_received_observed(
+    repo: repository.Repo,
+    roots: List[str],
+    ix: pack.Indexed,
+    mut observer: observe.Observer,
+) -> () ! object.StoreErrors {
     // The reader's packs load here, once, before the walk's regions: typing a
     // held object (object.kind_cached) inside a step never loads them.
     var reader = object.reader_open(repo)?
@@ -637,7 +739,11 @@ pub fn closure_received(
     // 1 Unsupported, 2 Pathspec, 3 Fatal, 4 Failure) and raised once the region
     // is freed.
     var error_payload = "", raised = 0
+    var verified = 0
+    observe.event(mut observer, observe.verifying(), 0, -1, 0)
     while ranks.len > 0 || outside.len > 0 {
+        observe.event(mut observer, observe.verifying(), verified, -1, 0)
+        verified += 1
         region step {
             if ranks.len > 0 {
                 let rank = (mut ranks).pop() else |_| { return invalid }
