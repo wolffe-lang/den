@@ -762,14 +762,14 @@ fn cache_keep(mut c: Cache, pack_no: int, offset: int, body: Body) {
     for b in body.data { (mut c.data[slot]).push(b) }
 }
 
-fn indexes(gitdir: str) -> List[str] ! PackErrors {
-    let dir = "{gitdir}/objects/pack"
+fn index_paths(dir: str, mut out: List[str]) -> () ! PackErrors {
     let entries = fs.entries(dir) else |e| match e {
-        not_found => { return List[str]() },
+        not_found => { return },
         denied => { return denied },
         io => { return io },
     }
-    var out = List[str]()
+    // fs.entries still materializes the directory. This separate guard stays
+    // until the standard library provides a bounded directory iterator.
     if entries.len > 8192 { return Unsupported("limit: more than 8192 entries in objects/pack") }
     for entry in entries {
         let name = str_from_utf8(entry.name) else |_| { return Unsupported("non-UTF-8 pack path") }
@@ -784,10 +784,22 @@ fn indexes(gitdir: str) -> List[str] ! PackErrors {
         }
         if name.starts_with("pack-") && name.ends_with(".idx") {
             if entry.kind != 0 { return Unsupported("pack index file type") }
-            if out.len >= 256 { return Unsupported("limit: more than 256 packs in objects/pack") }
-            (mut out).push("{dir}/{name}")
+            (mut out).push(copy "{dir}/{name}")
         }
     }
+}
+
+fn indexes(gitdir: str) -> List[str] ! PackErrors {
+    var out = List[str](), payload = "", failed = false
+    region listing {
+        index_paths("{gitdir}/objects/pack", mut out) else |e| match e {
+            Unsupported(message) => { payload = message; failed = true },
+            not_found => { return not_found },
+            denied => { return denied },
+            io => { return io },
+        }
+    }
+    if failed { return Unsupported(payload) }
     out
 }
 
