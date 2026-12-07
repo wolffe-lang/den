@@ -241,13 +241,15 @@ fn unpack(
     seen[offset] = true
     // The entry's end is found from its own stream, as Git finds it, so no
     // read needs the entries in offset order. The header comes in a first
-    // read of 4 KiB at most (a small entry whole); the stream in a window of
-    // the least of the bytes left, the size hint (the declared size, a
+    // read of the cache's header_peek at most (4 KiB for a read, a small
+    // entry whole; 128 bytes for strict inspection); the stream in a window
+    // of the least of the bytes left, the size hint (the declared size, a
     // sixteenth more and 64 bytes) and a MiB, read once, extended once to the
     // hint only when the stream runs past it. The CRC is checked after the
     // inflate, over the bytes the stream used (the owner's ruling).
     let avail = end - offset
-    var bytes = read_window(fd, offset, if avail > 4096 then 4096 else avail)?
+    let peek = cache.header_peek
+    var bytes = read_window(fd, offset, if avail > peek then peek else avail)?
     if bytes.len > window { window = bytes.len }
     read_bytes += bytes.len
     if bytes.len == 0 { return Unsupported("pack entry header") }
@@ -675,6 +677,7 @@ fn entry_kind(
 /// it (only the object a read returns has its identity checked). Without
 /// slots (no_cache) no bodies are kept. The five header fields are only a
 /// scalar hint for the most recently verified root entry, not another body.
+/// header_peek is the most an entry's first read takes (unpack).
 pub struct Cache {
     keys: List[int],
     kinds: List[int],
@@ -684,7 +687,17 @@ pub struct Cache {
     header_size: int,
     header_kind: int,
     header_base: int,
+    header_peek: int,
 }
+
+/// An ordinary read's first read of an entry: 4 KiB, a small entry whole.
+fn read_peek() -> int { 4096 }
+
+/// Strict inspection's first read of an entry. It walks every entry in pack
+/// order, most of them small, so a 4 KiB first read would read each byte of a
+/// pack of small entries many times over. 128 bytes holds the longest entry
+/// header (a size, then an offset or a 20-byte base name) with room to spare.
+fn inspection_peek() -> int { 128 }
 
 /// 256 slots of at most 16 KiB: the slots never hold more than 4 MiB.
 pub fn base_cache() -> Cache {
@@ -704,7 +717,15 @@ pub fn base_cache() -> Cache {
         header_size: 0,
         header_kind: 0,
         header_base: -1,
+        header_peek: read_peek(),
     }
+}
+
+/// base_cache for strict inspection: the same slots, a smaller first read.
+fn inspection_cache() -> Cache {
+    var c = base_cache()
+    c.header_peek = inspection_peek()
+    c
 }
 
 fn no_cache() -> Cache {
@@ -717,6 +738,7 @@ fn no_cache() -> Cache {
         header_size: 0,
         header_kind: 0,
         header_base: -1,
+        header_peek: read_peek(),
     }
 }
 
