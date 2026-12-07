@@ -257,7 +257,7 @@ fn render_operation_progress(state: List[int], phase: int, done: int, total: int
 
 /// Construct the CLI's observer once. Disabled observation never reads a clock.
 pub fn begin(args: List[str]) -> (List[str], observe.Observer) {
-    let terminal = os_isatty(2) else false
+    let terminal = os_isatty(1) else false
     let selected = policy(args, terminal)
     if !selected.enabled { return (selected.words, observe.disabled()) }
     let locale = env_get("LC_ALL") else env_get("LC_CTYPE") else env_get("LANG") else "C"
