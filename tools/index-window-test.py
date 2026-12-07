@@ -5,6 +5,8 @@ Generate packed unique blobs through Git fast-import in fixed-size batches.
 The 400,001-object case crosses the old count bound; 524,289 crosses the
 old offset sort's 19-bit slot representation; 600,001 crosses a 16 MiB
 idx-v2. Selected objects cover the first/last slots and fanout edges.
+A 300,001-object point read must use at most twice Git's peak memory, and
+count-objects must accept a real pack over 128 MiB.
 Only Git commands and documented object formats are used as the oracle.
 
 This driver does not accept a refusal as a pass. Every child result and its
@@ -17,12 +19,13 @@ import json
 import os
 from pathlib import Path
 import resource
+import random
 import struct
 import subprocess
 import sys
 
 
-COUNTS = (400001, 524289, 600001)
+COUNTS = (300001, 400001, 524289, 600001)
 BATCH = 1024
 
 
@@ -96,6 +99,42 @@ def generate(git, directory, count, env):
     return metadata
 
 
+def large_pack(git, directory, env):
+    """A real incompressible pack over 128 MiB, made with 64 KiB buffers."""
+    subprocess.run([git, 'init', '--bare', '-q', str(directory)], env=env, check=True)
+    size = 128 * 1024 * 1024 + 1
+    rng = random.Random(0x696e646578)
+    digest = hashlib.sha1(b'blob ' + str(size).encode() + b'\0')
+    with (directory / 'fast-import.stdout').open('wb') as stdout, \
+            (directory / 'fast-import.stderr').open('wb') as stderr:
+        process = subprocess.Popen([git, '-c', 'pack.threads=2', '-c', 'gc.auto=0',
+                                    '-c', 'core.bigFileThreshold=1m', '-c', 'fastimport.unpackLimit=0',
+                                    'fast-import', '--quiet'], cwd=directory, env=env,
+                                   stdin=subprocess.PIPE, stdout=stdout, stderr=stderr,
+                                   preexec_fn=child_memory_limit)
+        try:
+            process.stdin.write(b'blob\ndata ' + str(size).encode() + b'\n')
+            written = 0
+            while written < size:
+                block = rng.randbytes(min(65536, size - written))
+                digest.update(block)
+                process.stdin.write(block)
+                written += len(block)
+                if written % (16 * 1024 * 1024) == 0:
+                    print(f'large pack: emitted {written} payload bytes', flush=True)
+            process.stdin.write(b'\ndone\n')
+        finally:
+            process.stdin.close()
+            code = process.wait()
+        if code:
+            raise RuntimeError(f'large-pack fast-import exited {code}')
+    packs = list((directory / 'objects' / 'pack').glob('*.pack'))
+    if len(packs) != 1 or packs[0].stat().st_size <= 128 * 1024 * 1024:
+        raise RuntimeError('fixture did not produce one pack over 128 MiB')
+    (directory / 'fixture.json').write_text(json.dumps(dict(payload_bytes=size, oid=digest.hexdigest(),
+        pack_bytes=packs[0].stat().st_size), indent=2) + '\n')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--den', required=True, type=Path)
@@ -145,16 +184,28 @@ def main():
               f'peak_kib={peak} timed_out={timed}', flush=True)
         return result
 
-    def row(label, cwd, argv, expected=b''):
-        g = measure(label, 'git', cwd, argv)
-        d = measure(label, 'den', cwd, argv)
-        if g['stdout'] != expected or g['stderr']:
-            raise RuntimeError(f'unexpected oracle bytes for {label}: {g}')
-        passed = not d['timed_out'] and (d['exit'], d['stdout'], d['stderr']) == (0, g['stdout'], g['stderr'])
+    def row(label, cwd, argv, expected=b'', memory=False):
+        pairs = []
+        for take in range(3 if memory else 1):
+            key = f'{label}-take-{take}' if memory else label
+            order = ('git', 'den') if take % 2 == 0 else ('den', 'git')
+            sample = {who: measure(key, who, cwd, argv) for who in order}
+            g, d = sample['git'], sample['den']
+            if (expected is not None and g['stdout'] != expected) or g['stderr']:
+                raise RuntimeError(f'unexpected oracle bytes for {label}: {g}')
+            pairs.append((g, d))
+        passed = all(not d['timed_out'] and (d['exit'], d['stdout'], d['stderr']) ==
+                     (0, g['stdout'], g['stderr']) for g, d in pairs)
+        if memory:
+            g_peak = min(g['peak_kib'] for g, _ in pairs)
+            d_peak = min(d['peak_kib'] for _, d in pairs)
+            ratio = d_peak / g_peak
+            passed = passed and ratio <= 2.0
+            print(f'MEMORY {label} git_kib={g_peak} den_kib={d_peak} ratio={ratio:.6f} bound=2.0', flush=True)
         results.append(dict(name=label, passed=passed))
         print(('PASS ' if passed else 'FAIL ') + label, flush=True)
         if not passed:
-            print(f'  den exit={d["exit"]} stderr={d["stderr"]!r}', flush=True)
+            print(f'  den exit={pairs[0][1]["exit"]} stderr={pairs[0][1]["stderr"]!r}', flush=True)
         (args.out / 'results.json').write_text(json.dumps(dict(rows=results, observations=observations), indent=2) + '\n')
 
     for count in ((5000,) if args.dry else COUNTS):
@@ -163,6 +214,8 @@ def main():
         name, number = metadata['selected']['first']
         if args.dry:
             row('index-window-dry', fixture, ['cat-file', '-p', name], payload(number))
+        elif count == 300001:
+            row('index-point-memory-300001', fixture, ['cat-file', '-p', name], payload(number), memory=True)
         elif count == 400001:
             row('index-count-400001', fixture, ['cat-file', '-p', name], payload(number))
         elif count == 524289:
@@ -178,6 +231,10 @@ def main():
                 if not key.startswith('bucket-'):
                     continue
                 row(f'index-fanout-{key}', fixture, ['cat-file', '-p', name], payload(number))
+    if not args.dry:
+        fixture = args.out / 'inventory-large-pack.git'
+        large_pack(str(args.git), fixture, env)
+        row('inventory-pack-over-128m', fixture, ['count-objects', '-v'], expected=None)
     failures = sum(not row['passed'] for row in results)
     print(f'index-window: {len(results)} rows, {failures} failures; zero skips', flush=True)
     return int(failures != 0)
