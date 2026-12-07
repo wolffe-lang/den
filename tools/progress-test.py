@@ -8,6 +8,7 @@ import os
 import pathlib
 import pty
 import pwd
+import re
 import selectors
 import signal
 import struct
@@ -25,6 +26,12 @@ PHASES = (b'Preparing transfer', b'Copying objects', b'Counting objects',
 
 def progress(data):
     return b'den: ' in data and any(x in data for x in PHASES)
+
+
+# A drawn receiving frame that already counts bytes: the transfer is live, not just announced.
+LIVE_FRAME = re.compile(rb'den: \S+ Receiving objects \d')
+# How long the interrupt row waits for that frame before it names the failure.
+FRAME_BOUND = 15
 
 
 class Rows:
@@ -151,25 +158,32 @@ class Rows:
             'isolated = os.environ.get("PROGRESS_TEST_QUIT") == "1"\n'
             'if isolated: os.setpgid(0, 0)\n'
             'p = subprocess.Popen([os.environ["PROGRESS_TEST_GIT"], "upload-pack", sys.argv[1]], stdin=0, stdout=subprocess.PIPE, stderr=2)\n'
+            'marker = os.environ["PROGRESS_TEST_MARKER"]\n'
+            # Past 16 KiB every chunk is paced beyond the 100 ms refresh cap and the transfer stays
+            # live for seconds, so whatever packet sizes upload-pack picks, a receiving frame with
+            # bytes is drawn mid-transfer. The subject's death (a broken pipe) ends the loop.
             'total = 0\n'
+            'marked = False\n'
             'while True:\n'
             ' data = os.read(p.stdout.fileno(), 4096)\n'
             ' if not data: break\n'
-            ' os.write(1, data); total += len(data)\n'
-            ' if total >= 16384 and total < 20480: time.sleep(0.15)\n'
-            ' if total >= 32768:\n'
-            '  marker = os.environ["PROGRESS_TEST_MARKER"]\n'
+            ' try:\n'
+            '  os.write(1, data)\n'
+            ' except BrokenPipeError:\n'
+            '  break\n'
+            ' total += len(data)\n'
+            ' if total >= 32768 and not marked:\n'
+            '  marked = True\n'
             '  metadata = dict(bytes=total, helper_pid=os.getpid(), helper_pgid=os.getpgrp(), subject_pgid=int(os.environ["PROGRESS_TEST_SUBJECT_PGID"]), isolated=isolated)\n'
             '  with open(marker + ".tmp", "w") as f: json.dump(metadata, f)\n'
             '  os.replace(marker + ".tmp", marker)\n'
-            '  if isolated:\n'
-            '   while os.read(0, 4096): pass\n'
-            '   p.stdout.close()\n'
-            '   code = p.wait()\n'
-            '   with open(marker + ".helper-exit.tmp", "w") as f: json.dump(dict(python_exit=0, service_exit=code), f)\n'
-            '   os.replace(marker + ".helper-exit.tmp", marker + ".helper-exit")\n'
-            '   sys.exit(0)\n'
-            '  signal.pause()\n'
+            ' if total >= 16384: time.sleep(0.15)\n'
+            'if isolated:\n'
+            ' p.stdout.close()\n'
+            ' code = p.wait()\n'
+            ' with open(marker + ".helper-exit.tmp", "w") as f: json.dump(dict(python_exit=0, service_exit=code), f)\n'
+            ' os.replace(marker + ".helper-exit.tmp", marker + ".helper-exit")\n'
+            ' sys.exit(0)\n'
             'sys.exit(p.wait())\n')
         service.chmod(0o755)
         for number, control in [(signal.SIGINT, b'\x03'), (signal.SIGQUIT, b'\x1c')]:
@@ -231,7 +245,10 @@ class Rows:
             os.close(slave)
             os.set_blocking(master, False)
             trace = bytearray()
-            deadline = time.monotonic() + 15
+            # Write 0x03 only once a live receiving frame is on the terminal, waiting at most
+            # FRAME_BOUND seconds; without one the row fails by name (a keystroke after is cleanup).
+            waited_from = time.monotonic()
+            deadline = waited_from + FRAME_BOUND
             status = None
             ready = False
             try:
@@ -244,10 +261,11 @@ class Rows:
                     if done:
                         status = found
                         break
-                    if marker.exists() and b'Receiving objects' in trace and progress(trace):
+                    if marker.exists() and LIVE_FRAME.search(trace):
                         ready = True
                         break
                     time.sleep(0.005)
+                frame_wait_ms = int((time.monotonic() - waited_from) * 1000)
                 helper = json.loads(marker.read_text()) if marker.exists() else None
                 quit_safe = (helper is not None and helper['isolated'] and
                              helper['helper_pgid'] != helper['subject_pgid'])
@@ -275,6 +293,7 @@ class Rows:
                     pass
                 (self.root / f'interrupt-{number}.pty').write_bytes(trace)
                 proof['transfer_started'] = ready
+                proof['frame_wait_ms'] = frame_wait_ms
                 proof['helper'] = helper
                 if ready and number == signal.SIGQUIT:
                     receipt = pathlib.Path(str(marker) + '.helper-exit')
@@ -287,7 +306,7 @@ class Rows:
                     assert proof['helper_exit']['python_exit'] == 0, proof
                 (self.root / f'interrupt-{number}.json').write_text(json.dumps(proof) + '\n')
                 assert 'error' not in proof, proof
-                assert ready, ('no live mid-transfer progress under controlling PTY', bytes(trace))
+                assert ready, ('no mid-transfer progress frame within %d s before the interrupt' % FRAME_BOUND, bytes(trace))
                 assert os.WIFSIGNALED(proof['status']) and os.WTERMSIG(proof['status']) == number, proof
                 assert proof['mode_equal'], proof
                 assert b'\x1b[?25l' not in trace, 'cursor was hidden'
