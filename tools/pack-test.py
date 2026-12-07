@@ -257,13 +257,10 @@ def open_counts_row(name, r, idx_lens, objects):
     p = subprocess.run([str(CLIENT), '--open-counts', str(r)], capture_output=True, timeout=120)
     out = p.stdout.decode(errors='replace')
     m = re.fullmatch(r'loaded=true opens=(\d+) reads=(\d+) pushed=(\d+) sorted=(\d+)\n', out)
-    # Only the header and pack checksum are loaded. The latter may straddle
-    # a window boundary. Copies are into two fixed buffers, not an idx-sized
-    # retained allocation; the large point-read row separately gates peak RSS.
-    windows = [{0, (n - 40) // 65536, (n - 21) // 65536} for n in idx_lens]
-    reads = sum(len(pages) for pages in windows)
-    pushed = sum(sum(min(65536, n - page * 65536) for page in pages)
-                 for n, pages in zip(idx_lens, windows))
+    # Opening retains the fixed header/fanout and 20-byte pack checksum, not
+    # the whole index. Normal complete positional reads require no joining.
+    reads = 2 * len(idx_lens)
+    pushed = 0
     # Per index: two lists set up and copied out, then up to three passes of at
     # most 257 counters zeroed and summed and every key counted and moved.
     sort = sum(3 * n + 257 + 3 * (514 + 2 * n) for n in objects)
