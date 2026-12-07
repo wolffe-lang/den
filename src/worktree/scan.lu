@@ -4,6 +4,7 @@ use hash
 use ignore
 use index
 use object
+use observe
 use oid
 use repository
 
@@ -530,6 +531,37 @@ fn walk_submodules(
     mut ignores: ignore.Cache,
     mut warnings: List[str],
 ) -> Walk ! WorkErrors {
+    var observer = observe.disabled()
+    walk_submodules_observed(
+        ctx,
+        value,
+        include_untracked,
+        paths,
+        status,
+        show_ignored,
+        ignore_option,
+        skip_ignored,
+        transition,
+        mut ignores,
+        mut warnings,
+        mut observer,
+    )?
+}
+
+fn walk_submodules_observed(
+    ctx: Context,
+    value: index.Index,
+    include_untracked: bool,
+    paths: List[List[byte]],
+    status: bool,
+    show_ignored: bool,
+    ignore_option: str,
+    skip_ignored: bool,
+    transition: bool,
+    mut ignores: ignore.Cache,
+    mut warnings: List[str],
+    mut observer: observe.Observer,
+) -> Walk ! WorkErrors {
     let mark = warnings.len
     var notices = List[str]()
     // A diagnostic built in a scratch region below is copied out of it (raised:
@@ -635,6 +667,7 @@ fn walk_submodules(
         var deeper = List[List[byte]]()
         var at_visit = 0
         while at_visit < visits.len {
+            observe.event(mut observer, observe.scanning(), files.len, -1, total_bytes)
             // Each visit's path moves out of this directory's listing (a
             // binding moves), and an empty path takes its place, so the
             // element is whole again before the next one moves. The listing
@@ -1603,6 +1636,26 @@ pub fn scan_status_ignoring(
     ignore_option: str,
     mut warnings: List[str],
 ) -> Snapshot ! WorkErrors {
+    var observer = observe.disabled()
+    scan_status_ignoring_observed(
+        ctx,
+        include_untracked,
+        show_ignored,
+        ignore_option,
+        mut warnings,
+        mut observer,
+    )?
+}
+
+/// The result and failures of `scan_status_ignoring`, with caller-owned observation.
+pub fn scan_status_ignoring_observed(
+    ctx: Context,
+    include_untracked: bool,
+    show_ignored: bool,
+    ignore_option: str,
+    mut warnings: List[str],
+    mut observer: observe.Observer,
+) -> Snapshot ! WorkErrors {
     // read_index's parse validates exactly what serialize would re-check.
     let value = read_index(ctx)?
     let current_head = head(ctx)?
@@ -1613,7 +1666,7 @@ pub fn scan_status_ignoring(
     }
     ensure_filters(ctx)?
     var ignores = ignore.cache()
-    let walked = walk_submodules(
+    let walked = walk_submodules_observed(
         ctx,
         value,
         include_untracked,
@@ -1625,6 +1678,7 @@ pub fn scan_status_ignoring(
         false,
         mut ignores,
         mut warnings,
+        mut observer,
     )?
     supported_attributes(ctx, walked.files)?
     var row_lookups = no_lookups()

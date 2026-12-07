@@ -1,5 +1,6 @@
 use std.fs
 use index
+use observe
 use oid
 use repository
 
@@ -13,7 +14,11 @@ fn emit_ignore_warnings(warnings: List[str]) {
     for warning in warnings { eprint(warning) }
 }
 
-fn status_command(ctx: Context, args: List[str]) -> int ! WorkErrors {
+fn status_command(
+    ctx: Context,
+    args: List[str],
+    mut observer: observe.Observer,
+) -> int ! WorkErrors {
     var options = status_options(ctx)?
     var literal = false
     var format = false, version2 = false
@@ -94,18 +99,20 @@ fn status_command(ctx: Context, args: List[str]) -> int ! WorkErrors {
     // Read before the scan, as Git does: a bad value ends status unprinted.
     let optional = optional_locks()?
     var warnings = List[str]()
-    defer emit_ignore_warnings(warnings)
+    defer { observe.clear(mut observer); emit_ignore_warnings(warnings) }
     // vc25: the commit summary of status.submoduleSummary stays a named refusal.
     let summary = (ctx.repo.config["status.submodulesummary"] else "false").lower()
     if summary != "false" && summary != "0" && summary != "no" && summary != "off" {
         return Unsupported("status.submoduleSummary")
     }
-    let snapshot = scan_status_ignoring(
+    observe.event(mut observer, observe.scanning(), 0, -1, 0)
+    let snapshot = scan_status_ignoring_observed(
         ctx,
         options.untracked != "no",
         options.ignored,
         ignore_option,
         mut warnings,
+        mut observer,
     )?
     if version2 {
         for row in snapshot.rows {
@@ -125,6 +132,7 @@ fn status_command(ctx: Context, args: List[str]) -> int ! WorkErrors {
         render_status(snapshot, options)?
     }
     var output = fs.stdout()
+    observe.clear(mut observer)
     fs.write_chunk(mut output, bytes)?
     0
 }
@@ -438,7 +446,7 @@ fn move_command(ctx: Context, args: List[str]) -> int ! WorkErrors {
     0
 }
 
-fn dispatch(args: List[str]) -> int ! WorkErrors {
+fn dispatch(args: List[str], mut observer: observe.Observer) -> int ! WorkErrors {
     if args.len == 0 { return Unsupported("worktree command") }
     let found = discover(".")?
     // Every command here but check-ignore reads or writes objects (den#101).
@@ -448,7 +456,7 @@ fn dispatch(args: List[str]) -> int ! WorkErrors {
         "add" => add_command(ctx, rest)?,
         "rm" => remove_command(ctx, rest)?,
         "mv" => move_command(ctx, rest)?,
-        "status" => status_command(ctx, rest)?,
+        "status" => status_command(ctx, rest, mut observer)?,
         "restore" => restore_command(ctx, rest, false)?,
         "checkout" => restore_command(ctx, rest, true)?,
         "check-ignore" => check_ignore_command(ctx, rest)?,
@@ -460,33 +468,71 @@ fn dispatch(args: List[str]) -> int ! WorkErrors {
 /// checkout/check-ignore at index zero. Unsupported options return 2, ordinary fatal errors
 /// 128, safety/ignored refusals 1. Human diagnostic strings await oracle proof.
 pub fn run(args: List[str]) -> int {
+    var observer = observe.disabled()
+    run_observed(args, mut observer)
+}
+
+/// The result and failures of `run`, with caller-owned observation.
+pub fn run_observed(args: List[str], mut observer: observe.Observer) -> int {
     repository.check_config(".") else |e| match e {
-        ConfigDiagnostic(message) => { eprint(message); return 128 },
+        ConfigDiagnostic(message) => {
+            observe.clear(mut observer)
+            eprint(message)
+            return 128
+        },
         _ => {},
     }
-    dispatch(args) else |e| match e {
+    dispatch(args, mut observer) else |e| match e {
         Unsupported(feature) => {
             // A named bound is a fatal error, as Git reports its own.
-            if feature.starts_with("limit: ") { eprint("fatal: {feature}"); return 128 }
+            if feature.starts_with("limit: ") {
+                observe.clear(mut observer)
+                eprint("fatal: {feature}")
+                return 128
+            }
+            observe.clear(mut observer)
             eprint("den: not yet implemented: {feature}")
             2
         },
-        Fatal(message) => { eprint("fatal: {message}"); 128 },
-        Failure(message) => { eprint(message); 1 },
-        Pathspec(path) => { eprint("fatal: pathspec '{path}' did not match any files"); 128 },
+        Fatal(message) => {
+            observe.clear(mut observer)
+            eprint("fatal: {message}")
+            128
+        },
+        Failure(message) => {
+            observe.clear(mut observer)
+            eprint(message)
+            1
+        },
+        Pathspec(path) => {
+            observe.clear(mut observer)
+            eprint("fatal: pathspec '{path}' did not match any files")
+            128
+        },
         exists => {
-            let ctx = discover(".") else |_| { eprint("fatal: index.lock exists"); return 128 }
+            let ctx = discover(".") else |_| {
+                observe.clear(mut observer)
+                eprint("fatal: index.lock exists")
+                return 128
+            }
+            observe.clear(mut observer)
             eprint("fatal: {index.lock_message(ctx.repo)}{index.lock_advice()}")
             128
         },
         not_found => {
+            observe.clear(mut observer)
             eprint("fatal: not a git repository (or any of the parent directories): .git")
             128
         },
         unmerged => {
+            observe.clear(mut observer)
             eprint("error: unresolved index entries are not supported by this operation")
             1
         },
-        _ => { eprint("fatal: {e}"); 128 },
+        _ => {
+            observe.clear(mut observer)
+            eprint("fatal: {e}")
+            128
+        },
     }
 }
