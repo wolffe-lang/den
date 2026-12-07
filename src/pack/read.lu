@@ -55,7 +55,7 @@ fn open_pack(path: str) -> int ! PackErrors {
 /// checksum included, and every entry checked (validate_entries).
 fn load_index(path: str) -> Index ! PackErrors {
     var index = load_index_summed(path, true)?
-    order(mut index)
+    order(mut index)?
     validate_entries(index)?
     index
 }
@@ -68,27 +68,8 @@ fn load_index_summed(path: str, summed: bool) -> Index ! PackErrors {
     let fd = fs_open(path)?
     defer fs_close(fd) else |_| {}
     let size = file_size(fd)?
-    if size > 16777216 { return Unsupported("limit: a pack index larger than 16777216 bytes") }
-    // A MiB a read, each kept as the list the read made (index.lu's Index):
-    // the file is copied a byte at a time only to finish a short read.
-    var chunks = List[List[byte]](), pos: int = 0, reads: int = 0, pushed: int = 0
-    while pos < size {
-        let want = if size - pos > 1048576 then 1048576 else size - pos
-        var chunk = read_window(fd, pos, want)?
-        reads += 1
-        while chunk.len < want {
-            let more = read_window(fd, pos + chunk.len, want - chunk.len)?
-            reads += 1
-            pushed += more.len
-            for b in more { (mut chunk).push(b) }
-        }
-        (mut chunks).push(take chunk)
-        pos += want
-    }
+    let index = parse_index(path, fd, size, summed)?
     if file_size(fd)? != size { return Unsupported("pack index changed") }
-    var index = parse_index(take chunks, size, summed)?
-    index.reads = reads
-    index.pushed = pushed
     index
 }
 
@@ -305,9 +286,9 @@ fn unpack(
             return Unsupported("pack REF_DELTA name")
         }
         let name = oid.hex(id) else |_| { return Unsupported("pack REF_DELTA name") }
-        base_slot = slot_named(index, name)
+        base_slot = slot_named(index, name)?
         if base_slot < 0 { return Unsupported("thin pack REF_DELTA base") }
-        base_at = slot_pack_offset(index, base_slot)
+        base_at = slot_pack_offset(index, base_slot)?
         has_base = true
         pos += 20
     } else if kind < 1 || kind > 4 {
@@ -418,7 +399,7 @@ fn unpack(
     let used = pos + consumed
     span = used
     charge(mut total, used)?
-    if slot >= 0 && crc != slot_crc(index, slot) { return Unsupported("pack entry CRC") }
+    if slot >= 0 && crc != slot_crc(index, slot)? { return Unsupported("pack entry CRC") }
     var result = Body { kind: "", data: List[byte]() }
     let hit = if has_base then cache_find(cache, pack_no, base_at) else -1
     if hit >= 0 {
@@ -504,13 +485,13 @@ fn unpack(
         // one its rebuilt identity names, at that offset, and its CRC is that
         // slot's. An entry no slot names at its offset is refused, as before.
         let hex = oid.hex(id) else |_| { return Unsupported("pack object identity") }
-        named = slot_named(index, hex)
-        if named < 0 || slot_pack_offset(index, named) != offset {
+        named = slot_named(index, hex)?
+        if named < 0 || slot_pack_offset(index, named)? != offset {
             return Unsupported("pack OFS_DELTA base boundary")
         }
-        if crc != slot_crc(index, named) { return Unsupported("pack entry CRC") }
+        if crc != slot_crc(index, named)? { return Unsupported("pack entry CRC") }
     }
-    if name_cmp(index, named, id.bytes) != 0 { return Unsupported("pack object identity") }
+    if name_cmp(index, named, id.bytes)? != 0 { return Unsupported("pack object identity") }
     cache_keep(mut cache, pack_no, offset, result)
     result
 }
@@ -561,7 +542,7 @@ fn unpack_ordered(
     }
     if !again { return first }
     let sorted_before = index.sorted, resolved_before = index.resolved
-    order(mut index)
+    order(mut index)?
     sorted += index.sorted - sorted_before
     resolved += index.resolved - resolved_before
     seen = Map[int, bool]()
@@ -654,7 +635,7 @@ fn entry_kind(
             return Unsupported("pack REF_DELTA name")
         }
         let name = oid.hex(id) else |_| { return Unsupported("pack REF_DELTA name") }
-        let base_slot = slot_named(index, name)
+        let base_slot = slot_named(index, name)?
         if base_slot < 0 { return Unsupported("thin pack REF_DELTA base") }
         return entry_kind(fd, end, index, base_slot, mut seen, depth + 1, 0)?
     }
@@ -773,7 +754,7 @@ pub fn read_object(gitdir: str, name: str, cap: int) -> Body ! PackErrors {
             let fd = open_pack("{path[0..path.len - 4]}.pack")?
             defer fs_close(fd) else |_| {}
             let end = bounds(fd, index)?
-            let slot = slot_named(index, name)
+            let slot = slot_named(index, name)?
             if slot >= 0 {
                 var seen = Map[int, bool](),
                     total: int = 0,
@@ -867,18 +848,18 @@ pub fn prefix_counted(gitdir: str, prefix: str) -> Prefixed ! PackErrors {
             let _ = bounds(fd, index)?
             if key.len == 20 && out.len < 2 {
                 let first = key[0] as int
-                var lo = if first == 0 then 0 else word(index.data, 8 + 4 * (first - 1))
-                var hi = word(index.data, 8 + 4 * first)
+                var lo = if first == 0 then 0 else index.fanout[first - 1]
+                var hi = index.fanout[first]
                 var exact = -1
                 while lo < hi && exact < 0 {
                     let mid = lo + (hi - lo) / 2
                     examined += 1
-                    let cmp = name_cmp(index, mid, key)
+                    let cmp = name_cmp(index, mid, key)?
                     if cmp == 0 { exact = mid } else if cmp > 0 { hi = mid } else { lo = mid + 1 }
                 }
                 var slot = if exact >= 0 then exact else lo
                 while slot < index.count && out.len < 2 {
-                    let name = name_hex(index, slot)
+                    let name = name_hex(index, slot)?
                     examined += 1
                     if !name.starts_with(prefix) { break }
                     var duplicate = false
@@ -928,6 +909,7 @@ pub struct Session {
     ends: List[int],
     loaded: bool,
     cache: Cache,
+    windows: IndexWindows,
     opens: int,
     reads: int,
     pushed: int,
@@ -947,6 +929,7 @@ pub fn session(gitdir: str) -> Session {
         ends: List[int](),
         loaded: false,
         cache: base_cache(),
+        windows: index_windows(),
         opens: 0,
         reads: 0,
         pushed: 0,
@@ -960,7 +943,8 @@ pub fn session(gitdir: str) -> Session {
 
 fn load_session(mut s: Session) -> () ! PackErrors {
     for path in indexes(s.gitdir)? {
-        let index = load_read_index(path)?
+        var index = load_read_index(path)?
+        index.number = s.indexes.len + 1
         let fd = open_pack("{path[0..path.len - 4]}.pack")?
         defer fs_close(fd) else |_| {}
         let end = bounds(fd, index)?
@@ -993,7 +977,7 @@ pub fn session_peek(s: Session, name: str, cap: int) -> Body ! PackErrors {
     // once the region is freed.
     var error_payload = "", failed = false
     for i in 0..s.paths.len {
-        let slot = slot_named(s.indexes[i], name)
+        let slot = slot_named(s.indexes[i], name)?
         if slot < 0 { continue }
         var result = Body { kind: "", data: List[byte]() }
         region candidate {
@@ -1054,7 +1038,7 @@ pub fn session_cached(mut s: Session, name: str, cap: int) -> Body ! PackErrors 
     // once the region is freed.
     var error_payload = "", failed = false
     for i in 0..s.paths.len {
-        let slot = slot_named(s.indexes[i], name)
+        let slot = slot_named_cached(s.indexes[i], name, mut s.windows)?
         if slot < 0 { continue }
         var result = Body { kind: "", data: List[byte]() }
         region candidate {
@@ -1108,7 +1092,7 @@ pub fn session_cached(mut s: Session, name: str, cap: int) -> Body ! PackErrors 
 pub fn session_kind(s: Session, name: str) -> str ! PackErrors {
     if !s.loaded { return read_object(s.gitdir, name, object_limit())?.kind }
     for i in 0..s.paths.len {
-        let slot = slot_named(s.indexes[i], name)
+        let slot = slot_named(s.indexes[i], name)?
         if slot < 0 { continue }
         var code = 0
         region candidate {
@@ -1125,10 +1109,20 @@ pub fn session_kind(s: Session, name: str) -> str ! PackErrors {
 
 /// Whether a loaded session's indexes name the object: a lookup in the parsed
 /// indexes, never a read of the pack. An unloaded session names nothing here.
-pub fn session_holds(s: Session, name: str) -> bool {
+pub fn session_holds(s: Session, name: str) -> bool ! PackErrors {
     if !s.loaded { return false }
     for index in s.indexes {
-        if slot_named(index, name) >= 0 { return true }
+        if slot_named(index, name)? >= 0 { return true }
+    }
+    false
+}
+
+/// Presence in a loaded session, sharing the command's bounded index windows.
+/// No descriptors are loaded here, so callers may use this inside a region.
+pub fn session_contains(mut s: Session, name: str) -> bool ! PackErrors {
+    if !s.loaded { return false }
+    for i in 0..s.indexes.len {
+        if slot_named_cached(s.indexes[i], name, mut s.windows)? >= 0 { return true }
     }
     false
 }
@@ -1144,6 +1138,7 @@ pub fn unloaded(gitdir: str) -> Session {
         ends: List[int](),
         loaded: false,
         cache: no_cache(),
+        windows: index_windows(),
         opens: 0,
         reads: 0,
         pushed: 0,
@@ -1225,7 +1220,9 @@ fn read_slot(s: Session, i: int, slot: int) -> Body ! PackErrors {
 pub fn session_find(s: Session, name: str, cap: int) -> Body ! PackErrors {
     if !s.loaded { return read_object(s.gitdir, name, cap)? }
     for i in 0..s.paths.len {
-        let slot = slot_named(s.indexes[i], name)
+        let slot = slot_named(s.indexes[i], name) else |_| {
+            return read_object(s.gitdir, name, cap)?
+        }
         if slot < 0 { continue }
         let body = read_slot(s, i, slot) else |_| { return read_object(s.gitdir, name, cap)? }
         if body.data.len > cap { return Unsupported(capped(cap)) }
@@ -1254,10 +1251,10 @@ pub fn session_prefix(s: Session, prefix_text: str) -> List[str] ! PackErrors {
         var lo = 0, hi = index.count
         while lo < hi {
             let mid = (lo + hi) / 2
-            if name_hex(index, mid) < prefix_text { lo = mid + 1 } else { hi = mid }
+            if name_hex(index, mid)? < prefix_text { lo = mid + 1 } else { hi = mid }
         }
-        while lo < index.count && name_hex(index, lo).starts_with(prefix_text) {
-            let name = name_hex(index, lo)
+        while lo < index.count && name_hex(index, lo)?.starts_with(prefix_text) {
+            let name = name_hex(index, lo)?
             var duplicate = false
             for seen in out { if seen == name { duplicate = true } }
             if !duplicate && out.len < 2 { (mut out).push(copy name) }
@@ -1275,7 +1272,7 @@ pub fn session_read(mut s: Session, name: str, cap: int) -> Body ! PackErrors {
     // once the region is freed.
     var error_payload = "", failed = false
     for i in 0..s.paths.len {
-        let slot = slot_named(s.indexes[i], name)
+        let slot = slot_named_cached(s.indexes[i], name, mut s.windows)?
         if slot < 0 { continue }
         var result = Body { kind: "", data: List[byte]() }
         region candidate {
