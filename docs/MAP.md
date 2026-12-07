@@ -570,8 +570,12 @@ pack; this is not a two-file atomic transaction. Neither construction nor
 publication removes loose objects. Repeated publication can repair a missing idx
 only after validating the existing pack against the new idx. Housekeeping is below.
 
-`pack.inspect(idx_path)` returns `Inspection {objects, bytes}` with physical-order
-`PackedEntry {name, kind, size, stored, offset, depth, base}` records. For deltas,
+`pack.inspect(idx_path)` returns physical-order
+`PackedEntry {name, kind, size, stored, offset, depth, base}` records in
+`Inspection.objects`, with the pack's logical size in `bytes`. Its
+`entry_read`, `entry_reserved` and `entry_window` counters describe entry
+reconstruction work, excluding index/checksum I/O; they are not RSS.
+Cumulative work counters saturate at the native integer maximum. For deltas,
 `size` is the instruction-stream size, not the reconstructed body size; `stored`
 includes the header/reference/zlib bytes. `paths` and `names` provide validated
 pack inventories. All checksums, CRCs, delta application and canonical identities
@@ -581,7 +585,16 @@ remain checked by the existing reader, even when loose copies exist.
 `objects/pack/pack` output base; `--delta-base-offset`, zero/default window/depth
 and quiet/no-reuse forms; `verify-pack` and its exact verbose listing/histogram;
 and `count-objects [-v]`, using actual allocated blocks from full stat word 8.
-Missing allocation metadata refuses by name. R4c compares valid packs, canonical
+That word is in 512-byte blocks; display converts the summed value to KiB.
+Counting uses fixed index metadata and file stats, not a retained object-name
+inventory or a scan of pack payloads. Missing allocation metadata refuses by name.
+
+`pack.index_count(path) -> int ! PackErrors` performs the ordinary structural
+index checks and returns the count without reading names or hashing payloads.
+`session_holds` and `session_contains` return `bool ! PackErrors`: I/O errors
+are never absence. Both return false for an unloaded session rather than
+loading descriptors inside a caller's scratch region. `session_contains`
+mutably reuses the command's bounded index windows. The writer gate compares valid packs, canonical
 object bytes and sizes, never pack-byte identity or pack-hash stdout parity.
 
 Bounded `fsck [--full] [--no-dangling] [--no-reflogs] [--no-progress]` validates
@@ -1002,7 +1015,7 @@ two distinct matching names, sufficient to determine ambiguity. No zero or
 negative offset is an absence sentinel in the file format. Internal map misses
 are checked before addressing entries.
 
-The idx-v2 parser validates SHA-1, exact length, fan-out counts against sorted
+Full idx-v2 verification validates SHA-1, exact length, fan-out counts against sorted
 unique names, 32-bit offsets and referenced 64-bit slots. Packs require version
 2, matching counts, distinct in-range offsets and first entry at byte 12. A
 streaming SHA-1 validates the complete pack and its binding to the index. Entry
@@ -1019,16 +1032,27 @@ reflected IEEE/zlib polynomial. These small boundaries have an actual-checked
 program; full filesystem pack scans are native/release witnesses, not checked
 memory measurements.
 
-File reads and pack hashing use reclaimed 64-KiB offset windows. Index bytes are
-bounded at 16 MiB/400,000 entries; inflated entries and bodies at
-`object_limit()`, 512 MiB since den#67 (it was 16 MiB); compressed entries at that
-plus a sixteenth and 64 KiB. Reconstruction charges cumulative encoded,
-inflated and target sizes against three objects' worth and allows 64 delta links. These are
-payload accounting bounds, not peak-RSS guarantees: owned copies and codec
-scratch add memory. Directory scanning caps 8,192 entries and 256 pack indexes.
-There is no persistent verification cache: candidate pack checksums are scanned
-again on each lookup. A missing companion, unsupported format, corrupt data or
-limit is a named `Unsupported` error; only a genuine object miss is `not_found`.
+File reads and pack hashing use reclaimed offset windows. Ordinary index
+opening keeps the fixed header/fan-out and pack checksum only, checks framing,
+monotonic fan-out and length, and does not hash the index. Name lookup uses
+fan-out plus binary search through two reusable 64-KiB windows; CRC and offset
+fields are read by position. There is no application-sized index byte/count
+cap or separate pack-count refusal. Full verification keeps compact numeric
+offset/order/depth metadata per object and borrows one index descriptor for
+the scan. Offset and slot numbers are separate full-width values.
+
+Inflated entries and bodies still cap at `object_limit()`, currently 512 MiB;
+compressed entries at that plus a sixteenth and 64 KiB.
+Reconstruction charges cumulative encoded, inflated and target sizes against
+three objects' worth and allows 64 delta links. These remaining payload
+accounting bounds are neither Git format limits nor peak-RSS guarantees:
+owned copies and codec scratch add memory. Directory scanning still caps 8,192 entries because the standard
+library returns a whole entry list. This is a streaming-iterator prerequisite,
+not a claim of constant directory memory. No persistent verification cache is
+used: full checks rescan checksums, while ordinary reads check the pack binding
+and selected entry. A missing companion, unsupported format, corrupt data or
+remaining limit is a named `Unsupported` error; only a genuine object miss is
+`not_found`.
 
 Loose objects retain precedence. Prefixes merge loose and packed identities,
 including duplicates across packs. Writers verify and reuse an already-packed
