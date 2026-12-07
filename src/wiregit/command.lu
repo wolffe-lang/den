@@ -1,15 +1,16 @@
 use std.fs
 use object
+use observe
 use oid
 use refs
 use remote
 use repository
 use transport
 
-fn execute(args: List[str]) -> () ! object.StoreErrors {
+fn execute(args: List[str], mut observer: observe.Observer) -> () ! object.StoreErrors {
     if args.len == 0 { return invalid }
     if args[0] == "fetch" && configured_form(args) {
-        configured_fetch_command(args)?
+        configured_fetch_command(args, mut observer)?
         return
     }
     if args[0] == "daemon" {
@@ -108,20 +109,28 @@ fn execute(args: List[str]) -> () ! object.StoreErrors {
         }
         if !quiet {
             if bare {
+                observe.clear(mut observer)
                 eprint("Cloning into bare repository '{destination}'...")
             } else {
+                observe.clear(mut observer)
                 eprint("Cloning into '{destination}'...")
             }
         }
-        let empty = clone_mode(operands[0], destination, bare, local)?
-        if empty { eprint("warning: You appear to have cloned an empty repository.") }
+        let empty = clone_mode(operands[0], destination, bare, local, mut observer)?
+        if empty {
+            observe.clear(mut observer)
+            eprint("warning: You appear to have cloned an empty repository.")
+        }
         // The local copy reports its completion; the transport path does not.
-        if !quiet && local && transport.local_path(operands[0]) { eprint("done.") }
+        if !quiet && local && transport.local_path(operands[0]) {
+            observe.clear(mut observer)
+            eprint("done.")
+        }
         return
     }
     if args[0] == "fetch" {
         if operands.len > 0 && transport.local_path(operands[0]) {
-            local_fetch_command(operands, quiet, force)?
+            local_fetch_command(operands, quiet, force, mut observer)?
             return
         }
         if !quiet || bare || operands.len != 2 {
@@ -143,6 +152,7 @@ fn execute(args: List[str]) -> () ! object.StoreErrors {
             force || forced_spec,
             remote.reflog_identity(repo)?,
             action,
+            mut observer,
         ) else |e| match e {
             not_found => { return Unsupported("couldn't find remote ref {pair[0]}") },
             Unsupported(message) => { return Unsupported(message) },
@@ -170,35 +180,37 @@ fn execute(args: List[str]) -> () ! object.StoreErrors {
 }
 
 /// Dispatch the measured bounded wire CLI; print named refusals and return 2 on any failed operation.
-fn run_inner(args: List[str]) -> int {
+fn run_inner(args: List[str], mut observer: observe.Observer) -> int {
     let missing = absent_remote_command(args) else |e| {
+        observe.clear(mut observer)
         eprint("den: wire: {transport.redact("{e}")}")
         return 2
     }
     if missing >= 0 { return missing }
-    if args.len > 0 && args[0] == "push" { return push_command(args) }
+    if args.len > 0 && args[0] == "push" { return push_command_observed(args, mut observer) }
     if args.len > 0 && args[0] == "ls-remote" { return ls_remote_command(args) }
     if args.len > 0 &&
         args[0] == "fetch" &&
         configured_form(args) &&
         explicit_operands(args).len > 0 {
-        return explicit_fetch_command(args)
+        return explicit_fetch_command_observed(args, mut observer)
     }
-    if args.len > 0 && args[0] == "pull" { return pull_command(args) }
+    if args.len > 0 && args[0] == "pull" { return pull_command_observed(args, mut observer) }
     if args.len > 0 && args[0] == "fetch" && configured_form(args) {
-        return fetch_with_submodules(args)
+        return fetch_with_submodules(args, mut observer)
     }
-    execute_status(args)
+    execute_status(args, mut observer)
 }
 
 // A configured fetch, then its submodules as git-fetch(1)'s
 // --recurse-submodules and the configuration select them (vc25).
-fn fetch_with_submodules(args: List[str]) -> int {
+fn fetch_with_submodules(args: List[str], mut observer: observe.Observer) -> int {
     var rest = List[str](), cli = "", quiet = false
     for arg in args {
         let flag = recursion_flag(arg)
         if flag.len == 1 {
             if flag[0] == "invalid" {
+                observe.clear(mut observer)
                 eprint("fatal: bad recurse-submodules argument: {arg[21..]}")
                 return 128
             }
@@ -208,38 +220,51 @@ fn fetch_with_submodules(args: List[str]) -> int {
         if arg == "-q" || arg == "--quiet" { quiet = true }
         (mut rest).push(copy arg)
     }
-    let found = repository.discover(".") else |_| { return execute_status(rest) }
+    let found = repository.discover(".") else |_| { return execute_status(rest, mut observer) }
     if cli == "" && setting(found.config["submodule.recurse"] else "false") == "yes" { cli = "yes" }
     let before = tips(found) else |e| match e {
         // A named bound reaches the user as itself.
         Unsupported(message) => {
             if limit_diagnostic(message) { return 128 }
+            observe.clear(mut observer)
             eprint("den: wire: Unsupported(submodule fetch: Unsupported({message}))")
             return 2
         },
         _ => {
+            observe.clear(mut observer)
             eprint("den: wire: Unsupported(submodule fetch: {e})")
             return 2
         },
     }
-    let status = execute_status(rest)
+    let status = execute_status(rest, mut observer)
     if status != 0 { return status }
     recurse(before, cli, quiet) else |e| {
+        observe.clear(mut observer)
         eprint("den: wire: Unsupported(submodule fetch: {transport.redact("{e}")})")
         return 2
     }
 }
 
-fn execute_status(args: List[str]) -> int {
-    execute(args) else |e| match e {
+fn execute_status(args: List[str], mut observer: observe.Observer) -> int {
+    execute(args, mut observer) else |e| match e {
         Unsupported(message) => {
+            observe.clear(mut observer)
             if startup_diagnostic(message) || limit_diagnostic(message) { return 128 }
             // Git's own fatal diagnostics, printed as Git prints them.
-            if message.starts_with("fatal: ") { eprint(transport.redact(message)); return 128 }
+            if message.starts_with("fatal: ") {
+                observe.clear(mut observer)
+                eprint(transport.redact(message))
+                return 128
+            }
+            observe.clear(mut observer)
             eprint("den: wire: Unsupported({transport.redact(message)})")
             return 2
         },
-        _ => { eprint("den: wire: {transport.redact("{e}")}"); return 2 },
+        _ => {
+            observe.clear(mut observer)
+            eprint("den: wire: {transport.redact("{e}")}")
+            return 2
+        },
     }
     0
 }

@@ -1,5 +1,6 @@
 // git-push refspec/default/upstream/lease porcelain over the shared protocol.
 use object
+use observe
 use oid
 use refs
 use remote
@@ -185,7 +186,7 @@ fn publish_push_tracking(
     }
 }
 
-fn perform_push(args: List[str]) -> int ! object.StoreErrors {
+fn perform_push(args: List[str], mut observer: observe.Observer) -> int ! object.StoreErrors {
     var quiet = false,
         force = false,
         atomic = false,
@@ -267,9 +268,24 @@ fn perform_push(args: List[str]) -> int ! object.StoreErrors {
         if refusal != "" { (mut refused).push(refusal) }
     }
     if refused.len == 0 {
-        return push_planned(repo, url, name, plans, requests, force, atomic, quiet, upstream)
+        return push_planned(
+            repo,
+            url,
+            name,
+            plans,
+            requests,
+            force,
+            atomic,
+            quiet,
+            upstream,
+            mut observer,
+        )
     }
-    for refusal in refused { eprint(refusal) }
+    for refusal in refused {
+        observe.clear(mut observer)
+        eprint(refusal)
+    }
+    observe.clear(mut observer)
     eprint("error: failed to push some refs to '{transport.redact(url)}'")
     1
 }
@@ -285,13 +301,14 @@ fn push_planned(
     atomic: bool,
     quiet: bool,
     upstream: bool,
+    mut observer: observe.Observer,
 ) -> int ! object.StoreErrors {
     var outcomes = List[PushOutcome](),
         refused = List[str](),
         error_text = "",
         remote_failure = "",
         http_fatal = false
-    push_plans(
+    push_plans_observed(
         repo,
         url,
         plans,
@@ -302,6 +319,7 @@ fn push_planned(
         requests,
         mut outcomes,
         mut refused,
+        mut observer,
     ) else |e| match e {
         Unsupported(message) => {
             if message == "HTTP receive-pack fatal" { http_fatal = true }
@@ -315,16 +333,22 @@ fn push_planned(
         _ => { error_text = "{e}" },
     }
     if http_fatal {
+        observe.clear(mut observer)
         eprint(
             "fatal: the remote end hung up unexpectedly\nfatal: the remote end hung up unexpectedly",
         )
         let safe_url = transport.redact(url)
+        observe.clear(mut observer)
         eprint("error: failed to push some refs to '{safe_url}'")
         return 1
     }
     if remote_failure != "" && startup_diagnostic(remote_failure) { return 128 }
     if refused.len > 0 {
-        for refusal in refused { eprint(refusal) }
+        for refusal in refused {
+            observe.clear(mut observer)
+            eprint(refusal)
+        }
+        observe.clear(mut observer)
         eprint("error: failed to push some refs to '{transport.redact(url)}'")
         return 1
     }
@@ -333,8 +357,10 @@ fn push_planned(
         if outcome.status == "rejected" || outcome.status == "remote rejected" { rejected = true }
     }
     if error_text != "" && !rejected { return Unsupported("push: {error_text}") }
+    observe.clear(mut observer)
     publish_push_tracking(repo, name, outcomes, upstream, quiet)?
-    let failed = push_report(repo, url, outcomes, quiet)?
+    let failed = observe.clear(mut observer)
+    push_report(repo, url, outcomes, quiet)?
     if error_text != "" && !failed { return Unsupported("push: {error_text}") }
     if failed then 1 else 0
 }
@@ -342,6 +368,12 @@ fn push_planned(
 /// Push porcelain keeps deterministic local rejection status separate from
 /// unmeasured transport/IO diagnostics, which remain named refusals.
 pub fn push_command(args: List[str]) -> int {
+    var observer = observe.disabled()
+    push_command_observed(args, mut observer)
+}
+
+/// The result and failures of `push_command`, with caller-owned observation.
+pub fn push_command_observed(args: List[str], mut observer: observe.Observer) -> int {
     // R-vc25-3: Git's push recurses into submodules on demand under
     // submodule.recurse=true or push.recurseSubmodules (git-config(1)); den
     // refuses those forms by name rather than push without the check.
@@ -356,7 +388,7 @@ pub fn push_command(args: List[str]) -> int {
         }
     }
     if recurse == "" {
-        let repo = repository.discover(".") else |_| { return push_rest(args) }
+        let repo = repository.discover(".") else |_| { return push_rest(args, mut observer) }
         recurse = (repo.config["push.recursesubmodules"] else "").lower()
         if recurse == "" {
             let general = (repo.config["submodule.recurse"] else "false").lower()
@@ -366,17 +398,22 @@ pub fn push_command(args: List[str]) -> int {
         }
     }
     if recurse != "" && recurse != "no" && recurse != "false" {
+        observe.clear(mut observer)
         eprint("den: not yet implemented: push --recurse-submodules={recurse} (vc25b)")
         return 2
     }
-    push_rest(args)
+    push_rest(args, mut observer)
 }
 
-fn push_rest(args: List[str]) -> int {
+fn push_rest(args: List[str], mut observer: observe.Observer) -> int {
     var plain = List[str]()
     for arg in args {
         if arg == "--no-recurse-submodules" || arg == "--recurse-submodules=no" { continue }
         (mut plain).push(copy arg)
     }
-    perform_push(plain) else |e| { eprint("den: wire: {transport.redact("{e}")}"); 2 }
+    perform_push(plain, mut observer) else |e| {
+        observe.clear(mut observer)
+        eprint("den: wire: {transport.redact("{e}")}")
+        2
+    }
 }

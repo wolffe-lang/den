@@ -1,6 +1,7 @@
 use std.fs
 use index
 use object
+use observe
 use oid
 use pack
 use refs
@@ -12,7 +13,17 @@ use worktree
 /// Negotiate v2 for the ordinary clone view (HEAD, branches and tags), importing
 /// canonical objects and validating every selected closure before returning refs.
 pub fn fetch_objects(repo: repository.Repo, url: str) -> List[wire.Ref] ! object.StoreErrors {
-    fetch_selected(repo, url, "", [], true, true)?
+    var observer = observe.disabled()
+    fetch_objects_observed(repo, url, mut observer)?
+}
+
+/// The result and failures of `fetch_objects`, with caller-owned observation.
+pub fn fetch_objects_observed(
+    repo: repository.Repo,
+    url: str,
+    mut observer: observe.Observer,
+) -> List[wire.Ref] ! object.StoreErrors {
+    fetch_selected(repo, url, "", [], true, true, mut observer)?
 }
 
 fn fetch_view(
@@ -20,8 +31,9 @@ fn fetch_view(
     url: str,
     source: str,
     download: bool,
+    mut observer: observe.Observer,
 ) -> List[wire.Ref] ! object.StoreErrors {
-    fetch_selected(repo, url, source, [], download, false)?
+    fetch_selected(repo, url, source, [], download, false, mut observer)?
 }
 
 /// Fetch exactly the named remote refs' objects (an explicit refspec's
@@ -31,7 +43,18 @@ pub fn fetch_names(
     url: str,
     names: List[str],
 ) -> List[wire.Ref] ! object.StoreErrors {
-    fetch_selected(repo, url, "", names, true, false)?
+    var observer = observe.disabled()
+    fetch_names_observed(repo, url, names, mut observer)?
+}
+
+/// The result and failures of `fetch_names`, with caller-owned observation.
+pub fn fetch_names_observed(
+    repo: repository.Repo,
+    url: str,
+    names: List[str],
+    mut observer: observe.Observer,
+) -> List[wire.Ref] ! object.StoreErrors {
+    fetch_selected(repo, url, "", names, true, false, mut observer)?
 }
 
 // keep: a clone keeps the received pack whatever its size; a fetch keeps it
@@ -44,10 +67,12 @@ fn fetch_selected(
     names: List[str],
     download: bool,
     keep: bool,
+    mut observer: observe.Observer,
 ) -> List[wire.Ref] ! object.StoreErrors {
     let opened = wire_url(repo.gitdir, repo.config, url, false)?
     transport.check_http_configuration(opened, repo.config)?
     object_checks(repo.config, "fetch")?
+    observe.event(mut observer, observe.preparing(), 0, -1, 0)
     var p = transport.peer(opened, "upload-pack")?
     var active = true
     defer { if active { let _ = transport.close_peer(mut p) else 1 } }
@@ -166,11 +191,11 @@ fn fetch_selected(
         // it is installed as it arrived (git-index-pack(1) appends bases).
         let request = wire.fetch_request(wants, haves, false)?
         var stream = transport.begin_stream(mut p, request)?
-        let received = receive_pack(repo, mut stream)?
+        let received = receive_pack_observed(repo, mut stream, mut observer)?
         defer pack.received_discard(received)
         transport.end_stream(mut p, take stream)?
-        publish_received(repo, received, keep)?
-        closure_received(repo, roots, received)?
+        publish_received_observed(repo, received, keep, mut observer)?
+        closure_received_observed(repo, roots, received, mut observer)?
     }
     // With nothing wanted, every root was read above: the repository held it,
     // complete, before this fetch, so it is not walked, as closure_received
@@ -201,14 +226,23 @@ pub fn clone_bare(url: str, destination: str) -> () ! object.StoreErrors {
     clone_repository(url, destination, true)?
 }
 
-fn checkout_clone(repo: repository.Repo, root: str, id: oid.Oid) -> () ! worktree.WorkErrors {
+fn checkout_clone(
+    repo: repository.Repo,
+    root: str,
+    id: oid.Oid,
+    mut observer: observe.Observer,
+) -> () ! worktree.WorkErrors {
     let absolute = fs.realpath(root)?
     let ctx = worktree.Context { repo: copy repo, root: copy absolute, cwd: absolute, prefix: "" }
+    observe.event(mut observer, observe.checkout(), 0, -1, 0)
     let tree = worktree.flatten_tree(repo, id)?
+    observe.event(mut observer, observe.checkout(), 0, tree.len, 0)
     var tx = index.begin(repo, 16777216, worktree.index_version(ctx)?)?
     defer index.abort(mut tx)
-    worktree.transition(ctx, mut tx.value, tree, "hard")?
+    worktree.transition_observed(ctx, mut tx.value, tree, "hard", mut observer)?
+    observe.event(mut observer, observe.index(), 0, 1, 0)
     index.commit(mut tx)?
+    observe.event(mut observer, observe.index(), 1, 1, 0)
 }
 
 /// Clone into an exclusively created destination. Normal clones project the
@@ -217,13 +251,30 @@ fn checkout_clone(repo: repository.Repo, root: str, id: oid.Oid) -> () ! worktre
 /// A failed clone removes the directory this call created, as the pinned Git
 /// does (R-vc22-6, measured black-box); nothing it did not create is touched.
 pub fn clone_repository(url: str, destination: str, bare: bool) -> () ! object.StoreErrors {
-    let _ = clone_mode(url, destination, bare, true)?
+    var observer = observe.disabled()
+    clone_repository_observed(url, destination, bare, mut observer)?
+}
+
+/// The result and failures of `clone_repository`, with caller-owned observation.
+pub fn clone_repository_observed(
+    url: str,
+    destination: str,
+    bare: bool,
+    mut observer: observe.Observer,
+) -> () ! object.StoreErrors {
+    let _ = clone_mode(url, destination, bare, true, mut observer)?
 }
 
 // True when the cloned repository had no refs (Git's empty-repository
 // warning). An existing empty directory is filled, and on failure emptied
 // again but kept, as Git keeps it; one this call creates is removed.
-fn clone_mode(url: str, destination: str, bare: bool, local: bool) -> bool ! object.StoreErrors {
+fn clone_mode(
+    url: str,
+    destination: str,
+    bare: bool,
+    local: bool,
+    mut observer: observe.Observer,
+) -> bool ! object.StoreErrors {
     if url.contains("\n") || url.contains("\r") { return invalid }
     let existed = fs.exists(destination)
     if existed && (!fs.is_dir(destination) || fs.entries(destination)?.len > 0) { return exists }
@@ -247,14 +298,20 @@ fn clone_mode(url: str, destination: str, bare: bool, local: bool) -> bool ! obj
             }
         }
     }
-    let empty = clone_created(url, destination, bare, local)?
+    let empty = clone_created(url, destination, bare, local, mut observer)?
     complete = true
     empty
 }
 
-fn clone_created(url: str, destination: str, bare: bool, local: bool) -> bool ! object.StoreErrors {
+fn clone_created(
+    url: str,
+    destination: str,
+    bare: bool,
+    local: bool,
+    mut observer: observe.Observer,
+) -> bool ! object.StoreErrors {
     let (repo, _) = repository.init(destination, bare, "main")?
-    clone_into(repo, url, destination, bare, local, true)?
+    clone_into(repo, url, destination, bare, local, true, mut observer)?
 }
 
 /// The directory `clone` makes from its operands (a repository and at most
@@ -269,12 +326,23 @@ pub fn clone_destination(operands: List[str], bare: bool) -> str {
 /// WORKTREE (relative to GITDIR), without a checkout: the submodule layer
 /// detaches HEAD at the recorded commit (vc25). A failure removes GITDIR.
 pub fn clone_submodule(url: str, gitdir: str, worktree: str) -> () ! object.StoreErrors {
+    var observer = observe.disabled()
+    clone_submodule_observed(url, gitdir, worktree, mut observer)?
+}
+
+/// The result and failures of `clone_submodule`, with caller-owned observation.
+pub fn clone_submodule_observed(
+    url: str,
+    gitdir: str,
+    worktree: str,
+    mut observer: observe.Observer,
+) -> () ! object.StoreErrors {
     if url.contains("\n") || url.contains("\r") { return invalid }
     if fs.exists(gitdir) { return exists }
     var complete = false
     defer { if !complete { fs.remove_dir_all(gitdir) else |_| {} } }
     let (repo, _) = repository.init_with(gitdir, false, "main", worktree)?
-    let _ = clone_into(repo, url, gitdir, false, true, false)?
+    let _ = clone_into(repo, url, gitdir, false, true, false, mut observer)?
     complete = true
 }
 
@@ -285,13 +353,14 @@ fn clone_into(
     bare: bool,
     local: bool,
     checkout: bool,
+    mut observer: observe.Observer,
 ) -> bool ! object.StoreErrors {
     let plain = transport.local_path(url)
     if plain { protocol_check(repo.config, url)? }
     let advertised = if plain && local {
-        clone_local_objects(repo, url)?
+        clone_local_objects(repo, url, mut observer)?
     } else {
-        fetch_objects(repo, url)?
+        fetch_objects_observed(repo, url, mut observer)?
     }
     var selected = wire.Ref { name: "HEAD", id: "unborn", target: "", peeled: "" }
     for reference in advertised { if reference.name == "HEAD" { selected = copy reference } }
@@ -384,7 +453,7 @@ fn clone_into(
     fs.sync(mut config)?
     if checkout && !bare && after.len == 1 {
         // A named bound reaches the user as itself.
-        checkout_clone(repo, destination, after[0]) else |e| match e {
+        checkout_clone(repo, destination, after[0], mut observer) else |e| match e {
             Fatal(message) => {
                 if message.starts_with("limit: ") { return Unsupported(message) }
                 return Unsupported("clone checkout: Fatal({message})")
@@ -408,6 +477,19 @@ pub fn fetch_into(
     destination: str,
     force: bool,
 ) -> () ! object.StoreErrors {
+    var observer = observe.disabled()
+    fetch_into_observed(repo, url, source, destination, force, mut observer)?
+}
+
+/// The result and failures of `fetch_into`, with caller-owned observation.
+pub fn fetch_into_observed(
+    repo: repository.Repo,
+    url: str,
+    source: str,
+    destination: str,
+    force: bool,
+    mut observer: observe.Observer,
+) -> () ! object.StoreErrors {
     fetch_into_context(
         repo,
         url,
@@ -416,6 +498,7 @@ pub fn fetch_into(
         force,
         "Den Transport <den@example.invalid> 0 +0000",
         "",
+        mut observer,
     )?
 }
 
@@ -427,6 +510,7 @@ fn fetch_into_context(
     force: bool,
     identity: str,
     action: str,
+    mut observer: observe.Observer,
 ) -> () ! object.StoreErrors {
     if !refs.valid(source) || !refs.valid(destination) { return invalid }
     if (repo.config["core.bare"] else "false") != "true" {
@@ -437,7 +521,7 @@ fn fetch_into_context(
             return Unsupported("fetch into checked-out branch")
         }
     }
-    let advertised = fetch_view(repo, url, source, true)?
+    let advertised = fetch_view(repo, url, source, true, mut observer)?
     for reference in advertised {
         if reference.name == source && reference.id != "unborn" {
             let before = refs.optional(repo, destination)?
@@ -500,6 +584,17 @@ fn object_id(text: str) -> bool {
 /// direct fetch), refusing by the server's own words when it will not
 /// serve it (vc25).
 pub fn fetch_commit(repo: repository.Repo, url: str, sha: str) -> () ! object.StoreErrors {
+    var observer = observe.disabled()
+    fetch_commit_observed(repo, url, sha, mut observer)?
+}
+
+/// The result and failures of `fetch_commit`, with caller-owned observation.
+pub fn fetch_commit_observed(
+    repo: repository.Repo,
+    url: str,
+    sha: str,
+    mut observer: observe.Observer,
+) -> () ! object.StoreErrors {
     if !object_id(sha) { return invalid }
-    let _ = fetch_selected(repo, url, sha, [], true, false)?
+    let _ = fetch_selected(repo, url, sha, [], true, false, mut observer)?
 }
