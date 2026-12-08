@@ -55,6 +55,7 @@ fn blob_mode(mode: int) -> bool {
 pub fn files(repo: repository.Repo, id: oid.Oid) -> List[diff.File] ! worktree.WorkErrors {
     var out = List[diff.File](), total = 0
     var reader = object.reader_batch(repo)
+    defer object.release(mut reader)
     for entry in worktree.flatten_tree(repo, id)? {
         // A gitlink merges by its recorded commit alone (den#77): no blob; its
         // data is the pseudo-blob a diffstat counts, as Git's does.
@@ -112,6 +113,7 @@ pub fn compared(
     var trees = List[List[worktree.FlatEntry]]()
     for id in ids { (mut trees).push(worktree.flatten_tree(repo, id)?) }
     var reader = object.reader_batch(repo)
+    defer object.release(mut reader)
     var result = List[List[diff.File]]()
     // A diagnostic built in a scratch region below is copied out of it (raised:
     // 1 Unsupported, 2 Pathspec, 3 Fatal, 4 Failure) and raised once the region

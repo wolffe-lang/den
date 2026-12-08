@@ -143,5 +143,6 @@ fn count_inventory(repo: repository.Repo, verbose: bool) -> CountedInventory ! p
         }
         if failed { return Unsupported(payload) }
     }
+    pack.session_release(mut reader)
     out
 }

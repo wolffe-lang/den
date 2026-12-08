@@ -555,7 +555,8 @@ fn prepare_observed(
     }
     // One reader for the whole transition (den#63): its pack indexes are
     // parsed once, where a read per blob parsed them once a file.
-    let reader = object.reader_batch(ctx.repo)
+    var reader = object.reader_batch(ctx.repo)
+    defer object.release(mut reader)
     var ignores = ignore.cache()
     var warnings = List[str]()
     var paths = List[List[byte]]()

@@ -346,7 +346,8 @@ pub fn restore_paths(
     }
     // Verify every blob before deleting or replacing even one worktree file,
     // through one reader for the whole restore.
-    let reader = object.reader_batch(ctx.repo)
+    var reader = object.reader_batch(ctx.repo)
+    defer object.release(mut reader)
     let attributes = planned_restore_attributes(ctx, reader, previous, source, targets, options)?
     var text_cache = Map[str, bool]()
     for path in targets {

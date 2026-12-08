@@ -175,6 +175,11 @@ pub fn reader_open(repo: repository.Repo) -> Reader ! StoreErrors {
     Reader { repo: copy repo, packs: pack.session_open(repo.gitdir)? }
 }
 
+/// Close the index descriptors r's packs hold when r loaded them itself
+/// (pack.session_release); a reader sharing its repo's opened packs closes
+/// nothing. A repo's own opened packs keep theirs for the command.
+pub fn release(mut r: Reader) { pack.session_release(mut r.packs) }
+
 /// A reader for a batch that reads inside its own regions (a checkout): opened
 /// when its packs load now, otherwise unopened, and then each packed read takes
 /// read_object's path, so only a read that needs such a pack fails, and with
@@ -277,6 +282,15 @@ fn read_cached_whole(mut r: Reader, id: oid.Oid, max_output: int) -> Object ! St
 pub fn kind_cached(mut r: Reader, id: oid.Oid) -> str ! StoreErrors {
     if fs.exists(path(r.repo, id)?) { return read_cached(mut r, id, pack.object_limit())?.kind }
     pack.session_kind(r.packs, oid.hex(id)?)?
+}
+
+/// has_loaded's answer through a batch reader whose packs are opened: its
+/// index checks share the reader's held descriptors and pack order
+/// (pack.session_contains), so checking many objects opens no index per check.
+pub fn contains(mut r: Reader, id: oid.Oid) -> bool ! StoreErrors {
+    if !r.packs.loaded { return has_loaded(r, id)? }
+    if fs.exists(path(r.repo, id)?) { return true }
+    pack.session_contains(mut r.packs, oid.hex(id)?)?
 }
 
 /// Whether the object is stored, never reading its body when the reader's
@@ -436,9 +450,9 @@ pub fn write_object(repo: repository.Repo, kind: str, data: List[byte]) -> oid.O
 /// object already stored under its name is only checked to exist, as Git
 /// checks one it would write: its stored bytes are not read or compared
 /// (contract 23; stored_for_write holds that one choice).
-pub fn write_loaded(r: Reader, kind: str, data: List[byte]) -> oid.Oid ! StoreErrors {
+pub fn write_loaded(mut r: Reader, kind: str, data: List[byte]) -> oid.Oid ! StoreErrors {
     let id = identify(kind, data)?
-    if stored_for_write(r, id)? { return id }
+    if stored_for_write(mut r, id)? { return id }
     write_injected(r.repo, kind, data, "")?
 }
 
@@ -447,8 +461,8 @@ pub fn write_loaded(r: Reader, kind: str, data: List[byte]) -> oid.Oid ! StoreEr
 /// object of other bytes under the name, or one that no longer inflates, is
 /// kept, and its first reader refuses it. Before, den read it whole and
 /// compared it (bad_oid on other bytes); that read would come back here alone.
-fn stored_for_write(r: Reader, id: oid.Oid) -> bool ! StoreErrors {
-    has_loaded(r, id)?
+fn stored_for_write(mut r: Reader, id: oid.Oid) -> bool ! StoreErrors {
+    contains(mut r, id)?
 }
 
 /// Whether a stored object is kind with exactly data's bytes.

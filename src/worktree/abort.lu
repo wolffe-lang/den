@@ -37,7 +37,8 @@ pub fn abort_merge(
         for i in 0..10 { if entry.stat[i] != fresh.stat[i] { same = false } }
         if !same { return Failure("Entry '{text(path)?}' not uptodate. Cannot merge.") }
     }
-    let reader = object.reader_batch(ctx.repo)
+    var reader = object.reader_batch(ctx.repo)
+    defer object.release(mut reader)
     for path in paths {
         let at = index_at(value.entries, path), next = flat_at(target, path)
         let unresolved = conflicts[text(path)?] else false

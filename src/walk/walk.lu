@@ -102,6 +102,7 @@ pub fn collect_observed(
     if max_count == 0 { return out }
     // One pack-index parse and delta-base cache for the whole ancestry walk.
     var reader = object.reader_batch(repo)
+    defer object.release(mut reader)
     for id in starts {
         let key = oid.hex(id)?
         if seen[key] else false { continue }
@@ -279,6 +280,7 @@ pub fn common(
     right: oid.Oid,
 ) -> Common ! worktree.WorkErrors {
     var reader = object.reader_batch(repo)
+    defer object.release(mut reader)
     var graph = Graph { nodes: List[Node](), slots: Map[str, int](), read: 0, bytes: 0 }
     let one = node_for(mut reader, mut graph, left)?
     let two = node_for(mut reader, mut graph, right)?
