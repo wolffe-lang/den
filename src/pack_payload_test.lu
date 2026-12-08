@@ -164,6 +164,18 @@ fn rows() -> () ! pack.PackErrors {
         pack.Body { kind: "{e}", data: List[byte]() }
     }
     row("session-read-zlib", again.kind)
+    // The loaded session holds its index's descriptor; a copy's release closes
+    // nothing; the session's own does, and its reads open per read again.
+    row("session-held", "{s.held}")
+    pack.session_release(mut cached)
+    row("session-release-copy", "{s.held}")
+    pack.session_release(mut s)
+    row("session-released", "{s.held}")
+    let reopened = pack.session_read(mut s, name, cap) else |e| {
+        reuse()
+        pack.Body { kind: "{e}", data: List[byte]() }
+    }
+    row("session-read-released-zlib", reopened.kind)
     let inspected = pack.inspect("{stem}.idx") else |e| {
         reuse()
         row("inspect-zlib", "{e}")

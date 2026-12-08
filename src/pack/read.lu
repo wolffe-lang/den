@@ -997,6 +997,10 @@ pub struct Session {
     // The packs in the order batch reads try them (session_cached,
     // session_read): the one that answered last first.
     order: List[int],
+    // Per index, whether this value opened the descriptor it holds, and how
+    // many it holds (hold_index); with_cache's copy owns none of s's.
+    mine: List[bool],
+    held: int,
     opens: int,
     reads: int,
     pushed: int,
@@ -1018,6 +1022,8 @@ pub fn session(gitdir: str) -> Session {
         cache: base_cache(),
         windows: lookup_windows(),
         order: List[int](),
+        mine: List[bool](),
+        held: 0,
         opens: 0,
         reads: 0,
         pushed: 0,
@@ -1027,6 +1033,27 @@ pub fn session(gitdir: str) -> Session {
         reserved: 0,
         window: 0,
     }
+}
+
+/// A session's batch reads (session_cached, session_read) keep open the index
+/// descriptors of the packs they try, so a later lookup there, and an entry's
+/// offset, CRC and name reads, need no open of their own: at most this many
+/// per session, well below the 256 descriptors macOS starts a process with,
+/// until session_release closes them. Any other index is opened per read.
+fn held_index_cap() -> int { 64 }
+
+fn hold_index(mut s: Session, i: int) -> () ! PackErrors {
+    if s.indexes[i].fd >= 0 || s.held >= held_index_cap() { return }
+    // A descriptor that cannot be opened now is left to the read's own open.
+    let fd = fs_open(s.paths[i]) else |_| { return }
+    let size = file_size(fd) else |_| -1
+    if size != s.indexes[i].size {
+        fs_close(fd) else |_| {}
+        return Unsupported("pack index changed")
+    }
+    s.indexes[i].fd = fd
+    s.mine[i] = true
+    s.held += 1
 }
 
 fn load_session(mut s: Session) -> () ! PackErrors {
@@ -1046,6 +1073,7 @@ fn load_session(mut s: Session) -> () ! PackErrors {
         (mut s.indexes).push(take index)
         (mut s.ends).push(end)
         (mut s.order).push(s.indexes.len - 1)
+        (mut s.mine).push(false)
     }
     s.loaded = true
 }
@@ -1055,6 +1083,10 @@ fn load_session(mut s: Session) -> () ! PackErrors {
 pub fn session_open(gitdir: str) -> Session ! PackErrors {
     var s = session(gitdir)
     load_session(mut s)?
+    // Opened outside any region, it holds its index descriptors now (at most
+    // held_index_cap), so its reads and its copies' (with_cache), immutable
+    // ones included, open no index per read until session_release.
+    for i in 0..s.indexes.len { hold_index(mut s, i)? }
     s
 }
 
@@ -1132,6 +1164,7 @@ pub fn session_cached(mut s: Session, name: str, cap: int) -> Body ! PackErrors 
     // batch reads runs of objects from a few packs.
     for k in 0..s.order.len {
         let i = s.order[k]
+        hold_index(mut s, i)?
         let slot = slot_named_cached(s.indexes[i], name, mut s.windows)?
         if slot < 0 { continue }
         var result = Body { kind: "", data: List[byte]() }
@@ -1217,12 +1250,23 @@ pub fn session_holds(s: Session, name: str) -> bool ! PackErrors {
     false
 }
 
-/// Presence in a loaded session, sharing the command's bounded index windows.
-/// No descriptors are loaded here, so callers may use this inside a region.
+/// Presence in a loaded session, sharing the command's bounded index windows,
+/// held index descriptors and pack order (hold_index, Session.order). No index
+/// is loaded here, so callers may use this inside a region.
 pub fn session_contains(mut s: Session, name: str) -> bool ! PackErrors {
     if !s.loaded { return false }
-    for i in 0..s.indexes.len {
-        if slot_named_cached(s.indexes[i], name, mut s.windows)? >= 0 { return true }
+    for k in 0..s.order.len {
+        let i = s.order[k]
+        hold_index(mut s, i)?
+        if slot_named_cached(s.indexes[i], name, mut s.windows)? >= 0 {
+            var j = k
+            while j > 0 {
+                s.order[j] = s.order[j - 1]
+                j -= 1
+            }
+            s.order[0] = i
+            return true
+        }
     }
     false
 }
@@ -1240,6 +1284,8 @@ pub fn unloaded(gitdir: str) -> Session {
         cache: no_cache(),
         windows: lookup_windows(),
         order: List[int](),
+        mine: List[bool](),
+        held: 0,
         opens: 0,
         reads: 0,
         pushed: 0,
@@ -1256,7 +1302,26 @@ pub fn unloaded(gitdir: str) -> Session {
 pub fn with_cache(s: Session) -> Session {
     var out = copy s
     out.cache = base_cache()
+    // The copy shares s's index descriptors; s alone releases them.
+    out.mine = List[bool]()
+    for _ in 0..s.mine.len { (mut out.mine).push(false) }
+    out.held = 0
     out
+}
+
+/// Close the index descriptors s's batch reads opened (hold_index). Its
+/// indexes are opened per read again until a batch read holds them anew; a
+/// copy (with_cache) closes only its own, and must not outlive its source's
+/// release.
+pub fn session_release(mut s: Session) {
+    for i in 0..s.mine.len {
+        if s.mine[i] {
+            fs_close(s.indexes[i].fd) else |_| {}
+            s.indexes[i].fd = -1
+            s.mine[i] = false
+        }
+    }
+    s.held = 0
 }
 
 /// One loaded pack's object at slot, its pack reopened and its header and
@@ -1378,6 +1443,7 @@ pub fn session_read(mut s: Session, name: str, cap: int) -> Body ! PackErrors {
     // batch reads runs of objects from a few packs.
     for k in 0..s.order.len {
         let i = s.order[k]
+        hold_index(mut s, i)?
         let slot = slot_named_cached(s.indexes[i], name, mut s.windows)?
         if slot < 0 { continue }
         var result = Body { kind: "", data: List[byte]() }
