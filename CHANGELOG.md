@@ -11,6 +11,18 @@
 - Read local time zones and identities as Git does, name directories the walk cannot open, and handle submodules and the everyday wire gaps over smart HTTP.
 - The entries below give the detail of each part of this release.
 
+### repack shows its progress
+
+- `repack -a -n`, `repack -a -d -n` and `repack -a -d -k -n` without `-q`
+  now repack and exit 0. Before, each refused with exit 2 ("repack progress
+  and empty-output policy (use -q)") and changed nothing. Their output in a
+  pipe is Git's: nothing, or `Nothing new to pack.` on stdout when no new pack
+  is written.
+- On a terminal, or with `--progress`, repack shows the shared progress
+  indicator through its phases. `-q` still silences it.
+- Every other repack refusal is unchanged: incremental selection, server-info
+  publication, `-k` without `-d` and `-A`. `gc` remains unsupported.
+
 ### probe builds outside the per-command bounds
 
 - The ancestry-reads and transition-rerun rows built their probes under the

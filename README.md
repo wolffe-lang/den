@@ -71,7 +71,7 @@ and the matching oracle builds) left the tree after commit 3281f37 and stays in 
 |---|---|
 | Objects | `init`, `hash-object`, `cat-file -p/-t/-s`, `mktree`, `commit-tree`, `mktag` |
 | Wire | `clone [-q] [--bare] URL [DIRECTORY]`; explicit `fetch -q URL SRC:DST`; configured/default `fetch [--prune]`, `fetch [-q] [-f] REMOTE REFSPEC...`, `pull` merge/rebase and `push`, `push -u`, short push destinations placed as Git places them, plain/explicit `--force-with-lease`, `--force` and `--atomic`; `ls-remote` with `--heads`/`--branches`, `--tags`, `--refs`, `--symref`, `--exit-code` and patterns; `upload-pack`, bare `receive-pack`, and one-session loopback `daemon` within the limits below |
-| Packs | `pack-objects` from stdin object IDs to `objects/pack/pack`, OFS/REF deltas or no deltas; `verify-pack [-v]`; `count-objects [-v]`; bounded `fsck --full`, with Git's author/committer diagnostics; `repack -a -n -q [-d] [-k]` and `prune-packed [-n] [-q]` within the limits below |
+| Packs | `pack-objects` from stdin object IDs to `objects/pack/pack`, OFS/REF deltas or no deltas; `verify-pack [-v]`; `count-objects [-v]`; bounded `fsck --full`, with Git's author/committer diagnostics; `repack -a -n [-q] [-d] [-k]` and `prune-packed [-n] [-q]` within the limits below |
 | Index | `write-tree` over nested index v2/v3/v4 entries; exclusive `index.lock` writes, stat fields, flags and TREE cache updates |
 | Config / ignore | `config --get`, set/`--add`/`--unset`/`--unset-all`/`--replace-all` with local/global/file destinations; bounded `remote add/remove/rename/-v/get-url/set-url` and `branch --set-upstream-to`; `check-ignore` with provenance, negation, tracked-file bypass and `--no-index` |
 | Worktree | `add` paths/directories, `-A`, `-u`, `--ignore-removal`, `-f`, `-N`, `--chmod`; `rm`, `mv` and their implemented safety/force/recursive options |
@@ -144,8 +144,8 @@ change.
 
 ### Operation progress
 
-Clone, fetch, pull, push, branch checkout/switch/reset, status and log have
-command-scoped `--progress` and `--no-progress` switches. Automatic progress
+Clone, fetch, pull, push, branch checkout/switch/reset, status, log and repack
+have command-scoped `--progress` and `--no-progress` switches. Automatic progress
 uses stderr only when stderr is a terminal; stdout remains the command's
 ordinary byte stream. `--progress` also works with redirected stderr, using
 ASCII newline records. `--no-progress` disables the indicator. The last of
@@ -169,8 +169,7 @@ den status --quiet --porcelain=v1 -z
 ```
 
 These switches do not implement unsupported operations or lift repository
-bounds. In particular, repack still requires its existing quiet form and gc
-remains unsupported. Existing warnings, errors and HTTP remote diagnostics keep
+bounds. In particular, gc remains unsupported. Existing warnings, errors and HTTP remote diagnostics keep
 their current behavior. `tools/check-progress --native` exercises policy and
 clock units, actual checked results, byte/exit parity and real terminal rows;
 without `--native` it exercises native and release tiers.
@@ -942,10 +941,14 @@ fsck fixture now requires exact parity. No M4 completion is claimed.
 
 Housekeeping separates reachable selection, pair construction, verified publication
 and removal. Roots include refs, HEAD, both reflog endpoints and the index, including
-valid cache-tree records. `repack -a -n -q -d` retires only redundant packs;
+valid cache-tree records. `repack -a -n -d` retires only redundant packs;
 if an old pack has unreachable objects outside the replacement, it refuses before
 publication. Add `-k` to retain every old packed and loose object. Incremental
-repacking, `-A`, server-info updates and nonquiet output remain named refusals.
+repacking, `-A` and server-info updates remain named refusals. Without `-q`,
+repack writes what Git writes in a pipe: nothing, or `Nothing new to pack.` on
+stdout when it writes no new pack. On a terminal, or with `--progress`, it shows
+its progress: the existing packs verified, objects counted, compressed and
+written, and the new pack verified.
 `gc` remains separate and unsupported: repack never expires reflogs, packs refs,
 prunes unique unreachable objects or writes a commit graph.
 
