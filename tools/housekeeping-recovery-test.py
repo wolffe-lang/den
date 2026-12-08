@@ -77,7 +77,7 @@ try:
  for number,(cmd,feature) in enumerate([
   (['gc'],'gc expiry'),
   (['repack','-a','-q'],'server-info'),
-  (['repack','-a','-n'],'progress and empty-output'),
+  (['repack','-a','-n','-k'],'-k without -d'),
   (['repack','-a','-n','-q','-k'],'-k without -d'),
   (['repack','-d'],'incremental selection'),
   (['repack','-A','-d','-n','-q'],'repack -A'),

@@ -446,8 +446,13 @@ fn housekeeping(args: List[str], mut observer: observe.Observer) -> int ! object
     }
     if !all { return Unsupported("repack incremental selection") }
     if !no_info { return Unsupported("repack server-info publication (use -n)") }
-    if !quiet { return Unsupported("repack progress and empty-output policy (use -q)") }
     if keep && !remove { return Unsupported("repack -k without -d") }
-    let _ = repack_observed(repo, keep, remove, "", mut observer)?
+    let written = repack_observed(repo, keep, remove, "", mut observer)?
+    // As Git's captures show: without -q, a repack that writes no new pack
+    // says so on stdout, and otherwise prints nothing there.
+    if !quiet && !written {
+        observe.clear(mut observer)
+        print("Nothing new to pack.")
+    }
     0
 }
