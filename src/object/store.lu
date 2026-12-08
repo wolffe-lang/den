@@ -175,6 +175,11 @@ pub fn reader_open(repo: repository.Repo) -> Reader ! StoreErrors {
     Reader { repo: copy repo, packs: pack.session_open(repo.gitdir)? }
 }
 
+/// Close the index descriptors a repo's packs hold, for a caller that opened
+/// them itself (opened on a repo whose packs were not opened): a copy of a
+/// caller's opened repo must not, its descriptors being the caller's.
+pub fn release_opened(mut repo: repository.Repo) { pack.session_release(mut repo.packs) }
+
 /// Close the index descriptors r's packs hold when r loaded them itself
 /// (pack.session_release); a reader sharing its repo's opened packs closes
 /// nothing. A repo's own opened packs keep theirs for the command.

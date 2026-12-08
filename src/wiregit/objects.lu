@@ -644,7 +644,9 @@ pub fn publish_received_observed(
     }
     // Each write first asks whether the object is stored already: through
     // packs opened once here, where each asked parsed every pack index again.
-    let stored = object.opened(repo)
+    // Opened here, they are released here; a caller's opened packs are its own.
+    var stored = object.opened(repo)
+    defer { if !repo.packs.loaded { object.release_opened(mut stored) } }
     // An object's diagnostic is built in its scratch region: it is copied out and
     // raised once the region is freed.
     var error_payload = "", failed = false
