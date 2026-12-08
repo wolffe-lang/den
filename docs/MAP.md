@@ -1038,8 +1038,14 @@ memory measurements.
 File reads and pack hashing use reclaimed offset windows. Ordinary index
 opening keeps the fixed header/fan-out and pack checksum only, checks framing,
 monotonic fan-out and length, and does not hash the index. Name lookup uses
-fan-out plus binary search through two reusable 64-KiB windows; CRC and offset
-fields are read by position. There is no application-sized index byte/count
+fan-out plus binary search through two reusable 1-KiB windows (whole-index
+scans use 64-KiB ones); CRC and offset fields are read by position. Batch reads
+(`session_cached`, `session_read`, `session_contains`) try packs most recently
+answering first, as Git does. A session holds at most 64 index descriptors
+(`hold_index`: `session_open` at load, batch reads as they try each pack) until
+`session_release`; every batch reader releases at the end of its scope
+(`object.release`), and a repository's opened session keeps its own for the
+command. There is no application-sized index byte/count
 cap or separate pack-count refusal. Full verification keeps compact numeric
 offset/order/depth metadata per object and borrows one index descriptor for
 the scan. Offset and slot numbers are separate full-width values.
