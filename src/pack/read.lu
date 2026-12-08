@@ -994,6 +994,9 @@ pub struct Session {
     loaded: bool,
     cache: Cache,
     windows: IndexWindows,
+    // The packs in the order batch reads try them (session_cached,
+    // session_read): the one that answered last first.
+    order: List[int],
     opens: int,
     reads: int,
     pushed: int,
@@ -1014,6 +1017,7 @@ pub fn session(gitdir: str) -> Session {
         loaded: false,
         cache: base_cache(),
         windows: lookup_windows(),
+        order: List[int](),
         opens: 0,
         reads: 0,
         pushed: 0,
@@ -1041,6 +1045,7 @@ fn load_session(mut s: Session) -> () ! PackErrors {
         // The index moves into the session: a plain push would copy it whole.
         (mut s.indexes).push(take index)
         (mut s.ends).push(end)
+        (mut s.order).push(s.indexes.len - 1)
     }
     s.loaded = true
 }
@@ -1116,12 +1121,17 @@ pub fn session_peek(s: Session, name: str, cap: int) -> Body ! PackErrors {
 /// delta chain, as a pack writer or a closure walk does, rebuilds each base
 /// once. The cache changes only bytes and ints, so a caller may read inside
 /// its own region. Bases the cache serves are not read from the pack again.
+/// Packs are tried most recently answering first (Session.order), so a name
+/// stored in several packs may be answered by any of its copies.
 pub fn session_cached(mut s: Session, name: str, cap: int) -> Body ! PackErrors {
     if !s.loaded { return read_object(s.gitdir, name, cap)? }
     // A read's diagnostic is built in candidate: it is copied out and raised
     // once the region is freed.
     var error_payload = "", failed = false
-    for i in 0..s.paths.len {
+    // Most recently answering pack first, as Git tries its packs: a walk or a
+    // batch reads runs of objects from a few packs.
+    for k in 0..s.order.len {
+        let i = s.order[k]
         let slot = slot_named_cached(s.indexes[i], name, mut s.windows)?
         if slot < 0 { continue }
         var result = Body { kind: "", data: List[byte]() }
@@ -1159,6 +1169,12 @@ pub fn session_cached(mut s: Session, name: str, cap: int) -> Body ! PackErrors 
         if result.data.len > cap {
             return Unsupported(capped(cap))
         }
+        var j = k
+        while j > 0 {
+            s.order[j] = s.order[j - 1]
+            j -= 1
+        }
+        s.order[0] = i
         return result
     }
     if failed { return Unsupported(error_payload) }
@@ -1223,6 +1239,7 @@ pub fn unloaded(gitdir: str) -> Session {
         loaded: false,
         cache: no_cache(),
         windows: lookup_windows(),
+        order: List[int](),
         opens: 0,
         reads: 0,
         pushed: 0,
@@ -1349,13 +1366,18 @@ pub fn session_prefix(s: Session, prefix_text: str) -> List[str] ! PackErrors {
     out
 }
 
-/// read_object's answer through the session's parsed indexes.
+/// read_object's answer through the session's parsed indexes, the packs tried
+/// most recently answering first (Session.order): a name stored in several
+/// packs may be answered by any of its copies.
 pub fn session_read(mut s: Session, name: str, cap: int) -> Body ! PackErrors {
     if !s.loaded { load_session(mut s)? }
     // A read's diagnostic is built in candidate: it is copied out and raised
     // once the region is freed.
     var error_payload = "", failed = false
-    for i in 0..s.paths.len {
+    // Most recently answering pack first, as Git tries its packs: a walk or a
+    // batch reads runs of objects from a few packs.
+    for k in 0..s.order.len {
+        let i = s.order[k]
         let slot = slot_named_cached(s.indexes[i], name, mut s.windows)?
         if slot < 0 { continue }
         var result = Body { kind: "", data: List[byte]() }
@@ -1393,6 +1415,12 @@ pub fn session_read(mut s: Session, name: str, cap: int) -> Body ! PackErrors {
         if result.data.len > cap {
             return Unsupported(capped(cap))
         }
+        var j = k
+        while j > 0 {
+            s.order[j] = s.order[j - 1]
+            j -= 1
+        }
+        s.order[0] = i
         return result
     }
     if failed { return Unsupported(error_payload) }
