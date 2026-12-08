@@ -97,7 +97,8 @@ fn main() -> int {
             "branch" | "tag" | "merge" | "revert" | "cherry-pick" | "rebase" => {
                 return refcmd.run(args)
             },
-            "fsck" | "count-objects" | "verify-pack" | "pack-objects" | "repack" | "prune-packed" | "gc" => {
+            "repack" => { return packcmd.run_observed(args, mut observer) },
+            "fsck" | "count-objects" | "verify-pack" | "pack-objects" | "prune-packed" | "gc" => {
                 return packcmd.run(args)
             },
             "blame" => { return blame.run(args) },
