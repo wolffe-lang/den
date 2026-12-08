@@ -6,7 +6,7 @@ use hash
 /// additionally order compact offset/slot metadata. Names and CRCs stay on disk.
 struct Index {
     path: str,
-    // Borrowed only by a scoped inspector. Stored sessions always use -1.
+    // A scoped inspector's, or one a session's batch reads hold (hold_index).
     fd: int,
     number: int,
     head: List[byte],
