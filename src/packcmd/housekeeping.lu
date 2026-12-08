@@ -3,6 +3,7 @@
 use std.fs
 use index
 use object
+use observe
 use oid
 use pack
 use refs
@@ -255,10 +256,30 @@ pub fn repack(
     remove: bool,
     fail: str,
 ) -> () ! object.StoreErrors {
+    var observer = observe.disabled()
+    let _ = repack_observed(repo, keep, remove, fail, mut observer)?
+}
+
+/// `repack` with caller-owned observation: the existing packs' objects
+/// verified, objects counted, compressed and written, and the new pack
+/// verified. True when a new pack was written.
+pub fn repack_observed(
+    repo: repository.Repo,
+    keep: bool,
+    remove: bool,
+    fail: str,
+    mut observer: observe.Observer,
+) -> bool ! object.StoreErrors {
     housekeeping_config(repo)?
     recover_repack(repo, "")?
     let items = inventory(repo)?
-    for path in items.indexes { let _ = pack.inspect(path)? }
+    var inspected = 0
+    for path in items.indexes {
+        let existing = pack.inspect(path)?
+        inspected += existing.objects.len
+        observe.event(mut observer, observe.verifying(), inspected, -1, 0)
+    }
+    observe.event(mut observer, observe.counting(), 0, -1, 0)
     var names = reachable(repo)?
     if keep {
         for name in items.packed { (mut names).push(copy name) }
@@ -274,15 +295,16 @@ pub fn repack(
             }
         }
     }
+    observe.event(mut observer, observe.counting(), names.len, -1, 0)
     if names.len == 0 {
         if remove && items.indexes.len > 0 { retire_packs(repo, "empty", items.indexes, fail)? }
-        return
+        return false
     }
     // A diagnostic built in a scratch region below is copied out of it (raised:
     // 1 Unsupported, 2 Pathspec, 3 Fatal, 4 Failure) and raised once the region
     // is freed.
     var error_payload = "", raised = 0
-    var bodies = List[pack.Body](), total = 0
+    var bodies = List[pack.Body](), total = 0, read = 0
     for name in names {
         var too_large = false
         region selected_object {
@@ -323,11 +345,19 @@ pub fn repack(
             }
         }
         if too_large { return Unsupported("repack payload limit") }
+        if raised == 0 {
+            read += 1
+            observe.event(mut observer, observe.counting(), read, names.len, 0)
+        }
     }
     if raised == 1 { return Unsupported(error_payload) }
+    observe.event(mut observer, observe.compressing(), 0, names.len, 0)
     let encoded = pack.encode(bodies, "ofs")?
+    observe.event(mut observer, observe.compressing(), names.len, names.len, 0)
     if fail == "before-publication" { return io }
+    observe.event(mut observer, observe.writing(), 0, names.len, 0)
     let name = pack.install(repo.gitdir, encoded)?
+    observe.event(mut observer, observe.writing(), names.len, names.len, 0)
     let stem = "{repo.gitdir}/objects/pack/pack-{name}"
     let checked = pack.inspect("{stem}.idx")?
     if checked.objects.len != names.len { return Unsupported("repack verification count") }
@@ -336,8 +366,9 @@ pub fn repack(
     for id in names {
         if !(verified[id] else false) { return Unsupported("repack verification identity") }
     }
+    observe.event(mut observer, observe.verifying(), checked.objects.len, names.len, 0)
     if fail == "after-publication" { return io }
-    if !remove { return }
+    if !remove { return true }
     // Retirement records and interrupted deletion recovery are a separate
     // boundary. Never retire an object outside the selected replacement here.
     for path in items.indexes {
@@ -351,6 +382,7 @@ pub fn repack(
     if fail == "before-removal" { return io }
     retire_packs(repo, name, items.indexes, fail)?
     prune_packed(repo, false)?
+    true
 }
 
 fn retire_packs(
@@ -379,7 +411,7 @@ fn retire_packs(
     recover_repack(repo, fail)?
 }
 
-fn housekeeping(args: List[str]) -> int ! object.StoreErrors {
+fn housekeeping(args: List[str], mut observer: observe.Observer) -> int ! object.StoreErrors {
     let repo = repository.discover(".")?
     if args[0] == "gc" {
         return Unsupported("gc expiry, reflog, ref-packing and commit-graph policy")
@@ -416,6 +448,6 @@ fn housekeeping(args: List[str]) -> int ! object.StoreErrors {
     if !no_info { return Unsupported("repack server-info publication (use -n)") }
     if !quiet { return Unsupported("repack progress and empty-output policy (use -q)") }
     if keep && !remove { return Unsupported("repack -k without -d") }
-    repack(repo, keep, remove, "")?
+    let _ = repack_observed(repo, keep, remove, "", mut observer)?
     0
 }

@@ -1,5 +1,6 @@
 use std.fs
 use object
+use observe
 use oid
 use pack
 use repository
@@ -228,15 +229,21 @@ fn pack_objects(args: List[str]) -> int ! object.StoreErrors {
 
 /// Process edge: unsupported policy is explicit and never mutates the store.
 pub fn run(args: List[str]) -> int {
-    dispatch(args) else |e| match e {
+    var observer = observe.disabled()
+    run_observed(args, mut observer)
+}
+
+/// `run` with caller-owned observation; only repack reports progress.
+pub fn run_observed(args: List[str], mut observer: observe.Observer) -> int {
+    dispatch(args, mut observer) else |e| match e {
         Unsupported(feature) => { eprint("den: not yet implemented: {feature} (M4, vc13)"); 2 },
         _ => { eprint("fatal: den: {e}"); 128 },
     }
 }
 
-fn dispatch(args: List[str]) -> int ! object.StoreErrors {
+fn dispatch(args: List[str], mut observer: observe.Observer) -> int ! object.StoreErrors {
     if args[0] == "repack" || args[0] == "gc" || args[0] == "prune-packed" {
-        return housekeeping(args)?
+        return housekeeping(args, mut observer)?
     }
     if args[0] == "fsck" { return fsck(args)? }
     if args[0] == "count-objects" { return count_objects(args)? }
