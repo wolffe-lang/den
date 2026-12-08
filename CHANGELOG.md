@@ -1,5 +1,19 @@
 # Changes
 
+## Unreleased
+
+### repack shows its progress
+
+- `repack -a -n`, `repack -a -d -n` and `repack -a -d -k -n` without `-q`
+  now repack and exit 0. Before, each refused with exit 2 ("repack progress
+  and empty-output policy (use -q)") and changed nothing. Their output in a
+  pipe is Git's: nothing, or `Nothing new to pack.` on stdout when no new pack
+  is written.
+- On a terminal, or with `--progress`, repack shows the shared progress
+  indicator through its phases. `-q` still silences it.
+- Every other repack refusal is unchanged: incremental selection, server-info
+  publication, `-k` without `-d` and `-A`. `gc` remains unsupported.
+
 ## 0.1.0 — 2026-12-10
 
 - First 0.1.0 preview of Git-compatible objects, local history, worktree operations and experimental transports. This is not a complete replacement for Git.
