@@ -491,9 +491,9 @@ bound returns a named failure, never an approximate result presented as exact.
 
 A bound that fetch, pull, clone, merge or checkout reaches is a fatal error that
 names the bound and its value, exit 128: `fatal: limit: more than 100000
-commits in the ancestry walk`, `fatal: limit: more than 256 packs in
-objects/pack`, `fatal: limit: more than 134217728 bytes of compared merge input
-in one tree` (den#100).
+commits in the ancestry walk`, `fatal: limit: more than 134217728 bytes of
+compared merge input in one tree` (den#100). A repository with more than 256
+packs is read, fetched into, pulled, checked out and merged as Git does.
 `tools/limit-census.py` keeps the code those commands run free of unnamed bounds.
 
 History readers never write the index, objects, refs or reflogs. Root patches
