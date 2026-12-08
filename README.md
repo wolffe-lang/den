@@ -847,8 +847,13 @@ missing-object fallback.
 
 Opening an index retains its fixed 1,032-byte header/fan-out table and the
 20-byte pack checksum, not the whole index. Name lookups binary-search the
-selected fan-out bucket through two reusable 64-KiB windows. Ordinary opening
-resolves no entry's offset and orders nothing. Full verification, or a cached
+selected fan-out bucket through two reusable 1-KiB windows; scans of a whole
+index read 64-KiB windows. A command's batch reads try the pack that answered
+most recently first, as Git does, so an object stored in more than one pack may
+be read from any of its copies. A session keeps at most 64 index descriptors
+open, until its reader releases them, so a lookup and an entry's offset, CRC
+and name reads open no file. Ordinary opening resolves no entry's offset and
+orders nothing. Full verification, or a cached
 delta read that needs a base's slot by offset, keeps compact numeric offsets
 and slot order. The radix sort uses separate full-width offsets and slots,
 not a bit-packed key that limits object count. Full inspection reuses an open
