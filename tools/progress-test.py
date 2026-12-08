@@ -10,6 +10,7 @@ import pty
 import pwd
 import re
 import selectors
+import shutil
 import signal
 import struct
 import subprocess
@@ -26,6 +27,21 @@ PHASES = (b'Preparing transfer', b'Copying objects', b'Counting objects',
 
 def progress(data):
     return b'den: ' in data and any(x in data for x in PHASES)
+
+
+# The repack's own phases: existing packs verified, objects counted, compressed, written, the new pack verified.
+REPACK_PHASES = (b'Verifying objects', b'Counting objects', b'Compressing objects', b'Writing objects')
+# The forms a non-quiet repack accepts; each also has its -q form, unchanged.
+REPACK_FORMS = (['repack', '-a', '-n'], ['repack', '-a', '-d', '-n'], ['repack', '-a', '-d', '-k', '-n'])
+
+
+def snapshot(path):
+    """Every path, mode and byte under a repository: a refusal must leave it as it was."""
+    rows = []
+    for f in sorted(path.rglob('*')):
+        data = os.readlink(f).encode() if f.is_symlink() else f.read_bytes() if f.is_file() else b''
+        rows.append((str(f.relative_to(path)), f.lstat().st_mode, hashlib.sha256(data).hexdigest()))
+    return hashlib.sha256(repr(rows).encode()).hexdigest()
 
 
 # A drawn receiving frame that already counts bytes: the transfer is live, not just announced.
@@ -399,9 +415,124 @@ class Rows:
         assert self.call(['checkout', '--no-progress', 'missing-branch'], self.source)[:2] == self.call(['checkout', '--progress', 'missing-branch'], self.source)[:2]
 
 
+    def maint(self, name, shape):
+        """An owned repository for the repack rows, built by the fixture Git."""
+        p = self.root / name
+        self.g(['init', '-q', '-b', 'main', str(p)])
+        if shape == 'empty':
+            return p
+        if shape == 'orphan':
+            self.g(['hash-object', '-w', '--stdin'], cwd=p, data=b'unreachable only\n')
+            return p
+        if shape == 'large':
+            # 1,500 incompressible 16 KiB blobs in one commit: a repack long enough to draw.
+            stream = bytearray(b'commit refs/heads/main\ncommitter Progress Fixture '
+                               b'<progress@example.invalid> 1700000000 +0000\ndata 6\nlarge\n')
+            for n in range(1500):
+                data = b''.join(hashlib.sha256(f'large {n}:{k}'.encode()).digest() for k in range(512))
+                stream.extend(f'M 100644 inline d{n // 100:02d}/f{n:04d}\ndata {len(data)}\n'.encode())
+                stream.extend(data + b'\n')
+            stream.extend(b'\ndone\n')
+            self.g(['fast-import', '--quiet'], cwd=p, data=bytes(stream))
+            return p
+        for n in range(8):
+            (p / f'f{n}').write_bytes(f'file {n}\n'.encode() * (n + 1))
+        self.g(['add', '.'], cwd=p)
+        self.g(['commit', '-q', '-m', 'loose'], cwd=p)
+        if shape in ('packed', 'mixed'):
+            self.g(['repack', '-a', '-d', '-q'], cwd=p)
+        if shape == 'mixed':
+            (p / 'later').write_bytes(b'later\n')
+            self.g(['add', 'later'], cwd=p)
+            self.g(['commit', '-q', '-m', 'later'], cwd=p)
+        return p
+
+    def copy(self, base, name):
+        p = self.root / name
+        shutil.copytree(base, p, symlinks=True)
+        return p
+
+    def objects(self, p):
+        return self.g(['cat-file', '--batch-all-objects', '--batch-check=%(objectname) %(objecttype)'], cwd=p)
+
+    def gitcall(self, argv, cwd):
+        p = subprocess.run([self.git] + argv, cwd=cwd, env=self.genv, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+        return p.returncode, p.stdout, p.stderr
+
+    def repack_parity(self):
+        for shape in ('empty', 'loose', 'packed', 'mixed', 'orphan'):
+            base = self.maint('parity-' + shape, shape)
+            for i, form in enumerate(REPACK_FORMS):
+                gp, dp = self.copy(base, f'parity-{shape}-{i}-git'), self.copy(base, f'parity-{shape}-{i}-den')
+                git = self.gitcall(form, gp)
+                den = self.call(form, dp)
+                assert den == git, (shape, form, 'exit, stdout and stderr against Git in a pipe', git, den)
+                assert self.objects(dp) == self.objects(gp), (shape, form, 'objects after the repack')
+
+    def repack_same(self):
+        base = self.maint('same-mixed', 'mixed')
+        for i, form in enumerate(REPACK_FORMS):
+            plain, quiet = self.copy(base, f'same-{i}-plain'), self.copy(base, f'same-{i}-quiet')
+            a = self.call(form, plain)
+            b = self.call(form + ['-q'], quiet)
+            assert a[0] == b[0] == 0 and a[2] == b[2] == b'', (form, a, b)
+            assert self.objects(plain) == self.objects(quiet), (form, 'objects')
+            packs = [len(list((p / '.git/objects/pack').glob('*.pack'))) for p in (plain, quiet)]
+            assert packs[0] == packs[1], (form, 'packs', packs)
+            for p in (plain, quiet):
+                self.g(['fsck', '--full', '--no-progress'], cwd=p)
+
+    def repack_terminal(self):
+        base = self.maint('terminal-large', 'large')
+        piped = self.call(['repack', '-a', '-d', '-n'], self.copy(base, 'terminal-pipe'))
+        row = self.call(['repack', '-a', '-d', '-n'], self.copy(base, 'terminal-pty'), tty=True)
+        assert piped == (0, b'', b''), ('the pipe run', piped)
+        assert row[0] == 0 and row[1] == piped[1], ('the terminal run', row[:2], row[2][-400:])
+        assert progress(row[2]) and b'\r' in row[2], ('no live repack frame on a real stderr PTY', row[2][-400:])
+        seen = sorted(x.decode() for x in REPACK_PHASES if x in row[2])
+        assert len(seen) >= 2, ('frames from fewer than two repack phases', seen, row[2][-400:])
+        tail = row[2].rstrip(b'\r').rsplit(b'\r', 1)[-1]
+        assert row[2].endswith(b'\r') and tail.strip(b' ') == b'', ('the last write does not clear the row', row[2][-200:])
+        # The captures stay as evidence; the 24 MiB repositories need not.
+        for name in ('terminal-large', 'terminal-pipe', 'terminal-pty'):
+            shutil.rmtree(self.root / name)
+
+    def repack_forced(self):
+        row = self.call(['repack', '--progress', '-a', '-d', '-n'], self.maint('forced-large', 'large'))
+        assert row[0] == 0 and row[1] == b'', (row[:2], row[2][-400:])
+        assert progress(row[2]) and b'\r' not in row[2] and b'\x1b' not in row[2], ('forced pipe records', row[2][-400:])
+        shutil.rmtree(self.root / 'forced-large')
+
+    def repack_quiet(self):
+        base = self.maint('quiet-mixed', 'mixed')
+        for tty in (False, True):
+            for flags in (['-q'], ['-q', '--progress'], ['--progress', '-q'], ['--quiet', '--progress']):
+                row = self.call(['repack'] + flags + ['-a', '-d', '-n'], self.copy(base, f'quiet-{self.serial}'), tty=tty)
+                assert row == (0, b'', b''), (flags, tty, row)
+
+    def repack_refusals(self):
+        base = self.maint('refusal-mixed', 'mixed')
+        for argv, feature in ((['repack', '-a'], b'repack server-info publication (use -n)'),
+                              (['repack', '-a', '-q'], b'repack server-info publication (use -n)'),
+                              (['repack'], b'repack incremental selection'),
+                              (['repack', '-d', '-n'], b'repack incremental selection'),
+                              (['repack', '-a', '-k', '-n', '-q'], b'repack -k without -d'),
+                              (['repack', '-A', '-d', '-n'], b'repack -A'),
+                              (['gc'], b'gc expiry, reflog, ref-packing and commit-graph policy')):
+            before = snapshot(base)
+            for tty in (False, True):
+                row = self.call(argv, base, tty=tty)
+                assert row[0] == 2 and row[1] == b'' and feature in row[2] and not progress(row[2]), (argv, tty, row)
+            assert snapshot(base) == before, (argv, 'the refusal changed the repository')
+
+
 ROWS = {'progress-bytes-exits': 'parity', 'progress-nontty-silent': 'nontty',
         'progress-auto-pty': 'terminal', 'progress-fd2-gate': 'fd2',
-        'progress-quiet-veto': 'quiet', 'progress-interrupt-pty': 'interrupt'}
+        'progress-quiet-veto': 'quiet', 'progress-interrupt-pty': 'interrupt',
+        'maint-repack-pipe-parity': 'repack_parity', 'maint-repack-same-result': 'repack_same',
+        'maint-repack-auto-pty': 'repack_terminal', 'maint-repack-force-pipe': 'repack_forced',
+        'maint-repack-quiet-veto': 'repack_quiet', 'maint-repack-refusals-kept': 'repack_refusals'}
 
 
 def main():

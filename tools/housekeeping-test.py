@@ -78,7 +78,9 @@ try:
             if packed:
                 names = git(base,'cat-file','--batch-all-objects','--batch-check=%(objectname)')
                 git(base,'pack-objects','-q','.git/objects/pack/pack',data=names)
-            for cmd in (['repack','-a','-n','-q'],['repack','-a','-d','-n','-q'],['repack','-a','-d','-k','-n','-q'],['prune-packed','-n'],['prune-packed','-q']):
+            for cmd in (['repack','-a','-n','-q'],['repack','-a','-d','-n','-q'],['repack','-a','-d','-k','-n','-q'],
+                        ['repack','-a','-n'],['repack','-a','-d','-n'],['repack','-a','-d','-k','-n'],
+                        ['prune-packed','-n'],['prune-packed','-q']):
                 label = f'{source.name}-{packed}-{len(rows)}'
                 gp,dp = root/(label+'-git'),root/(label+'-den')
                 shutil.copytree(base,gp)
