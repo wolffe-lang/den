@@ -161,7 +161,8 @@ fn changes(
         }
         var pairs = copy exact
         if pending_left && pending_right {
-            let reader = object.reader_batch(ctx.repo)
+            var reader = object.reader_batch(ctx.repo)
+            defer object.release(mut reader)
             for i in 0..left.len {
                 if !used_left[i] && left[i].mode & 0o170000 == 0o100000 {
                     left[i].data = blob(reader, before[out[sources[i]].old_at])?
@@ -320,7 +321,8 @@ fn summary_with(
     counts: bool,
 ) -> List[byte] ! CommitErrors {
     let edits = changes(ctx, before, after, true)?
-    let reader = object.reader_batch(ctx.repo)
+    var reader = object.reader_batch(ctx.repo)
+    defer object.release(mut reader)
     var files = 0, added = 0, deleted = 0
     var detail = List[byte]()
     let quote = worktree.config_bool(ctx, "core.quotepath", true)?

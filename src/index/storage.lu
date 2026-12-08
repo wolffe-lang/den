@@ -309,15 +309,16 @@ pub fn write_tree_checked(repo: repository.Repo, cap: int) -> WrittenTree ! Inde
     defer abort(mut tx)
     let assembled = build_trees(tx.value)?
     let entries = copy tx.value.entries
-    let reader = object.reader_batch(repo)
+    var reader = object.reader_batch(repo)
+    defer object.release(mut reader)
     for entry in entries {
         if entry.extended & 0x2000 != 0 { continue }
-        if entry.stat[6] != 0o160000 && !object.has_loaded(reader, entry.id)? {
+        if entry.stat[6] != 0o160000 && !object.contains(mut reader, entry.id)? {
             return WrittenTree { root: copy entry.id, missing: invalid_object_line(entry)? }
         }
     }
     for tree in assembled.objects {
-        let stored = object.write_loaded(reader, "tree", tree.data)?
+        let stored = object.write_loaded(mut reader, "tree", tree.data)?
         if !oid.equal(stored, tree.id) { return bad_oid }
     }
     tx.value = with_cache(tx.value, assembled.cache)
