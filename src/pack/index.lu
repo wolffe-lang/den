@@ -200,7 +200,7 @@ fn slot_named_cached(index: Index, name: str, mut windows: IndexWindows) -> int 
 fn slot_named_work(index: Index, name: str) -> int ! PackErrors {
     var slot = -1
 
-    var windows = index_windows()
+    var windows = lookup_windows()
     slot = slot_named_cached(index, name, mut windows)?
 
     slot

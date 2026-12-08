@@ -1,6 +1,9 @@
 // Bounded positional windows for pack-index fields. A budget selects what is
-// cached, never which indexes are accepted. Two 64-KiB buffers are reused;
-// a miss's input buffer lives only in fill's region.
+// cached, never which indexes are accepted. Two buffers of span bytes are
+// reused; a miss's input buffer lives only in fill's region. A scan reads
+// 64-KiB windows; a name lookup compares a few names of one fanout bucket in
+// each index it tries, so its windows are small: a probe reads and copies
+// about what it compares, not 64 KiB per index.
 struct IndexWindows {
     files: List[int],
     starts: List[int],
@@ -10,9 +13,14 @@ struct IndexWindows {
     reads: int,
     bytes_read: int,
     reserved: int,
+    span: int,
 }
 
-fn index_windows() -> IndexWindows {
+fn index_windows() -> IndexWindows { sized_windows(65536) }
+
+fn lookup_windows() -> IndexWindows { sized_windows(1024) }
+
+fn sized_windows(span: int) -> IndexWindows {
     var data = List[List[byte]]()
     for _ in 0..2 {
         let bytes = List[byte]()
@@ -27,6 +35,7 @@ fn index_windows() -> IndexWindows {
         reads: 0,
         bytes_read: 0,
         reserved: 0,
+        span: span,
     }
 }
 
@@ -40,7 +49,7 @@ fn index_byte(
     pos: int,
 ) -> int ! PackErrors {
     if pos < 0 || pos >= size { return Unsupported("pack index truncated") }
-    let start = pos - pos % 65536
+    let start = pos - pos % windows.span
     var slot = -1
     for i in 0..2 {
         if windows.files[i] == file && windows.starts[i] == start { slot = i; break }
@@ -52,11 +61,11 @@ fn index_byte(
         windows.files[slot] = -1
         (mut windows.data[slot]).clear()
         if windows.allocated[slot] == 0 {
-            (mut windows.data[slot]).reserve(65536)
-            windows.allocated[slot] = 65536
-            windows.reserved += 65536
+            (mut windows.data[slot]).reserve(windows.span)
+            windows.allocated[slot] = windows.span
+            windows.reserved += windows.span
         }
-        let wanted = if size - start > 65536 then 65536 else size - start
+        let wanted = if size - start > windows.span then windows.span else size - start
         while windows.data[slot].len < wanted {
             region fill {
                 let bytes = read_window(
