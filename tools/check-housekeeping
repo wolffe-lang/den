@@ -20,6 +20,7 @@ for tier in native release; do
     tools/env python3 -I tools/repack-reuse-test.py --tier "$tier"
     tools/env python3 -I tools/validator-test.py --tier "$tier"
     tools/env python3 -I tools/housekeeping-recovery-test.py --tier "$tier"
+    tools/env python3 -I tools/prune-seam-test.py --tier "$tier"
 done
 "$WOLF" conform-run src/pack_reuse_test.lu --checked --json > target/pack-reuse-checked.json
 python3 -I -c 'import json; rows=[json.loads(x) for x in open("target/pack-reuse-checked.json") if x.startswith("{")]; assert len(rows)==1 and rows[0]["verdict"]=="exit(0)",rows'
