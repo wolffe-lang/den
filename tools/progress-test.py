@@ -48,6 +48,13 @@ VERIFIED = re.compile(rb'den: \S+ Verifying objects (\d+)/\1 \(100%\)( \d+s)?')
 TINY_FILES = 9000
 COMPRESS_BOUND = 10
 COMPRESSED = re.compile(rb'den: \S+ Compressing objects (\d+)/\1 \(100%\)( \d+s)?')
+# Counting through many packs: MANY_PACKS fast-imports of MANY_FILES files of 32 hex lines, each kept as a pack of
+# its own. The counting span (from the record before the first Counting objects record, the existing packs'
+# verification, to the last Counting objects record) must take at most COUNT_BOUND times the new pack's read back
+# (the last Verifying objects N/N record minus the record before it).
+MANY_PACKS = 48
+MANY_FILES = 64
+COUNT_BOUND = 5
 
 
 def snapshot(path):
@@ -461,6 +468,22 @@ class Rows:
             stream.extend(b'\ndone\n')
             self.g(['fast-import', '--quiet'], cwd=p, data=bytes(stream))
             return p
+        if shape == 'many-packs':
+            # Each import holds fewer objects than fast-import's default unpack limit (100), so the limit is set to
+            # 0 for the import alone: git-config(1) fastimport.unpackLimit.
+            for k in range(MANY_PACKS):
+                stream = bytearray(f'commit refs/heads/main\ncommitter Progress Fixture <progress@example.invalid> '
+                                   f'{1700000000 + k} +0000\ndata 7\npack {k:02d}\n'.encode())
+                if k:
+                    stream.extend(b'from refs/heads/main^0\n')
+                for n in range(MANY_FILES):
+                    data = b''.join(hashlib.sha256(f'{k}:{n}:{j}'.encode()).hexdigest().encode() + b'\n'
+                                    for j in range(32))
+                    stream.extend(f'M 100644 inline p{k:02d}/f{n:03d}\ndata {len(data)}\n'.encode())
+                    stream.extend(data + b'\n')
+                stream.extend(b'\ndone\n')
+                self.g(['-c', 'fastimport.unpackLimit=0', 'fast-import', '--quiet'], cwd=p, data=bytes(stream))
+            return p
         if shape == 'packs':
             # One fast-import, one pack, per commit; each commit adds its files in a directory of its own, so the
             # closure walk queues each tree once and stays far below den's object and link bounds.
@@ -597,6 +620,34 @@ class Rows:
         assert len(list(packdir.glob('*.pack'))) == 1 and self.objects(p) == before, 'objects after the repack'
         self.g(['fsck', '--full', '--no-progress'], cwd=p)
 
+    def repack_count_span(self):
+        p = self.maint('count-many-packs', 'many-packs')
+        packdir = p / '.git/objects/pack'
+        assert len(list(packdir.glob('*.pack'))) == MANY_PACKS, ('fixture packs', sorted(packdir.iterdir()))
+        before = self.objects(p)
+        rc, out, lines, rest, end = self.timed(['repack', '--progress', '-a', '-d', '-n'], p)
+        assert rc == 0 and out == b'' and rest == b'', (rc, out, rest, lines[-4:])
+        counting = [i for i, (_, line) in enumerate(lines) if b' Counting objects ' in line]
+        # Counting ending inside the 100 ms refresh draws no record: then the fixture is too small for this host.
+        assert counting and counting[0] > 0 and b' Verifying objects ' in lines[counting[0] - 1][1], (
+            'no Counting objects record right after a Verifying objects record: counting drew no record, so this '
+            'fixture is too small for this host', [x for _, x in lines[:8]])
+        verified = [i for i, (_, line) in enumerate(lines) if VERIFIED.fullmatch(line)]
+        assert verified and verified[-1] > counting[-1] + 1, (
+            'no Verifying objects N/N record after the writing records', [x for _, x in lines[-6:]])
+        last = verified[-1]
+        total = int(VERIFIED.fullmatch(lines[last][1]).group(1))
+        assert total == len(before.splitlines()), ('the record does not count every object', total)
+        span = lines[counting[-1]][0] - lines[counting[0] - 1][0]
+        readback = lines[last][0] - lines[last - 1][0]
+        ratio = span / readback
+        print(f'READING maint-repack-count-span packs={MANY_PACKS} objects={total} counting_ms={span * 1000:.0f} '
+              f'readback_ms={readback * 1000:.0f} ratio={ratio:.2f} bound={COUNT_BOUND}', flush=True)
+        assert ratio <= COUNT_BOUND, (f'counting took {ratio:.1f} times the new pack\'s read back (bound '
+                                      f'{COUNT_BOUND}): {span * 1000:.0f} ms against {readback * 1000:.0f} ms')
+        assert len(list(packdir.glob('*.pack'))) == 1 and self.objects(p) == before, 'objects after the repack'
+        self.g(['fsck', '--full', '--no-progress'], cwd=p)
+
     def repack_parity(self):
         for shape in ('empty', 'loose', 'packed', 'mixed', 'orphan'):
             base = self.maint('parity-' + shape, shape)
@@ -670,7 +721,8 @@ ROWS = {'progress-bytes-exits': 'parity', 'progress-nontty-silent': 'nontty',
         'maint-repack-pipe-parity': 'repack_parity', 'maint-repack-same-result': 'repack_same',
         'maint-repack-auto-pty': 'repack_terminal', 'maint-repack-force-pipe': 'repack_forced',
         'maint-repack-quiet-veto': 'repack_quiet', 'maint-repack-refusals-kept': 'repack_refusals',
-        'maint-repack-retire-span': 'repack_retire_span', 'maint-repack-compress-span': 'repack_compress_span'}
+        'maint-repack-retire-span': 'repack_retire_span', 'maint-repack-compress-span': 'repack_compress_span',
+        'maint-repack-count-span': 'repack_count_span'}
 
 
 def main():
