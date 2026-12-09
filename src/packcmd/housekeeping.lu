@@ -327,7 +327,14 @@ pub fn repack_observed(
         observe.event(mut observer, observe.verifying(), inspected, -1, 0)
     }
     observe.event(mut observer, observe.counting(), 0, -1, 0)
-    var names = reachable(repo)?
+    // Counting reads every selected object twice, in the closure walk and
+    // for the encoder, through one session whose pack indexes are parsed
+    // here: a read finds its pack in them instead of listing objects/pack
+    // and loading each index again. The session never lists the pack this
+    // repack installs and still lists the packs it retires; a read through
+    // it that misses is answered afresh (pack.session_find).
+    let loaded = object.opened(repo)
+    var names = reachable(loaded)?
     if keep {
         for name in items.packed { (mut names).push(copy name) }
         for name in items.loose { (mut names).push(copy name) }
@@ -356,7 +363,7 @@ pub fn repack_observed(
         var too_large = false
         region selected_object {
             let value = object.read_object(
-                repo,
+                loaded,
                 oid.parse("sha1", name)?,
                 16777216,
             ) else |e| match e {
@@ -427,8 +434,11 @@ pub fn repack_observed(
         }
     }
     if fail == "before-removal" { return io }
-    retire_packs(repo, name, items.indexes, fail)?
-    prune_packed(repo, false)?
+    retire_packs(loaded, name, items.indexes, fail)?
+    // prune-packed reads each loose object's packed copy afresh
+    // (pack.read_object), never through the session loaded before install:
+    // only the new pack holds the objects that were loose.
+    prune_packed(loaded, false)?
     true
 }
 
