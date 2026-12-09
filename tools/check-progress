@@ -34,7 +34,7 @@ for tier in $tiers; do
             tools/env python3 -I tools/progress-test.py \
                 --den "$DEN_ROOT/target/$tier/den" \
                 --git "${DEN_GIT:-/usr/bin/git}" \
-                --root "$case_root/$row" --row "$row"
+                --root "$case_root/$row" --row "$row" --tier "$tier"
         done
     fi
 done

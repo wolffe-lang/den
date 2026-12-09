@@ -43,10 +43,12 @@ RETIRE_BOUND = 8
 VERIFIED = re.compile(rb'den: \S+ Verifying objects (\d+)/\1 \(100%\)( \d+s)?')
 # Compressing many small objects: TINY_FILES unique 32-byte blobs in one pack, so the encoder's fixed cost per
 # deflate call is most of its work. The compressing span (the Compressing objects N/N record minus the record before
-# it, a Counting objects record) must take at most COMPRESS_BOUND times the existing pack's verification (the
-# child's start to the first record, Verifying objects).
+# it, a Counting objects record) must take at most COMPRESS_BOUND[tier] times the existing pack's verification (the
+# child's start to the first record, Verifying objects). The release build shortens that verification about 3.5
+# times and compressing only about 2 times, so the same encoder reads about 1.7 times higher at release; each tier
+# has its own bound, about twice what that tier reads with the tables kept and about half what it read without.
 TINY_FILES = 9000
-COMPRESS_BOUND = 10
+COMPRESS_BOUND = {'native': 11, 'release': 20}
 COMPRESSED = re.compile(rb'den: \S+ Compressing objects (\d+)/\1 \(100%\)( \d+s)?')
 
 
@@ -589,11 +591,13 @@ class Rows:
         verifying = lines[0][0] - self.timed_start
         span = lines[last][0] - lines[last - 1][0]
         ratio = span / verifying
-        print(f'READING maint-repack-compress-span objects={total} verifying_ms={verifying * 1000:.0f} '
-              f'compressing_ms={span * 1000:.0f} ratio={ratio:.2f} bound={COMPRESS_BOUND}', flush=True)
-        assert ratio <= COMPRESS_BOUND, (f'compressing took {ratio:.1f} times the existing pack\'s verification '
-                                         f'(bound {COMPRESS_BOUND}): {span * 1000:.0f} ms against '
-                                         f'{verifying * 1000:.0f} ms')
+        bound = COMPRESS_BOUND[self.args.tier]
+        print(f'READING maint-repack-compress-span tier={self.args.tier} objects={total} '
+              f'verifying_ms={verifying * 1000:.0f} compressing_ms={span * 1000:.0f} ratio={ratio:.2f} '
+              f'bound={bound}', flush=True)
+        assert ratio <= bound, (f'compressing took {ratio:.1f} times the existing pack\'s verification '
+                                f'(bound {bound} at {self.args.tier}): {span * 1000:.0f} ms against '
+                                f'{verifying * 1000:.0f} ms')
         assert len(list(packdir.glob('*.pack'))) == 1 and self.objects(p) == before, 'objects after the repack'
         self.g(['fsck', '--full', '--no-progress'], cwd=p)
 
@@ -679,6 +683,7 @@ def main():
     p.add_argument('--git', default='/usr/bin/git')
     p.add_argument('--root', required=True)
     p.add_argument('--row', choices=list(ROWS), required=True)
+    p.add_argument('--tier', choices=list(COMPRESS_BOUND), required=True)
     args = p.parse_args()
     try:
         rows = Rows(args)
