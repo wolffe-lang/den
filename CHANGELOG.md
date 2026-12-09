@@ -21,6 +21,12 @@
 - If either file was removed, replaced or written since, retirement stops
   with "repack retirement replacement changed". The retirement record and
   every remaining old pack stay, as with any other interruption.
+- The check reads no bytes. A write that keeps the size and inode within one
+  tick of the file system's ctime clock after the pack was installed, or
+  decay of the stored bytes during retirement, is no longer caught before
+  the next removal. The same repack still names it when its prune-packed
+  step reads every remaining pack back whole, and ordinary reads and `fsck`
+  check every object they read.
 
 ### repack shows its progress
 
