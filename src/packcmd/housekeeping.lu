@@ -417,6 +417,7 @@ pub fn repack_observed(
     if checked.objects.len != names.len { return Unsupported("repack verification count") }
     var verified = Map[str, bool]()
     for row in checked.objects { verified[row.name] = true }
+    for row in checked.objects { let _ = pack.session_peek(loaded.packs, row.name, 16777216)? }
     for id in names {
         if !(verified[id] else false) { return Unsupported("repack verification identity") }
     }
