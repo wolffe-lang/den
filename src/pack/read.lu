@@ -778,7 +778,7 @@ fn cache_find(c: Cache, pack_no: int, offset: int) -> int {
         // The walk's path, nearest first: at most one body per chain link.
         var i = c.keys.len - 1
         while i >= 0 {
-            if c.keys[i] == cache_key(pack_no, offset) { return i }
+            if c.keys[i] == cache_key(pack_no, offset) { return -1 }
             i -= 1
         }
         return -1
