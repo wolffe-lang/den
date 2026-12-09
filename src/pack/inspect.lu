@@ -282,7 +282,7 @@ fn verify_walk(fd: int, end: int, mut index: Index, strict: bool) -> Inspection 
         i -= 1
     }
     start[0] = 0
-    var cache = held_cache(), path = List[int](), cursor = List[int]()
+    var cache = held_cache(), path = List[int](), cursor = List[int](), kept = List[List[byte]]()
     var entry_read = 0, entry_reserved = 0, entry_window = 0
     var error_payload = "", failed = false
     // Roots first; then any entry no root reached (a delta cycle), read as a
@@ -359,6 +359,7 @@ fn verify_walk(fd: int, end: int, mut index: Index, strict: bool) -> Inspection 
                         let level = path.len
                         (mut cache.keys).push(cache_key(0, offset))
                         (mut cache.kinds).push(kind_code(body.kind))
+                        (mut kept).push(copy cache.data[level])
                         (mut cache.data[level]).clear()
                         for b in body.data { (mut cache.data[level]).push(b) }
                         held = true
