@@ -200,7 +200,7 @@ def build(root, image, digest):
     argv = [engine(), 'build']
     if os.path.basename(engine()) == 'docker':
         argv.append('--progress=plain')
-    argv += ['--cpuset-cpus', os.environ.get('DEN_CPUS', '12-15'), '--label', '%s=%s' % (LABEL, digest),
+    argv += ['--add-host', 'snapshot.ubuntu.com:127.0.0.1', '--cpuset-cpus', os.environ.get('DEN_CPUS', '12-15'), '--label', '%s=%s' % (LABEL, digest),
              '-t', image, '-f', str(root / 'ci/oracle.Containerfile'), str(root / 'ci')]
     host, last = 'the package archive', 'no try made'
     for n in range(1, attempts + 1):
