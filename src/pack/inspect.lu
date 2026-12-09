@@ -139,7 +139,6 @@ pub fn inspect(path: str) -> Inspection ! PackErrors {
         io => { return io },
     }
     if failed {
-        inspect_scan(fd, end, index)?
         return Unsupported(error_payload)
     }
     if file_size(index_fd)? != index.size { return Unsupported("pack index changed") }
