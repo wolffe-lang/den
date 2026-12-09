@@ -23,6 +23,10 @@
   verify-pack goes from 49.9 to about 6.7 seconds of CPU on macOS arm64, and on
   curl's pack from 164 to about 34 seconds, with its peak from 86 to 112 MB
   (Git's is 459 MB).
+- `repack -a -d` no longer inspects its new pack a third time to learn which
+  loose objects it may remove: prune-packed takes the names the read back has
+  just verified. Each removal still reads its packed copy afresh, and
+  `prune-packed` on its own still inspects every pack first.
 
 ### probe builds outside the per-command bounds
 
