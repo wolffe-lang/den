@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Packing many small objects builds its compression tables once
+
+- The pack encoder used by `repack` and `pack-objects` deflates each object,
+  and each of up to ten candidate deltas, through one set of zlib match
+  tables kept for the whole pack. Before, every deflate built and dropped
+  two tables of 32,768 entries, which was most of the time spent compressing
+  a repository of many small objects.
+- The packs it writes are the same files as before, byte for byte.
+
 ### repack retires old packs after one read back
 
 - `repack -a -d` read the whole new pack back again before removing each old
