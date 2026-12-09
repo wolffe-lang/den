@@ -16,10 +16,8 @@ fn main() -> int {
         if data.len < 20 { eprint("pack too short"); return 1 }
         let id = oid.from_bytes("sha1", data[data.len - 20..]) else |e| { eprint("{e}"); return 1 }
         let name = oid.hex(id) else |e| { eprint("{e}"); return 1 }
-        let installed = pack.install(repo.gitdir, pack.Encoded { data: data, index: index, name: name }) else |e| {
-            eprint("{e}")
-            return 1
-        }
+        let encoded = pack.Encoded { data: data, index: index, name: name }
+        let installed = pack.install(repo.gitdir, encoded) else |e| { eprint("{e}"); return 1 }
         print(installed)
         return 0
     }
