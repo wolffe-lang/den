@@ -194,6 +194,33 @@ pub fn prune_packed(repo: repository.Repo, dry: bool) -> () ! object.StoreErrors
     }
 }
 
+/// The replacement pair's identity, as lstat answers it for its .idx and its
+/// .pack: type, size, mode, owner, group, device, inode, mtime and ctime (the
+/// words the worktree scan's stable() compares). Removing, truncating,
+/// replacing or writing either file changes it; a missing file is refused here.
+fn replacement_stamp(stem: str) -> List[int] ! object.StoreErrors {
+    var out = List[int]()
+    stamp_words(mut out, "{stem}.idx")?
+    stamp_words(mut out, "{stem}.pack")?
+    out
+}
+
+fn stamp_words(mut out: List[int], path: str) -> () ! object.StoreErrors {
+    let words = fs_lstat(path) else |e| match e {
+        not_found => { return Unsupported("repack retirement replacement changed") },
+        denied => { return denied },
+        io => { return io },
+    }
+    if words.len != 20 { return Unsupported("repack retirement replacement stat") }
+    for i in [0, 1, 4, 6, 7, 9, 10, 14, 15, 16, 17] { (mut out).push(words[i]) }
+}
+
+fn same_stamp(a: List[int], b: List[int]) -> bool {
+    if a.len != b.len { return false }
+    for i in 0..a.len { if a[i] != b[i] { return false } }
+    true
+}
+
 /// A seam for the recovery rows only: between two removals, wait for one byte
 /// (or the end) on stdin, so another process can act on the repository there.
 fn hold_between_removals() -> () ! object.StoreErrors {
@@ -222,8 +249,11 @@ pub fn recover_repack(repo: repository.Repo, fail: str) -> () ! object.StoreErro
     let name = if lines[1] == "empty" then "empty" else oid.hex(oid.parse("sha1", lines[1])?)?
     let dir = "{repo.gitdir}/objects/pack"
     let replacement = "{dir}/pack-{name}.idx"
-    var present = Map[str, bool]()
+    var present = Map[str, bool](), stamp = List[int]()
     if name != "empty" {
+        // Read back whole once. The pair's identity, taken first, stands for
+        // those bytes at every removal below; a change since then differs.
+        stamp = replacement_stamp("{dir}/pack-{name}")?
         for row in pack.inspect(replacement)?.objects { present[row.name] = true }
     }
     var old_names = List[str](), seen = Map[str, bool]()
@@ -248,7 +278,13 @@ pub fn recover_repack(repo: repository.Repo, fail: str) -> () ! object.StoreErro
     }
     for old in old_names {
         let stem = "{dir}/pack-{old}"
-        if name != "empty" { let _ = pack.inspect(replacement)? }
+        // Each removal is irreversible: the replacement must still be the pair
+        // read back above, not removed, truncated, replaced or written since.
+        if name != "empty" {
+            if !same_stamp(stamp, replacement_stamp("{dir}/pack-{name}")?) {
+                return Unsupported("repack retirement replacement changed")
+            }
+        }
         if fs.exists("{stem}.pack") { fs.remove("{stem}.pack")?; fs.sync_dir(dir)? }
         if fail == "after-pack-removal" { return io }
         if fail == "hold-after-pack-removal" { hold_between_removals()? }
