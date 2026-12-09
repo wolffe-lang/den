@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### repack retires old packs after one read back
+
+- `repack -a -d` read the whole new pack back again before removing each old
+  pack, so the silent time after its last progress record grew with the
+  number of packs times the size of the pack. It now reads the new pack back
+  once. Before each removal it checks only that the new pack and index are
+  still the files it read back (type, size, mode, owner, inode and times).
+- If either file was removed, replaced or written since, retirement stops
+  with "repack retirement replacement changed". The retirement record and
+  every remaining old pack stay, as with any other interruption.
+
 ### repack shows its progress
 
 - `repack -a -n`, `repack -a -d -n` and `repack -a -d -k -n` without `-q`
