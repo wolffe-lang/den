@@ -55,7 +55,7 @@ def auto_work_proof():
 # the repository would alter it, must stop retirement by name before the next
 # removal: the remaining old pack and the retirement record stay, and once the
 # replacement is restored a repeated repack recovers every object.
-GUARD_REFUSALS={'in-place':'pack checksum','removed':'pack missing companion'}
+GUARD_REFUSALS={'in-place':'repack retirement replacement changed','removed':'repack retirement replacement changed'}
 def guard_case(fixture,case,ids,expected):
  p=root/('guard-'+case);shutil.copytree(fixture,p);packdir=p/'.git/objects/pack'
  journal=p/'.git/objects/info/den-repack-retire'
