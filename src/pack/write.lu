@@ -82,8 +82,14 @@ fn check_output(size: int, addition: int) -> () ! PackErrors {
     if addition > 134217708 - size { return Unsupported("pack writer output limit") }
 }
 
-fn deflated(data: List[byte]) -> List[byte] ! PackErrors {
-    zlib.deflate(data, 1, 17000000) else |e| { return Unsupported("pack writer compression {e}") }
+// The match tables are encode's, kept across every object and candidate it
+// deflates: building them per call was most of compressing many small
+// objects. deflate_with returns them as it found them, and its bytes are
+// deflate's.
+fn deflated(mut t: zlib.Tables, data: List[byte]) -> List[byte] ! PackErrors {
+    zlib.deflate_with(mut t, data, 1, 17000000) else |e| {
+        return Unsupported("pack writer compression {e}")
+    }
 }
 
 /// One object the writer has placed: its name, offset and CRC32, for the
@@ -132,6 +138,7 @@ pub fn encode(bodies: List[Body], mode: str) -> Encoded ! PackErrors {
     put32(mut data, 2)
     put32(mut data, order.len)
     var entries = List[Written](), depths = List[int]()
+    var tables = zlib.tables()
     // An entry's diagnostic is built in its scratch region: it is copied out
     // and raised once the regions are freed.
     var error_payload = "", failed = false
@@ -141,7 +148,7 @@ pub fn encode(bodies: List[Body], mode: str) -> Encoded ! PackErrors {
         var record = Written { name: copy names[b], offset: offset, crc: 0 }
         region candidate {
             var encoded = entry_header(kind_number(bodies[b].kind)?, bodies[b].data.len)
-            let whole = deflated(bodies[b].data) else |e| match e {
+            let whole = deflated(mut tables, bodies[b].data) else |e| match e {
                 Unsupported(message) => {
                     error_payload = copy message
                     failed = true
@@ -176,7 +183,7 @@ pub fn encode(bodies: List[Body], mode: str) -> Encoded ! PackErrors {
                         } else {
                             append_write(mut trial, raw_id(names[a])?)
                         }
-                        let compressed = deflated(delta) else |e| match e {
+                        let compressed = deflated(mut tables, delta) else |e| match e {
                             Unsupported(message) => {
                                 error_payload = copy message
                                 failed = true
