@@ -9,8 +9,12 @@ FROM docker.io/library/ubuntu:24.04@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d
 # (Signed-By) and every package against the signed index. Every later step checks the certificate.
 # The snapshot service serves the main archive only (amd64), not ports, so the image is built for amd64, as the
 # hosted gate and the pool build it; on another architecture the build stops by name.
+# Every fetch gives up after 60 seconds without an answer and is retried three times, so a stalled archive
+# fails the build in minutes; tools/oracle-image bounds and retries the whole build, and
+# ci/oracle-packages.lock names every package the image must hold.
 ARG SNAPSHOT=20261201T000000Z
 RUN [ "$(dpkg --print-architecture)" = amd64 ] || { echo "oracle.Containerfile: amd64 only (the snapshot archive serves no ports)"; exit 1; } \
+ && printf 'Acquire::Retries "3";\nAcquire::http::Timeout "60";\nAcquire::https::Timeout "60";\n' > /etc/apt/apt.conf.d/80-den-fetch-bounds \
  && : > /etc/apt/sources.list \
  && printf 'Types: deb\nURIs: https://snapshot.ubuntu.com/ubuntu/%s/\nSuites: noble noble-updates noble-backports noble-security\nComponents: main universe restricted multiverse\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' "$SNAPSHOT" > /etc/apt/sources.list.d/ubuntu.sources \
  && apt-get -o Acquire::https::Verify-Peer=false -o Acquire::https::Verify-Host=false update \
