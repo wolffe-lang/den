@@ -1,5 +1,5 @@
 """Explicit interruption seams, foreign temporaries and independent closure client."""
-import argparse,base64,hashlib,json,os,pathlib,shutil,subprocess,time
+import argparse,base64,hashlib,json,os,pathlib,re,shutil,subprocess,time
 R=pathlib.Path(__file__).resolve().parent.parent
 G=str(next((R/'target/oracle').glob('*/root/opt/git/bin/git')))
 assert hashlib.sha256(pathlib.Path(G).read_bytes()).hexdigest()=='c4848492938c4ebfffbefe1fbbaa68b9af90c86d1f6a20e76816c5ff37fcfa60'
@@ -101,6 +101,44 @@ def guard_held(p,case,ids,expected,packdir,journal,old,argv,held):
  assert call(p,G,'cat-file','--batch',data=ids).stdout==expected
  call(p,G,'fsck','--full')
  print('RECOVERY replacement',case,'between removals: stopped by name ('+refusal+'),',len(kept),'old pack kept; restored, recovered',flush=True)
+# The hold seam is the housekeeping client's alone. In den's source every failure
+# argument of the repack entry points is "" or a forwarded fail parameter, and
+# only housekeeping.lu names the seam; the CLI repack, with a stdin that stays
+# open and silent, retires its packs and exits without waiting on it.
+SEAM_CALL=re.compile(r'\b(repack|repack_observed|retire_packs|recover_repack)\((.*)\)')
+SEAM_POSITION={'repack':3,'repack_observed':3,'retire_packs':3,'recover_repack':1}
+def seam_unreachable(fixture):
+ # Both halves run, so a break shows in each: the CLI run first, then the source.
+ problems=[]
+ p=root/'seam-unreachable';shutil.copytree(fixture,p);packdir=p/'.git/objects/pack'
+ argv=[str(C.with_name('den')),'repack','-a','-d','-n','-q']
+ cli=subprocess.Popen(argv,cwd=p,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+ status,out,err=None,b'',b''
+ try:
+  try:status=cli.wait(timeout=60)
+  except subprocess.TimeoutExpired:problems.append('the CLI repack waited 60 s on its open stdin')
+ finally:
+  if cli.poll() is None:cli.kill();cli.wait()
+  out,err=cli.stdout.read(),cli.stderr.read()
+  for s in (cli.stdin,cli.stdout,cli.stderr):s.close()
+ rows.append(dict(args=argv,case='seam-unreachable',stdout=out.hex(),stderr=err.hex(),status=status))
+ if not problems and (status,out,err)!=(0,b'',b''):problems.append(('the CLI repack',status,out,err[-400:]))
+ if not problems and (len(list(packdir.glob('*.pack')))!=1 or (p/'.git/objects/info/den-repack-retire').exists()):
+  problems.append('the CLI repack did not retire')
+ calls=[]
+ for f in sorted((R/'src').rglob('*.lu')):
+  text=f.read_text()
+  if 'hold-after-pack-removal' in text and (f!=R/'src/packcmd/housekeeping.lu' or text.count('hold-after-pack-removal')!=1):
+   problems.append((str(f.relative_to(R)),'names the hold seam',text.count('hold-after-pack-removal')))
+  for line in text.splitlines():
+   m=SEAM_CALL.search(line)
+   if not m or re.search(r'\bfn\s',line):continue
+   arguments=[x.strip() for x in m.group(2).split(',')]
+   calls.append((str(f.relative_to(R)),m.group(1),arguments[SEAM_POSITION[m.group(1)]]))
+ if not calls or not all(x[2] in ('""','fail') for x in calls):problems.append(('a failure argument that is not "" or forwarded',calls))
+ if ('src/packcmd/housekeeping.lu','repack_observed','""') not in calls:problems.append(('the CLI repack passes no seam',calls))
+ assert not problems,problems
+ print('PASS seam-unreachable the CLI retired with stdin open;',len(calls),'repack calls pass "" or forward fail',flush=True)
 try:
  if not auto_work_proof():raise SystemExit(1)
  if args.proof_only:raise SystemExit(0)
@@ -151,8 +189,11 @@ try:
  for case in GUARD_REFUSALS:
   try:guard_case(guard,case,ids,expected)
   except (AssertionError,subprocess.SubprocessError) as exc:
-   print('FAIL retire-replacement-guard',case,str(exc)[:2000],flush=True);failed.append(case)
- assert not failed,('retire-replacement-guard',failed)
- print('PASS retire-replacement-guard',' '.join(GUARD_REFUSALS),flush=True)
+   print('FAIL retire-replacement-guard',case,str(exc)[:2000],flush=True);failed.append('retire-replacement-guard')
+ if 'retire-replacement-guard' not in failed:print('PASS retire-replacement-guard',' '.join(GUARD_REFUSALS),flush=True)
+ try:seam_unreachable(guard)
+ except (AssertionError,subprocess.SubprocessError) as exc:
+  print('FAIL seam-unreachable',str(exc)[:2000],flush=True);failed.append('seam-unreachable')
+ assert not failed,failed
 finally:
  (R/'target'/('recovery-'+args.tier+'-'+args.run+'.json')).write_text(json.dumps(dict(rows=rows,refusals=refusals,states=states,contents=contents)))
