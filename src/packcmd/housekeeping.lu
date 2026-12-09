@@ -194,6 +194,16 @@ pub fn prune_packed(repo: repository.Repo, dry: bool) -> () ! object.StoreErrors
     }
 }
 
+/// A seam for the recovery rows only: between two removals, wait for one byte
+/// (or the end) on stdin, so another process can act on the repository there.
+fn hold_between_removals() -> () ! object.StoreErrors {
+    var input = fs.stdin()
+    let _ = fs.read_chunk(mut input, 1) else |e| match e {
+        eof => { return },
+        _ => { return io },
+    }
+}
+
 /// Resume only a fully framed retirement record. A validated replacement must
 /// contain every old identity; even a forged record cannot discard unique data.
 /// Missing/foreign temporary files are never swept by pattern.
@@ -241,6 +251,7 @@ pub fn recover_repack(repo: repository.Repo, fail: str) -> () ! object.StoreErro
         if name != "empty" { let _ = pack.inspect(replacement)? }
         if fs.exists("{stem}.pack") { fs.remove("{stem}.pack")?; fs.sync_dir(dir)? }
         if fail == "after-pack-removal" { return io }
+        if fail == "hold-after-pack-removal" { hold_between_removals()? }
         if fs.exists("{stem}.idx") { fs.remove("{stem}.idx")?; fs.sync_dir(dir)? }
         if fs.exists("{stem}.rev") { fs.remove("{stem}.rev")?; fs.sync_dir(dir)? }
     }

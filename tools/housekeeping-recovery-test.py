@@ -1,5 +1,5 @@
 """Explicit interruption seams, foreign temporaries and independent closure client."""
-import argparse,base64,hashlib,json,os,pathlib,shutil,subprocess
+import argparse,base64,hashlib,json,os,pathlib,shutil,subprocess,time
 R=pathlib.Path(__file__).resolve().parent.parent
 G=str(next((R/'target/oracle').glob('*/root/opt/git/bin/git')))
 assert hashlib.sha256(pathlib.Path(G).read_bytes()).hexdigest()=='c4848492938c4ebfffbefe1fbbaa68b9af90c86d1f6a20e76816c5ff37fcfa60'
@@ -51,6 +51,56 @@ def auto_work_proof():
   print('FAIL vc14-setup-no-automatic-maintenance',flush=True);return False
  print('PASS vc14-setup-no-automatic-maintenance no helper started; every snapshot path retained',flush=True)
  return True
+# The replacement pack altered between two removals, as another process acting on
+# the repository would alter it, must stop retirement by name before the next
+# removal: the remaining old pack and the retirement record stay, and once the
+# replacement is restored a repeated repack recovers every object.
+GUARD_REFUSALS={'in-place':'pack checksum','removed':'pack missing companion'}
+def guard_case(fixture,case,ids,expected):
+ p=root/('guard-'+case);shutil.copytree(fixture,p);packdir=p/'.git/objects/pack'
+ journal=p/'.git/objects/info/den-repack-retire'
+ old=sorted(x.name for x in packdir.glob('*.pack'))
+ argv=[str(C),str(p/'.git'),'repack','hold-after-pack-removal']
+ held=subprocess.Popen(argv,cwd=p,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+ try:guard_held(p,case,ids,expected,packdir,journal,old,argv,held)
+ finally:
+  if held.poll() is None:held.kill();held.wait()
+def guard_held(p,case,ids,expected,packdir,journal,old,argv,held):
+ deadline=time.monotonic()+120
+ while sum((packdir/x).exists() for x in old)==len(old):
+  assert held.poll() is None,(case,'the repack ended before its first removal',held.returncode)
+  assert time.monotonic()<deadline,(case,'no old pack removed within 120 s')
+  time.sleep(0.01)
+ gone=[x for x in old if not (packdir/x).exists()];kept=[x for x in old if (packdir/x).exists()]
+ assert len(gone)==1 and len(kept)==len(old)-1>=1 and journal.exists(),(case,gone,kept)
+ new=[x for x in packdir.glob('*.pack') if x.name not in old];assert len(new)==1,(case,new)
+ target=new[0];saved=root/('guard-'+case+'.saved');shutil.copy2(target,saved)
+ # A coarse ctime clock must tick past the replacement's own install first.
+ time.sleep(0.05)
+ st=target.stat()
+ if case=='in-place':
+  data=target.read_bytes();mid=len(data)//2
+  target.chmod(st.st_mode|0o200)
+  with open(target,'r+b') as f:f.seek(mid);f.write(bytes([data[mid]^0xff]))
+  target.chmod(st.st_mode&0o7777);os.utime(target,ns=(st.st_atime_ns,st.st_mtime_ns))
+  now=target.stat()
+  assert (now.st_ino,now.st_size,now.st_mode,now.st_mtime_ns)==(st.st_ino,st.st_size,st.st_mode,st.st_mtime_ns),(case,'not an in-place write')
+  assert now.st_ctime_ns!=st.st_ctime_ns,(case,'fixture: ctime unchanged by the write')
+ else:
+  target.unlink()
+ out,err=held.communicate(b'',timeout=120)
+ rows.append(dict(args=argv,case=case,stdout=out.hex(),stderr=err.hex(),status=held.returncode))
+ refusal=GUARD_REFUSALS[case]
+ assert held.returncode==1 and refusal.encode() in err,(case,'retirement did not stop by name',held.returncode,err[-400:])
+ assert all((packdir/x).exists() and (packdir/x).with_suffix('.idx').exists() for x in kept),(case,'a remaining old pack was removed')
+ assert journal.exists(),(case,'the retirement record was removed')
+ if target.exists():target.unlink()
+ shutil.copy2(saved,target)
+ call(p,C,p/'.git','repack','');assert not journal.exists()
+ assert not any((packdir/x).exists() for x in old),(case,'an old pack outlived recovery')
+ assert call(p,G,'cat-file','--batch',data=ids).stdout==expected
+ call(p,G,'fsck','--full')
+ print('RECOVERY replacement',case,'between removals: stopped by name ('+refusal+'),',len(kept),'old pack kept; restored, recovered',flush=True)
 try:
  if not auto_work_proof():raise SystemExit(1)
  if args.proof_only:raise SystemExit(0)
@@ -95,5 +145,14 @@ try:
  name=call(p,W,p/'.git',names,'ofs','orphan-publication').stdout.strip().decode();idx=p/'.git/objects/pack'/('pack-'+name+'.idx')
  call(p,G,'verify-pack',idx);assert call(p,G,'cat-file','--batch',data=ids).stdout==expected
  print('RECOVERY orphan publication restored through unchanged reader',flush=True)
+ guard=root/'guard-base';shutil.copytree(base,guard);call(guard,G,'repack','-d','-q')
+ assert len(list((guard/'.git/objects/pack').glob('*.pack')))==2,'guard fixture: two old packs'
+ failed=[]
+ for case in GUARD_REFUSALS:
+  try:guard_case(guard,case,ids,expected)
+  except (AssertionError,subprocess.SubprocessError) as exc:
+   print('FAIL retire-replacement-guard',case,str(exc)[:2000],flush=True);failed.append(case)
+ assert not failed,('retire-replacement-guard',failed)
+ print('PASS retire-replacement-guard',' '.join(GUARD_REFUSALS),flush=True)
 finally:
  (R/'target'/('recovery-'+args.tier+'-'+args.run+'.json')).write_text(json.dumps(dict(rows=rows,refusals=refusals,states=states,contents=contents)))
