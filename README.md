@@ -909,9 +909,10 @@ release: a 300,001-object point read held to twice Git's peak memory,
 400,001- and 600,001-object indexes, the 524,289-slot ordering boundary,
 257 packs with read/count memory comparisons, a real pack over 128 MiB, and
 entry-read work measured through the importing probe. Fixture payloads are produced in bounded batches and every result is checked
-against Git. Gate-wiring rows hold both tiers, failure propagation and fresh
-record directories. Platforms without the scale driver's address-space limit
-print explicit, unmeasured SKIPs instead of a constant-memory claim.
+against Git. Gate-wiring rows hold both tiers, failure propagation, and fresh
+record directories that another user can read. Platforms without the scale
+driver's address-space limit print explicit, unmeasured SKIPs instead of a
+constant-memory claim.
 
 A pack whose object's stream is damaged goes through every reader (received,
 installed, read, read through each session call, inspected), and a received pack
