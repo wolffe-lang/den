@@ -11,6 +11,19 @@
 - Read local time zones and identities as Git does, name directories the walk cannot open, and handle submodules and the everyday wire gaps over smart HTTP.
 - The entries below give the detail of each part of this release.
 
+### full verification rebuilds each object once
+
+- `verify-pack`, `fsck --full` and the validation every installed pack gets
+  rebuilt a delta's whole chain from its root whenever a base on it was over
+  the 16 KiB a cache slot held, and installation kept no cache at all. They now
+  walk each pack from its roots to its deltas, building every object once from
+  a base that has already passed its own checks; no unchecked body is ever used.
+  Every check, limit and error name is unchanged, and a refused pack names the
+  same first fault as before. On a generated pack of edited 150 KB files
+  verify-pack goes from 49.9 to about 6.7 seconds of CPU on macOS arm64, and on
+  curl's pack from 164 to about 34 seconds, with its peak from 86 to 112 MB
+  (Git's is 459 MB).
+
 ### probe builds outside the per-command bounds
 
 - The ancestry-reads and transition-rerun rows built their probes under the

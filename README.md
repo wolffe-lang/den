@@ -858,8 +858,14 @@ orders nothing. Full verification, or a cached
 delta read that needs a base's slot by offset, keeps compact numeric offsets
 and slot order. The radix sort uses separate full-width offsets and slots,
 not a bit-packed key that limits object count. Full inspection reuses an open
-index descriptor, bounded delta-base storage and numeric depth metadata;
-objects are visited in physical order without an insertion sort.
+index descriptor and numeric depth metadata, and reports objects in physical
+order without an insertion sort. Full verification (`verify-pack`, `fsck`, and
+the validation before a pack is installed) rebuilds each object once: it reads
+every entry's header first, then walks from each entry with no base down to its
+deltas, building a delta only from a base that has passed its own CRC, size and
+identity checks. It holds one body per level of the current chain, in buffers
+it reuses. A pack it refuses is read again in physical order (in index order for
+installation), so the first fault named is the one named before.
 
 A read reads an entry's header in one read of at most 4 KiB, then its stream in
 windows of at most a MiB, each inflated in its own region into one output list.
