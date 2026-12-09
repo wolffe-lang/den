@@ -284,6 +284,7 @@ pub fn recover_repack(repo: repository.Repo, fail: str) -> () ! object.StoreErro
             if !same_stamp(stamp, replacement_stamp("{dir}/pack-{name}")?) {
                 return Unsupported("repack retirement replacement changed")
             }
+            let _ = pack.inspect(replacement)?
         }
         if fs.exists("{stem}.pack") { fs.remove("{stem}.pack")?; fs.sync_dir(dir)? }
         if fail == "after-pack-removal" { return io }
