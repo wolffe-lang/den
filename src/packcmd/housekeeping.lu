@@ -364,7 +364,10 @@ pub fn repack(
     }
     if fail == "before-removal" { return io }
     retire_packs(repo, name, items.indexes, fail)?
-    prune_packed(repo, false)?
+    // The read back has just verified every object of the one pack left that
+    // holds them all, so prune-packed takes its names from it rather than
+    // inspecting the pack again; each removal still reads its packed copy afresh.
+    prune_present(repo, false, inventory(repo)?, verified)?
 }
 
 fn retire_packs(
