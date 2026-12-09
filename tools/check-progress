@@ -29,7 +29,7 @@ for tier in $tiers; do
         chmod 755 "$case_root"
         for row in progress-bytes-exits progress-nontty-silent progress-auto-pty progress-fd2-gate progress-quiet-veto progress-interrupt-pty \
                 maint-repack-pipe-parity maint-repack-same-result maint-repack-auto-pty maint-repack-force-pipe \
-                maint-repack-quiet-veto maint-repack-refusals-kept; do
+                maint-repack-quiet-veto maint-repack-refusals-kept maint-repack-retire-span; do
             tools/env python3 -I tools/progress-test.py \
                 --den "$DEN_ROOT/target/$tier/den" \
                 --git "${DEN_GIT:-/usr/bin/git}" \

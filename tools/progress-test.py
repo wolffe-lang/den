@@ -33,6 +33,14 @@ def progress(data):
 REPACK_PHASES = (b'Verifying objects', b'Counting objects', b'Compressing objects', b'Writing objects')
 # The forms a non-quiet repack accepts; each also has its -q form, unchanged.
 REPACK_FORMS = (['repack', '-a', '-n'], ['repack', '-a', '-d', '-n'], ['repack', '-a', '-d', '-k', '-n'])
+# Retirement after the new pack's read back: a repository in RETIRE_PACKS packs of RETIRE_FILES files each, every
+# file 32 lines of hex, so the read back is long enough to draw its own record on a fast host. Everything a
+# repack -a -d does after that record (Verifying objects N/N) must take at most RETIRE_BOUND times as long as the
+# read back itself, however many packs it retires.
+RETIRE_PACKS = 24
+RETIRE_FILES = 125
+RETIRE_BOUND = 8
+VERIFIED = re.compile(rb'den: \S+ Verifying objects (\d+)/\1 \(100%\)( \d+s)?')
 
 
 def snapshot(path):
@@ -435,6 +443,22 @@ class Rows:
             stream.extend(b'\ndone\n')
             self.g(['fast-import', '--quiet'], cwd=p, data=bytes(stream))
             return p
+        if shape == 'packs':
+            # One fast-import, one pack, per commit; each commit adds its files in a directory of its own, so the
+            # closure walk queues each tree once and stays far below den's object and link bounds.
+            for k in range(RETIRE_PACKS):
+                stream = bytearray(f'commit refs/heads/main\ncommitter Progress Fixture <progress@example.invalid> '
+                                   f'{1700000000 + k} +0000\ndata 7\npack {k:02d}\n'.encode())
+                if k:
+                    stream.extend(b'from refs/heads/main^0\n')
+                for n in range(RETIRE_FILES):
+                    data = b''.join(hashlib.sha256(f'{k}:{n}:{j}'.encode()).hexdigest().encode() + b'\n'
+                                    for j in range(32))
+                    stream.extend(f'M 100644 inline p{k:02d}/f{n:03d}\ndata {len(data)}\n'.encode())
+                    stream.extend(data + b'\n')
+                stream.extend(b'\ndone\n')
+                self.g(['fast-import', '--quiet'], cwd=p, data=bytes(stream))
+            return p
         for n in range(8):
             (p / f'f{n}').write_bytes(f'file {n}\n'.encode() * (n + 1))
         self.g(['add', '.'], cwd=p)
@@ -459,6 +483,72 @@ class Rows:
         p = subprocess.run([self.git] + argv, cwd=cwd, env=self.genv, stdin=subprocess.DEVNULL,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
         return p.returncode, p.stdout, p.stderr
+
+    def timed(self, argv, cwd):
+        """One run in a pipe, each stderr line stamped as it arrives; the end is the child's exit."""
+        self.serial += 1
+        child = subprocess.Popen([self.den] + list(map(str, argv)), cwd=cwd, env=self.env,
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        selector = selectors.DefaultSelector()
+        selector.register(child.stdout, selectors.EVENT_READ, 1)
+        selector.register(child.stderr, selectors.EVENT_READ, 2)
+        out, lines, partial = bytearray(), [], b''
+        started = time.monotonic()
+        while selector.get_map():
+            if time.monotonic() - started > 600:
+                child.kill()
+                raise AssertionError('owned command exceeded the timed deadline')
+            for key, _ in selector.select(1):
+                data = os.read(key.fileobj.fileno(), 65536)
+                now = time.monotonic()
+                if not data:
+                    selector.unregister(key.fileobj)
+                elif key.data == 1:
+                    out.extend(data)
+                else:
+                    partial += data
+                    while b'\n' in partial:
+                        line, partial = partial.split(b'\n', 1)
+                        lines.append((now, line))
+        selector.close()
+        rc = child.wait(timeout=30)
+        end = time.monotonic()
+        child.stdout.close()
+        child.stderr.close()
+        prefix = self.root / f'command-{self.serial:03d}'
+        prefix.with_suffix('.stdout').write_bytes(bytes(out))
+        prefix.with_suffix('.stderr').write_bytes(b''.join(f'{(t - started) * 1000:10.1f} '.encode() + x + b'\n'
+                                                          for t, x in lines) + partial)
+        prefix.with_suffix('.json').write_text(json.dumps(dict(argv=argv, exit=rc, timed=True,
+            end_ms=round((end - started) * 1000, 1))) + '\n')
+        return rc, bytes(out), lines, partial, end
+
+    def repack_retire_span(self):
+        p = self.maint('retire-packs', 'packs')
+        packdir = p / '.git/objects/pack'
+        assert len(list(packdir.glob('*.pack'))) == RETIRE_PACKS, ('fixture packs', sorted(packdir.iterdir()))
+        before = self.objects(p)
+        rc, out, lines, rest, end = self.timed(['repack', '--progress', '-a', '-d', '-n'], p)
+        assert rc == 0 and out == b'' and rest == b'', (rc, out, rest, lines[-4:])
+        verified = [i for i, (_, line) in enumerate(lines) if VERIFIED.fullmatch(line)]
+        # The read back's own span runs from the record before its own: Writing objects, or Compressing objects
+        # when writing ended inside the 100 ms refresh. Either way the span is at least the read back.
+        assert verified and verified[-1] > 0 and any(
+            x in lines[verified[-1] - 1][1] for x in (b' Writing objects ', b' Compressing objects ')), (
+            'no Verifying objects N/N record after the writing records: a read back under the 100 ms refresh '
+            'draws none, so this fixture is too small for this host', [x for _, x in lines[-6:]])
+        last = verified[-1]
+        total = int(VERIFIED.fullmatch(lines[last][1]).group(1))
+        assert total == len(before.splitlines()), ('the record does not count every object', total)
+        span = lines[last][0] - lines[last - 1][0]
+        tail = end - lines[last][0]
+        ratio = tail / span
+        print(f'READING maint-repack-retire-span packs={RETIRE_PACKS} objects={total} span_ms={span * 1000:.0f} '
+              f'tail_ms={tail * 1000:.0f} ratio={ratio:.2f} bound={RETIRE_BOUND}', flush=True)
+        assert ratio <= RETIRE_BOUND, (f'retirement took {ratio:.1f} times the new pack\'s read back '
+                                       f'(bound {RETIRE_BOUND}): {tail * 1000:.0f} ms after it, {span * 1000:.0f} ms')
+        assert len(list(packdir.glob('*.pack'))) == 1 and self.objects(p) == before, 'objects after the repack'
+        self.g(['fsck', '--full', '--no-progress'], cwd=p)
 
     def repack_parity(self):
         for shape in ('empty', 'loose', 'packed', 'mixed', 'orphan'):
@@ -532,7 +622,8 @@ ROWS = {'progress-bytes-exits': 'parity', 'progress-nontty-silent': 'nontty',
         'progress-quiet-veto': 'quiet', 'progress-interrupt-pty': 'interrupt',
         'maint-repack-pipe-parity': 'repack_parity', 'maint-repack-same-result': 'repack_same',
         'maint-repack-auto-pty': 'repack_terminal', 'maint-repack-force-pipe': 'repack_forced',
-        'maint-repack-quiet-veto': 'repack_quiet', 'maint-repack-refusals-kept': 'repack_refusals'}
+        'maint-repack-quiet-veto': 'repack_quiet', 'maint-repack-refusals-kept': 'repack_refusals',
+        'maint-repack-retire-span': 'repack_retire_span'}
 
 
 def main():
