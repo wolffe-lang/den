@@ -8,6 +8,8 @@ cd "$DEN_ROOT"
 mkdir -p target/runs/vc09-evidence
 trap 'status=$?; python3 -I tools/collect-pack-evidence.py; exit "$status"' EXIT
 wiring=$(mktemp -d "$DEN_ROOT/target/runs/index-window-wiring.XXXXXX")
+# mktemp -d makes it 0700; the rows' runs are evidence another user must read.
+chmod 755 "$wiring"
 python3 -I tools/index-window-gate-test.py --out "$wiring/rows"
 scale_skips=0
 if [ "$(uname -s)" = Linux ]; then
@@ -22,6 +24,7 @@ for tier in native release; do
     tools/env python3 -I tools/pack-test.py --tier "$tier"
     if [ "$(uname -s)" = Linux ]; then
         take=$(mktemp -d "$DEN_ROOT/target/runs/index-window-$tier.XXXXXX")
+        chmod 755 "$take"
         tools/env python3 -I tools/index-window-test.py \
             --den "$DEN_ROOT/target/$tier/den" --git "$DEN_GIT" \
             --parent "$DEN_ROOT/target/index-window-parent" --out "$take/rows"
