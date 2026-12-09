@@ -1,0 +1,322 @@
+#!/usr/bin/env python3
+"""tools/oracle-image: make the oracle image every Linux gate leaf runs in
+available, held to the repository's record of it.
+
+The image is built from ci/oracle.Containerfile, whose packages come from
+Ubuntu's snapshot archive. Its tag is its recipe: the first 16 hex digits of
+a SHA-256 over everything that decides its contents (the Containerfile, every
+file it copies in, and this builder), so an image built from any other recipe
+has another name and is never taken for this one.
+
+    tools/oracle-image [--cache DIR]   restore DIR/oracle-image.tar, or build
+                                       within bounds and save it there
+    tools/oracle-image --tag           print the image's name
+    tools/oracle-image --recipe        print the recipe's full SHA-256
+    tools/oracle-image --write-lock    build if needed, then write the lock
+
+Order: an image already present under the tag; else the archive in DIR,
+loaded and accepted only if it holds the tag (an archive from another recipe
+is refused); else a build. Whichever it is, its installed packages are
+diffed against ci/oracle-packages.lock before this exits 0. A restored image
+that differs is refused and rebuilt; a built one that differs fails by name.
+
+A build is bounded: DEN_ORACLE_ATTEMPTS tries (3) of DEN_ORACLE_ATTEMPT_SECONDS
+(1200) each, with DEN_ORACLE_PAUSES between them ("30 60"). Only a failure to
+fetch from the package archive is retried. When every try fails that way it
+prints FETCH-FAILURE naming the archive and exits 75: no gate leaf has run, and
+it is not a verdict on the code. Any other build failure exits 1 at once.
+
+The engine is $DEN_ENGINE (default podman) and the CPUs $DEN_CPUS (default
+12-15), as tools/in-container's.
+"""
+import argparse
+import difflib
+import hashlib
+import os
+import pathlib
+import platform
+import re
+import shlex
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+SELF = pathlib.Path(__file__).resolve()
+NAME = 'localhost/den-oracle'
+LABEL = 'den.oracle.recipe'
+FETCH_EXIT = 75
+# A line of build output that says a package fetch failed, and the host it names.
+FETCH_LINE = re.compile(r'(Err:\d+|Failed to fetch|Unable to fetch|Could not (connect|resolve)|'
+                        r'Connection (timed out|failed|refused)|Temporary failure resolving|'
+                        r'\b5\d\d\s+(Service|Bad|Internal|Gateway))')
+HOST = re.compile(r'https?://([A-Za-z0-9.-]+)')
+QUERY = ['dpkg-query', '-W', '-f', '${db:Status-Status} ${binary:Package}\\t${Version}\\n']
+
+
+def say(*words):
+    print('oracle-image:', *words, flush=True)
+
+
+def bounds():
+    attempts = int(os.environ.get('DEN_ORACLE_ATTEMPTS', '3'))
+    seconds = int(os.environ.get('DEN_ORACLE_ATTEMPT_SECONDS', '1200'))
+    pauses = [int(p) for p in os.environ.get('DEN_ORACLE_PAUSES', '30 60').split()]
+    if attempts < 1 or seconds < 1 or any(p < 0 for p in pauses):
+        raise SystemExit('oracle-image: bounds must be positive')
+    return attempts, seconds, pauses
+
+
+def pause_after(pauses, n):
+    """The pause after try n (1-based): the list's n-th, its last when shorter, none when empty."""
+    return pauses[min(n - 1, len(pauses) - 1)] if pauses else 0
+
+
+def worst_case():
+    attempts, seconds, pauses = bounds()
+    return attempts * seconds + sum(pause_after(pauses, n) for n in range(1, attempts))
+
+
+def recipe_inputs(root):
+    """(name, bytes) for every input that decides the image's contents."""
+    containerfile = root / 'ci/oracle.Containerfile'
+    context = containerfile.parent
+    text = containerfile.read_text()
+    inputs = [('ci/oracle.Containerfile', text.encode())]
+    for line in text.replace('\\\n', ' ').splitlines():
+        words = shlex.split(line, comments=True) if line.strip() else []
+        if not words or words[0].upper() not in ('COPY', 'ADD'):
+            continue
+        sources = [w for w in words[1:] if not w.startswith('--')][:-1]
+        for source in sources:
+            if re.match(r'https?://', source):
+                inputs.append(('url ' + source, source.encode()))
+                continue
+            found = sorted(p for p in context.glob(source) if p.is_file())
+            if not found:
+                raise SystemExit('oracle-image: REFUSED: the Containerfile copies in %s, which is not in %s'
+                                 % (source, context.relative_to(root)))
+            inputs += [(str(p.relative_to(root)), p.read_bytes()) for p in found]
+    inputs.append(('tools/oracle-image', SELF.read_bytes()))
+    inputs.append(('machine', platform.machine().encode()))
+    return inputs
+
+
+def recipe(root):
+    h = hashlib.sha256(b'den oracle recipe 1\n')
+    for name, data in recipe_inputs(root):
+        h.update(b'%d %s\n' % (len(data), name.encode()))
+        h.update(data)
+    return h.hexdigest()
+
+
+def tag(root):
+    return '%s:%s' % (NAME, recipe(root)[:16])
+
+
+def engine():
+    return os.environ.get('DEN_ENGINE', 'podman')
+
+
+def present(image):
+    return subprocess.run([engine(), 'image', 'inspect', image], stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL).returncode == 0
+
+
+def installed(image):
+    out = subprocess.run([engine(), 'run', '--rm', '--network', 'none', image] + QUERY,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    if out.returncode != 0:
+        raise SystemExit('oracle-image: FAIL oracle-image-lock: dpkg-query in %s exited %d: %s'
+                         % (image, out.returncode, out.stderr.strip()[-300:]))
+    rows = [line.split(' ', 1)[1] for line in out.stdout.splitlines() if line.startswith('installed ')]
+    return sorted(rows)
+
+
+def locked(root):
+    path = root / 'ci/oracle-packages.lock'
+    if not path.is_file():
+        return None
+    return sorted(line for line in path.read_text().splitlines() if line and not line.startswith('#'))
+
+
+def lock_differs(root, image):
+    """None when the image's installed packages are the lock's; else the diff's lines."""
+    want = locked(root)
+    if want is None:
+        return ['ci/oracle-packages.lock is missing (tools/oracle-image --write-lock writes it)']
+    have = installed(image)
+    if have == want:
+        return None
+    diff = list(difflib.unified_diff(want, have, 'ci/oracle-packages.lock', image, lineterm='', n=0))
+    return diff or ['the lists differ in order only']
+
+
+def one_try(argv, seconds):
+    """Run one build, its output passed through; end it at `seconds`. Returns
+    (exit status or None when ended, the last fetch-failure line, the last host named)."""
+    proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                            errors='replace', start_new_session=True)
+    seen = {'fetch': None, 'host': None}
+
+    def pump():
+        for line in proc.stdout:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+            m = HOST.search(line)
+            if m:
+                seen['host'] = m.group(1)
+            if FETCH_LINE.search(line):
+                seen['fetch'] = line.strip()
+
+    reader = threading.Thread(target=pump, daemon=True)
+    reader.start()
+    try:
+        status = proc.wait(timeout=seconds)
+    except subprocess.TimeoutExpired:
+        status = None
+        for sig, grace in ((signal.SIGTERM, 30), (signal.SIGKILL, 30)):
+            try:
+                os.killpg(proc.pid, sig)
+            except ProcessLookupError:
+                break
+            try:
+                proc.wait(timeout=grace)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+    reader.join(timeout=30)
+    return status, seen['fetch'], seen['host']
+
+
+def build(root, image, digest):
+    attempts, seconds, pauses = bounds()
+    argv = [engine(), 'build']
+    if os.path.basename(engine()) == 'docker':
+        argv.append('--progress=plain')
+    argv += ['--cpuset-cpus', os.environ.get('DEN_CPUS', '12-15'), '--label', '%s=%s' % (LABEL, digest),
+             '-t', image, '-f', str(root / 'ci/oracle.Containerfile'), str(root / 'ci')]
+    host, last = 'the package archive', 'no try made'
+    for n in range(1, attempts + 1):
+        say('building %s, try %d of %d, bounded at %d s' % (image, n, attempts, seconds))
+        started = time.monotonic()
+        status, fetch, seen = one_try(argv, seconds)
+        if fetch and HOST.search(fetch):
+            host = HOST.search(fetch).group(1)
+        elif seen:
+            host = seen
+        if status == 0:
+            say('built %s in %d s' % (image, time.monotonic() - started))
+            return 0
+        if status is None:
+            last = 'no end within %d s, the last address %s' % (seconds, host)
+        elif fetch:
+            last = '%s (build exit %d)' % (fetch, status)
+        else:
+            say('FAIL oracle-image: the build exited %d and no package fetch failed: not retried' % status)
+            return 1
+        if n < attempts:
+            pause = pause_after(pauses, n)
+            say('try %d of %d failed to fetch: %s; the next in %d s' % (n, attempts, last, pause))
+            time.sleep(pause)
+    print('::error title=Package archive fetch failure::%s did not answer after %d bounded tries; '
+          'no gate leaf ran.' % (host, attempts), flush=True)
+    say('FETCH-FAILURE %s did not answer after %d tries of %d s: %s. This is a fetch failure, '
+        'not a gate verdict: no gate leaf ran.' % (host, attempts, seconds, last))
+    return FETCH_EXIT
+
+
+def restore(cache, image):
+    """Load the cached archive. True only when it holds this recipe's image."""
+    saved = cache / 'oracle-image.tar'
+    if not saved.is_file():
+        return False
+    loaded = subprocess.run([engine(), 'load', '-i', str(saved)], stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True)
+    sys.stdout.write(loaded.stdout)
+    ok = loaded.returncode == 0 and present(image)
+    saved.unlink()
+    if not ok:
+        say('REFUSED the cached archive: it does not hold %s (another recipe\'s image, or unreadable); '
+            'building instead' % image)
+    return ok
+
+
+def save(cache, image):
+    cache.mkdir(parents=True, exist_ok=True)
+    partial = cache / 'oracle-image.tar.partial'
+    if subprocess.run([engine(), 'save', '-o', str(partial), image]).returncode != 0:
+        partial.unlink(missing_ok=True)
+        say('saving %s failed; the next run builds again' % image)
+        return
+    os.replace(partial, cache / 'oracle-image.tar')
+    say('saved %s for the cache' % image)
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument('--root', type=pathlib.Path, default=ROOT)
+    p.add_argument('--cache', type=pathlib.Path)
+    p.add_argument('--tag', action='store_true')
+    p.add_argument('--recipe', action='store_true')
+    p.add_argument('--bounds', action='store_true')
+    p.add_argument('--write-lock', action='store_true')
+    a = p.parse_args()
+    root = a.root.resolve()
+    if a.recipe:
+        print(recipe(root))
+        return 0
+    if a.tag:
+        print(tag(root))
+        return 0
+    if a.bounds:
+        attempts, seconds, pauses = bounds()
+        print('attempts=%d seconds=%d pauses=%s worst=%d' % (attempts, seconds, ','.join(map(str, pauses)), worst_case()))
+        return 0
+    digest = recipe(root)
+    image = '%s:%s' % (NAME, digest[:16])
+    source = 'present'
+    if not present(image):
+        source = 'cache' if a.cache and restore(a.cache, image) else 'build'
+        if source == 'build':
+            status = build(root, image, digest)
+            if status:
+                return status
+    if a.write_lock:
+        rows = installed(image)
+        header = ('# The oracle image\'s installed packages (dpkg-query: binary package, version), one a line.\n'
+                  '# tools/oracle-image holds every restored or built image to this list before a gate leaf runs.\n'
+                  '# Written by `tools/oracle-image --write-lock` when the snapshot or the package list moves.\n')
+        (root / 'ci/oracle-packages.lock').write_text(header + ''.join(r + '\n' for r in rows))
+        say('wrote ci/oracle-packages.lock from %s (%d packages)' % (image, len(rows)))
+        return 0
+    diff = lock_differs(root, image)
+    if diff and source != 'build':
+        say('REFUSED the %s image %s: its packages are not the lock\'s; building instead' % (source, image))
+        for line in diff[:40]:
+            print('  ' + line, flush=True)
+        subprocess.run([engine(), 'image', 'rm', '-f', image], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        source = 'build'
+        status = build(root, image, digest)
+        if status:
+            return status
+        diff = lock_differs(root, image)
+    if diff:
+        say('FAIL oracle-image-lock: %s does not install the packages ci/oracle-packages.lock names' % image)
+        for line in diff[:200]:
+            print('  ' + line, flush=True)
+        return 1
+    say('%s (%s) holds the %d packages of ci/oracle-packages.lock' % (image, source, len(locked(root))))
+    if a.cache and source == 'build':
+        save(a.cache, image)
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        raise SystemExit(main())
+    except OSError as error:
+        print('oracle-image: FAIL oracle-image: %s' % error, flush=True)
+        raise SystemExit(1)
