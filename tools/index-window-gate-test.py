@@ -109,6 +109,22 @@ def main():
                    exits=[run.returncode for run in runs], tiers=tiers)
         rows.append(row)
         print(('PASS ' if ok else 'FAIL ') + row['name'], flush=True)
+    # The gate's run directories are evidence another user uploads: every directory
+    # it made under target/runs must carry the others' read and search bits, as the
+    # evidence-modes leaf requires of the whole upload.
+    private = []
+    for name in ('both-tiers', 'native-failure', 'release-failure', 'unmeasured'):
+        runs = args.out / name / 'target/runs'
+        paths = [runs] + sorted(runs.rglob('*')) if runs.is_dir() else []
+        for path in paths:
+            mode = path.lstat().st_mode
+            if path.is_dir() and not path.is_symlink() and mode & 0o005 != 0o005:
+                private.append(f'{path.relative_to(args.out).as_posix()}/ mode={mode & 0o7777:04o}')
+    row = dict(name='index-window-gate-readable-runs', passed=not private, private=private)
+    rows.append(row)
+    print(('PASS ' if not private else 'FAIL ') + row['name'], flush=True)
+    for line in private:
+        print('  private ' + line, flush=True)
     (args.out / 'results.json').write_text(json.dumps(rows, indent=2) + '\n')
     return int(any(not row['passed'] for row in rows))
 
