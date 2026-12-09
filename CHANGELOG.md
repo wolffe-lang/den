@@ -9,6 +9,10 @@
 - Reading the index of a large tree takes near-linear time, adding thousands of files is held to Git's index and a memory bound, and change summaries count lines with no bound on differing lines.
 - Follow symbolic links in pulls, read clones Git made, pull a week's work, and end a fetch from a remote that stops sending with a named line (30 seconds without pack data, 120 before the first byte).
 - Read local time zones and identities as Git does, name directories the walk cannot open, and handle submodules and the everyday wire gaps over smart HTTP.
+- `fsck` names a damaged, malformed or wrong-type object in Git's words, and exits as Git's does.
+- Abbreviated object names start at Git's length (`core.abbrev` unset or `auto`) and grow until they are unique.
+- A merge, checkout, switch, cherry-pick or `reset --hard` runs every check before its first write: it refuses as Git refuses, or completes, and never leaves the work tree half moved.
+- Built with wolf 0.2.44 and lupin 0.1.63, pinned by digest in `wolf-toolchain.toml`.
 - The entries below give the detail of each part of this release.
 
 ### probe builds outside the per-command bounds
