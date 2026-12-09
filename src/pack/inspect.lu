@@ -108,36 +108,317 @@ fn entry_meta(
 /// Inspect a named idx and validate every canonical body, even when loose copies
 /// exist. Returned rows are in physical pack order, not object-name order.
 /// verify-pack's and fsck's: every index entry is checked first (load_index).
+/// Each object is rebuilt once, from a parent whose own checks it already
+/// passed (verify_walk). A pack the walk refuses is scanned again in offset
+/// order (inspect_scan), so the failure named is the first one in the pack, as before.
 pub fn inspect(path: str) -> Inspection ! PackErrors {
     let index_fd = fs_open(path)?
     defer fs_close(index_fd) else |_| {}
-    let index = load_index_at(path, index_fd)?
+    var index = load_index_at(path, index_fd)?
     if !path.ends_with(".idx") { return Unsupported("pack index pathname") }
     let fd = open_pack("{path[0..path.len - 4]}.pack")?
     defer fs_close(fd) else |_| {}
     let end = verify(fd, index)?
-    var objects = List[PackedEntry](), cache = inspection_cache(), depths = List[int]()
-    (mut objects).reserve(index.count)
+    var error_payload = "", failed = false
+    var result = verify_walk(fd, end, mut index, true) else |e| match e {
+        Unsupported(message) => {
+            error_payload = copy message
+            failed = true
+            Inspection {
+                objects: List[PackedEntry](),
+                bytes: 0,
+                entry_read: 0,
+                entry_reserved: 0,
+                entry_window: 0,
+            }
+        },
+        not_found => { return not_found },
+        denied => { return denied },
+        io => { return io },
+    }
+    if failed {
+        inspect_scan(fd, end, index)?
+        return Unsupported(error_payload)
+    }
+    if file_size(index_fd)? != index.size { return Unsupported("pack index changed") }
+    result.bytes = end + 20
+    result
+}
+
+/// An entry's declared size and its base's slot, from its header alone: -1 for a
+/// whole object, -2 when the header does not name a base in this pack (the
+/// walk then reads it as a root, and unpack refuses it by name).
+fn entry_link(fd: int, end: int, index: Index, offset: int, next: int) -> (int, int) {
+    let bytes = range_bytes(fd, offset, if next - offset > 40 then 40 else next - offset) else |_| {
+        return (0, -2)
+    }
+    if bytes.len == 0 { return (0, -2) }
+    var b = bytes[0] as int, pos = 1, size = b & 15, scale = 16
+    let kind = b >> 4 & 7
+    while b >= 128 {
+        if pos >= bytes.len || scale > 4398046511104 { return (0, -2) }
+        b = bytes[pos] as int
+        pos += 1
+        size += (b & 127) * scale
+        scale *= 128
+    }
+    if kind == 6 {
+        if pos >= bytes.len { return (size, -2) }
+        b = bytes[pos] as int
+        pos += 1
+        var distance = b & 127
+        while b >= 128 {
+            if pos >= bytes.len || distance >= offset / 128 { return (size, -2) }
+            b = bytes[pos] as int
+            pos += 1
+            distance = (distance + 1) * 128 + (b & 127)
+        }
+        if distance <= 0 || distance > offset - 12 { return (size, -2) }
+        let base = slot_at(index, offset - distance)
+        return (size, if base < 0 then -2 else base)
+    }
+    if kind == 7 {
+        if bytes.len - pos < 20 { return (size, -2) }
+        let id = oid.from_bytes("sha1", bytes[pos..pos + 20]) else |_| { return (size, -2) }
+        let base = slot_named(index, oid.hex(id) else "") else |_| { return (size, -2) }
+        return (size, if base < 0 then -2 else base)
+    }
+    (size, -1)
+}
+
+/// Full verification, each object rebuilt once. Pass 1 reads every entry's
+/// header in offset order for its base. Pass 2 starts at each entry that has no
+/// base in the pack, in offset order, and walks down to its deltas, each in
+/// offset order: every entry is read by unpack with every check it makes (its
+/// CRC, zlib's checks, its size, its span, its identity), and a delta is built
+/// only from the body of its base on the walk's held path (a held Cache), pushed
+/// there after that base's own checks passed. So no body is used that has not
+/// been checked, and the walk holds at most one chain's bodies. An entry no root
+/// reaches (a delta cycle) is read last, as a root, and refused by name. Rows
+/// come back in offset order, as the scan's did. strict is inspection's form
+/// (verify-pack, fsck): its rows, and the checks only inspection made before the
+/// walk (each stream ends where the next entry starts; no entry header over
+/// 16 MiB). Validation before install (strict false) makes the checks it made.
+fn verify_walk(fd: int, end: int, mut index: Index, strict: bool) -> Inspection ! PackErrors {
+    order(mut index)?
+    let count = index.by_offset.len
+    var parent = List[int](), done = List[bool](), objects = List[PackedEntry]()
+    (mut parent).reserve(count)
+    (mut done).reserve(count)
+    for _ in 0..count {
+        (mut parent).push(-1)
+        (mut done).push(false)
+    }
+    if strict { (mut objects).reserve(count) }
+    // Headers in blocks of 4,096 entries, each block's header bytes freed with
+    // its region; sizes kept for the rows.
+    var sizes = List[int]()
+    if strict { (mut sizes).reserve(count) }
+    var block = 0
+    while block < count {
+        let last = if block + 4096 < count then block + 4096 else count
+        region header_read {
+            for k in block..last {
+                let slot = index.by_offset[k]
+                let offset = index.offsets[slot]
+                let (size, base) = entry_link(
+                    fd,
+                    end,
+                    index,
+                    offset,
+                    next_offset(index, offset, end),
+                )
+                parent[slot] = base
+                if strict { (mut sizes).push(size) }
+            }
+        }
+        block = last
+    }
+    var k = 0
+    for slot in index.by_offset {
+        let offset = index.offsets[slot]
+        let next = next_offset(index, offset, end)
+        let size = if strict then sizes[k] else 0
+        k += 1
+        if strict && size > 16777216 {
+            return Unsupported("limit: a pack object larger than 16777216 bytes")
+        }
+        if strict {
+            (mut objects).push(PackedEntry {
+                name: name_hex(index, slot)?,
+                kind: "",
+                size: size,
+                stored: next - offset,
+                offset: offset,
+                depth: 0,
+                base: "",
+            })
+        }
+    }
+    // Each base's deltas, in offset order: start[s] to start[s + 1] in kids.
+    var start = List[int](), kids = List[int]()
+    (mut start).reserve(count + 1)
+    for _ in 0..count + 1 { (mut start).push(0) }
+    for slot in 0..count {
+        if parent[slot] >= 0 { start[parent[slot] + 1] += 1 }
+    }
+    for i in 1..count + 1 { start[i] += start[i - 1] }
+    (mut kids).reserve(start[count])
+    for _ in 0..start[count] { (mut kids).push(-1) }
+    // Fill each range by advancing its start, then move the starts back.
+    for slot in index.by_offset {
+        let base = parent[slot]
+        if base >= 0 {
+            kids[start[base]] = slot
+            start[base] += 1
+        }
+    }
+    var i = count
+    while i > 0 {
+        start[i] = start[i - 1]
+        i -= 1
+    }
+    start[0] = 0
+    var cache = held_cache(), path = List[int](), cursor = List[int]()
+    var entry_read = 0, entry_reserved = 0, entry_window = 0
+    var error_payload = "", failed = false
+    // Roots first; then any entry no root reached (a delta cycle), read as a
+    // root and refused by name.
+    for sweep in 0..2 {
+        for root in index.by_offset {
+            if done[root] || sweep == 0 && parent[root] >= 0 { continue }
+            var node = root
+            while true {
+                if path.len > 64 { return Unsupported("limit: a delta chain deeper than 64") }
+                var read_n = 0, reserved_n = 0, window_n = 0, held = false
+                region object_check {
+                    var seen = Map[int, bool](), total = 0, span_n = 0
+                    let body = unpack(
+                        fd,
+                        end,
+                        index,
+                        node,
+                        mut seen,
+                        mut total,
+                        mut read_n,
+                        mut reserved_n,
+                        mut window_n,
+                        mut span_n,
+                        0,
+                        mut cache,
+                        0,
+                        0,
+                    ) else |e| match e {
+                        Unsupported(message) => {
+                            error_payload = copy message
+                            failed = true
+                            break
+                        },
+                        not_found => { return not_found },
+                        denied => { return denied },
+                        io => { return io },
+                    }
+                    let offset = index.offsets[node]
+                    if strict && span_n != next_offset(index, offset, end) - offset {
+                        error_payload = "pack entry size or trailing bytes"
+                        failed = true
+                        break
+                    }
+                    if strict {
+                        let at = offset_rank(index, offset)
+                        objects[at].kind = copy body.kind
+                        if path.len > 0 {
+                            objects[at].depth = path.len
+                            let base_name = name_hex(index, path[path.len - 1])?
+                            objects[at].base = copy base_name
+                        } else if parent[node] != -1 {
+                            // A delta read as a root (the sweep): its row as the scan gave it.
+                            var depths = List[int]()
+                            for _ in 0..count { (mut depths).push(-1) }
+                            let (_, _, base, depth) = entry_meta(
+                                fd,
+                                end,
+                                index,
+                                node,
+                                mut depths,
+                                cache,
+                                0,
+                            )?
+                            objects[at].base = copy base
+                            objects[at].depth = depth
+                        }
+                    }
+                    if start[node + 1] > start[node] {
+                        // Level path.len's buffer, reused: a held body is copied
+                        // into memory the walk already owns, so the walk's memory is
+                        // one buffer per chain level, not one per base it held.
+                        let level = path.len
+                        (mut cache.keys).push(cache_key(0, offset))
+                        (mut cache.kinds).push(kind_code(body.kind))
+                        (mut cache.data[level]).clear()
+                        for b in body.data { (mut cache.data[level]).push(b) }
+                        held = true
+                    }
+                }
+                if failed { break }
+                entry_read = inspection_sum(entry_read, read_n)
+                entry_reserved = inspection_sum(entry_reserved, reserved_n)
+                if window_n > entry_window { entry_window = window_n }
+                done[node] = true
+                if held {
+                    (mut path).push(node)
+                    (mut cursor).push(start[node])
+                }
+                // The next entry: the next delta of the nearest held base, popping
+                // each base whose deltas are all done.
+                var found = -1
+                while path.len > 0 && found < 0 {
+                    let top = path.len - 1
+                    if cursor[top] < start[path[top] + 1] {
+                        found = kids[cursor[top]]
+                        cursor[top] += 1
+                    } else {
+                        let _ = (mut path).pop() else 0
+                        let _ = (mut cursor).pop() else 0
+                        let _ = (mut cache.keys).pop() else 0
+                        let _ = (mut cache.kinds).pop() else 0
+                    }
+                }
+                if found < 0 { break }
+                node = found
+            }
+            if failed { return Unsupported(error_payload) }
+        }
+    }
+    Inspection {
+        objects: objects,
+        bytes: 0,
+        entry_read: entry_read,
+        entry_reserved: entry_reserved,
+        entry_window: entry_window,
+    }
+}
+
+/// Every entry in offset order, each read through the 16 KiB base cache: the
+/// scan full verification made before verify_walk. It now runs only on a pack
+/// the walk refused, so that pack's first failure in offset order is named as
+/// it always was; the walk's verdict stands either way.
+fn inspect_scan(fd: int, end: int, index: Index) -> () ! PackErrors {
+    var cache = inspection_cache(), depths = List[int]()
     (mut depths).reserve(index.count)
     for _ in 0..index.count { (mut depths).push(-1) }
     // An object's diagnostic is built in object_check: it is copied out and
     // raised once the region is freed.
     var error_payload = "", failed = false
-    var entry_read = 0, entry_reserved = 0, entry_window = 0
     for slot in index.by_offset {
-        var row = PackedEntry {
-            name: name_hex(index, slot)?,
-            kind: "",
-            size: 0,
-            stored: 0,
-            offset: index.offsets[slot],
-            depth: 0,
-            base: "",
-        }
-        var read_n = 0, reserved_n = 0, window_n = 0
         region object_check {
-            var seen = Map[int, bool](), total = 0, span_n = 0
-            let body = unpack(
+            var seen = Map[int, bool](),
+                total = 0,
+                span_n = 0,
+                read_n = 0,
+                reserved_n = 0,
+                window_n = 0
+            let _ = unpack(
                 fd,
                 end,
                 index,
@@ -170,15 +451,7 @@ pub fn inspect(path: str) -> Inspection ! PackErrors {
                 failed = true
                 break
             }
-            let (size, stored, base, depth) = entry_meta(
-                fd,
-                end,
-                index,
-                slot,
-                mut depths,
-                cache,
-                0,
-            ) else |e| match e {
+            let _ = entry_meta(fd, end, index, slot, mut depths, cache, 0) else |e| match e {
                 Unsupported(message) => {
                     error_payload = copy message
                     failed = true
@@ -188,26 +461,9 @@ pub fn inspect(path: str) -> Inspection ! PackErrors {
                 denied => { return denied },
                 io => { return io },
             }
-            row.kind = copy body.kind
-            row.size = size
-            row.stored = stored
-            row.base = copy base
-            row.depth = depth
         }
-        entry_read = inspection_sum(entry_read, read_n)
-        entry_reserved = inspection_sum(entry_reserved, reserved_n)
-        if window_n > entry_window { entry_window = window_n }
-        (mut objects).push(take row)
     }
     if failed { return Unsupported(error_payload) }
-    if file_size(index_fd)? != index.size { return Unsupported("pack index changed") }
-    Inspection {
-        objects: objects,
-        bytes: end + 20,
-        entry_read: entry_read,
-        entry_reserved: entry_reserved,
-        entry_window: entry_window,
-    }
 }
 
 /// Validated pack-index paths. No partial or unsupported pack metadata is hidden.
