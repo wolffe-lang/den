@@ -485,7 +485,7 @@ fn unpack(
     // was rebuilt, exactly what a rebuild from the pack gives at its offset,
     // and every object returned is still checked, so a bad base fails the
     // read that reaches it. An uncached read checks every level, as before.
-    if depth > 0 && cache.keys.len > 0 && !cache.held {
+    if depth > 0 && (cache.keys.len > 0 || cache.held) {
         cache_keep(mut cache, pack_no, offset, result)
         return result
     }
