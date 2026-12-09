@@ -17,6 +17,7 @@ import subprocess
 import sys
 import termios
 import time
+import zlib
 import fcntl
 
 PHASES = (b'Preparing transfer', b'Copying objects', b'Counting objects',
@@ -55,6 +56,11 @@ COMPRESSED = re.compile(rb'den: \S+ Compressing objects (\d+)/\1 \(100%\)( \d+s)
 MANY_PACKS = 48
 MANY_FILES = 64
 COUNT_BOUND = 5
+# The repack's own pack: OWN_FILES files in one pack, then a commit of OWN_LOOSE files that fast-import leaves loose
+# (fewer objects than its default unpack limit of 100), and a loose copy of one packed blob. The read back must count
+# every object, and prune-packed must find every loose one in the pack the same repack installed.
+OWN_FILES = 3000
+OWN_LOOSE = 60
 
 
 def snapshot(path):
@@ -468,6 +474,21 @@ class Rows:
             stream.extend(b'\ndone\n')
             self.g(['fast-import', '--quiet'], cwd=p, data=bytes(stream))
             return p
+        if shape == 'own-pack':
+            for k, (prefix, count) in enumerate((('d', OWN_FILES), ('later', OWN_LOOSE))):
+                stream = bytearray(f'commit refs/heads/main\ncommitter Progress Fixture <progress@example.invalid> '
+                                   f'{1700000000 + k} +0000\ndata 7\nown {k:03d}\n'.encode())
+                if k:
+                    stream.extend(b'from refs/heads/main^0\n')
+                for n in range(count):
+                    data = b''.join(hashlib.sha256(f'{prefix}:{n}:{j}'.encode()).hexdigest().encode() + b'\n'
+                                    for j in range(32))
+                    path = f'd{n // 100:02d}/f{n:04d}' if k == 0 else f'later/f{n:02d}'
+                    stream.extend(f'M 100644 inline {path}\ndata {len(data)}\n'.encode())
+                    stream.extend(data + b'\n')
+                stream.extend(b'\ndone\n')
+                self.g(['fast-import', '--quiet'], cwd=p, data=bytes(stream))
+            return p
         if shape == 'many-packs':
             # Each import holds fewer objects than fast-import's default unpack limit (100), so the limit is set to
             # 0 for the import alone: git-config(1) fastimport.unpackLimit.
@@ -648,6 +669,51 @@ class Rows:
         assert len(list(packdir.glob('*.pack'))) == 1 and self.objects(p) == before, 'objects after the repack'
         self.g(['fsck', '--full', '--no-progress'], cwd=p)
 
+    def loose_names(self, p):
+        return sorted(d.name + f.name for d in (p / '.git/objects').iterdir()
+                      if len(d.name) == 2 and all(c in '0123456789abcdef' for c in d.name) for f in d.iterdir())
+
+    def repack_session_own_pack(self):
+        p = self.maint('own-pack', 'own-pack')
+        packdir = p / '.git/objects/pack'
+        # A loose copy of one packed blob, in the loose object format: the deflated header and body.
+        blob = self.g(['rev-parse', 'HEAD~1:d00/f0000'], cwd=p).decode().strip()
+        body = self.g(['cat-file', 'blob', blob], cwd=p)
+        path = p / '.git/objects' / blob[:2] / blob[2:]
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(zlib.compress(f'blob {len(body)}'.encode() + b'\0' + body))
+        path.chmod(0o444)
+        old = sorted(packdir.glob('*.pack'))
+        loose = self.loose_names(p)
+        before = self.objects(p)
+        names = b''.join(line.split(b' ')[0] + b'\n' for line in before.splitlines())
+        bodies = self.g(['cat-file', '--batch'], cwd=p, data=names)
+        assert len(old) == 1 and blob in loose and len(loose) == OWN_LOOSE + 4, ('fixture', old, len(loose))
+        rc, out, lines, rest, end = self.timed(['repack', '--progress', '-a', '-d', '-n'], p)
+        assert rc == 0 and out == b'' and rest == b'', (rc, out, rest, lines[-4:])
+        verified = [i for i, (_, line) in enumerate(lines) if VERIFIED.fullmatch(line)]
+        # A read back under the 100 ms refresh draws no N/N record: then the fixture is too small for this host.
+        assert verified, ('no Verifying objects N/N record: the read back drew none, so this fixture is too small '
+                          'for this host', [x for _, x in lines[-6:]])
+        total = int(VERIFIED.fullmatch(lines[verified[-1]][1]).group(1))
+        new = sorted(packdir.glob('*.pack'))
+        listed = set()
+        if len(new) == 1:
+            for line in self.g(['verify-pack', '-v', new[0].with_suffix('.idx')], cwd=p).decode().splitlines():
+                field = line.split(' ')[0]
+                if len(field) == 40:
+                    listed.add(field)
+        left = self.loose_names(p)
+        print(f'READING maint-repack-session-own-pack loose_only={len(loose) - 1} loose_duplicate=1 verified={total} '
+              f'objects={len(before.splitlines())} packs={len(new)} listed={len(listed)} loose_left={len(left)}',
+              flush=True)
+        assert total == len(before.splitlines()), ('the read back did not count every object', total)
+        assert len(new) == 1 and new != old, ('packs after the repack', new)
+        assert listed == {line.split(b' ')[0].decode() for line in before.splitlines()}, 'objects in the new pack'
+        assert not left and not any(len(d.name) == 2 for d in (p / '.git/objects').iterdir()), ('loose left', left)
+        assert self.objects(p) == before and self.g(['cat-file', '--batch'], cwd=p, data=names) == bodies, 'objects'
+        self.g(['fsck', '--full', '--no-progress'], cwd=p)
+
     def repack_parity(self):
         for shape in ('empty', 'loose', 'packed', 'mixed', 'orphan'):
             base = self.maint('parity-' + shape, shape)
@@ -722,7 +788,8 @@ ROWS = {'progress-bytes-exits': 'parity', 'progress-nontty-silent': 'nontty',
         'maint-repack-auto-pty': 'repack_terminal', 'maint-repack-force-pipe': 'repack_forced',
         'maint-repack-quiet-veto': 'repack_quiet', 'maint-repack-refusals-kept': 'repack_refusals',
         'maint-repack-retire-span': 'repack_retire_span', 'maint-repack-compress-span': 'repack_compress_span',
-        'maint-repack-count-span': 'repack_count_span'}
+        'maint-repack-count-span': 'repack_count_span',
+        'maint-repack-session-own-pack': 'repack_session_own_pack'}
 
 
 def main():
