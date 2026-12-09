@@ -22,6 +22,10 @@ for tier in native release; do
     "target/$tier/pack-test"
     "$WOLF" build $flag --deny-warnings probes/pack-client/main.lu -o "target/$tier/pack-client"
     tools/env python3 -I tools/pack-test.py --tier "$tier"
+    # Full verification: corrupt bases, coverage and diagnostics through verify-pack, fsck and install; a generated
+    # pack of edited large files beside the pinned Git (listing, speed and memory).
+    "$WOLF" build $flag --deny-warnings probes/pack-write-client/main.lu -o "target/$tier/pack-write-client"
+    tools/env python3 -I tools/pack-verify-test.py --tier "$tier" --git "$DEN_GIT"
     if [ "$(uname -s)" = Linux ]; then
         take=$(mktemp -d "$DEN_ROOT/target/runs/index-window-$tier.XXXXXX")
         chmod 755 "$take"
