@@ -56,6 +56,16 @@ def auto_work_proof():
 # removal: the remaining old pack and the retirement record stay, and once the
 # replacement is restored a repeated repack recovers every object.
 GUARD_REFUSALS={'in-place':'repack retirement replacement changed','removed':'repack retirement replacement changed'}
+def rewrite_in_place(case,target):
+ # One middle byte flipped through the same inode, size, mode and mtime: only
+ # the bytes and ctime differ, and the fixture proves ctime moved.
+ st=target.stat();data=target.read_bytes();mid=len(data)//2
+ target.chmod(st.st_mode|0o200)
+ with open(target,'r+b') as f:f.seek(mid);f.write(bytes([data[mid]^0xff]))
+ target.chmod(st.st_mode&0o7777);os.utime(target,ns=(st.st_atime_ns,st.st_mtime_ns))
+ now=target.stat()
+ assert (now.st_ino,now.st_size,now.st_mode,now.st_mtime_ns)==(st.st_ino,st.st_size,st.st_mode,st.st_mtime_ns),(case,'not an in-place write')
+ assert now.st_ctime_ns!=st.st_ctime_ns,(case,'fixture: ctime unchanged by the write')
 def guard_case(fixture,case,ids,expected):
  p=root/('guard-'+case);shutil.copytree(fixture,p);packdir=p/'.git/objects/pack'
  journal=p/'.git/objects/info/den-repack-retire'
@@ -77,17 +87,8 @@ def guard_held(p,case,ids,expected,packdir,journal,old,argv,held):
  target=new[0];saved=root/('guard-'+case+'.saved');shutil.copy2(target,saved)
  # A coarse ctime clock must tick past the replacement's own install first.
  time.sleep(0.05)
- st=target.stat()
- if case=='in-place':
-  data=target.read_bytes();mid=len(data)//2
-  target.chmod(st.st_mode|0o200)
-  with open(target,'r+b') as f:f.seek(mid);f.write(bytes([data[mid]^0xff]))
-  target.chmod(st.st_mode&0o7777);os.utime(target,ns=(st.st_atime_ns,st.st_mtime_ns))
-  now=target.stat()
-  assert (now.st_ino,now.st_size,now.st_mode,now.st_mtime_ns)==(st.st_ino,st.st_size,st.st_mode,st.st_mtime_ns),(case,'not an in-place write')
-  assert now.st_ctime_ns!=st.st_ctime_ns,(case,'fixture: ctime unchanged by the write')
- else:
-  target.unlink()
+ if case=='in-place':rewrite_in_place(case,target)
+ else:target.unlink()
  out,err=held.communicate(b'',timeout=120)
  rows.append(dict(args=argv,case=case,stdout=out.hex(),stderr=err.hex(),status=held.returncode))
  refusal=GUARD_REFUSALS[case]
@@ -101,6 +102,45 @@ def guard_held(p,case,ids,expected,packdir,journal,old,argv,held):
  assert call(p,G,'cat-file','--batch',data=ids).stdout==expected
  call(p,G,'fsck','--full')
  print('RECOVERY replacement',case,'between removals: stopped by name ('+refusal+'),',len(kept),'old pack kept; restored, recovered',flush=True)
+# After the last removal no old pack is left to keep, and retirement checks
+# nothing more; the same repack still names a replacement changed then, because
+# prune-packed reads every remaining pack back whole before it returns. The
+# unaltered control holds the same way and must succeed, so the row can tell.
+def after_last(fixture,ids,expected):
+ for variant in ('control','in-place'):
+  p=root/('after-last-'+variant);shutil.copytree(fixture,p);packdir=p/'.git/objects/pack'
+  journal=p/'.git/objects/info/den-repack-retire'
+  old=sorted(x.name for x in packdir.glob('*.pack'))
+  argv=[str(C),str(p/'.git'),'repack','hold-after-pack-removal']
+  held=subprocess.Popen(argv,cwd=p,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+  try:
+   deadline=time.monotonic()+120
+   for removed in (1,len(old)):
+    while sum(not (packdir/x).exists() for x in old)<removed:
+     assert held.poll() is None,(variant,'the repack ended before removal',removed,held.returncode)
+     assert time.monotonic()<deadline,(variant,'old pack removal',removed,'not within 120 s')
+     time.sleep(0.01)
+    # Each hold reads one byte: the first is released unaltered.
+    if removed<len(old):held.stdin.write(b'x');held.stdin.flush()
+   assert len(old)>=2 and journal.exists(),(variant,old)
+   new=[x for x in packdir.glob('*.pack') if x.name not in old];assert len(new)==1,(variant,new)
+   target=new[0];saved=root/('after-last-'+variant+'.saved');shutil.copy2(target,saved)
+   time.sleep(0.05)
+   if variant=='in-place':rewrite_in_place(variant,target)
+   out,err=held.communicate(b'',timeout=120)
+  finally:
+   if held.poll() is None:held.kill();held.wait()
+  rows.append(dict(args=argv,case='after-last-'+variant,stdout=out.hex(),stderr=err.hex(),status=held.returncode))
+  if variant=='control':
+   assert (held.returncode,err)==(0,b'') and not journal.exists(),(variant,held.returncode,err[-400:])
+   continue
+  assert held.returncode==1 and b'pack checksum' in err,(variant,'the change after the last removal was not named',held.returncode,err[-400:])
+  if target.exists():target.unlink()
+  shutil.copy2(saved,target)
+  call(p,C,p/'.git','repack','');assert not journal.exists()
+  assert call(p,G,'cat-file','--batch',data=ids).stdout==expected
+  call(p,G,'fsck','--full')
+ print('PASS retire-replacement-final a change after the last removal is named by the same repack (pack checksum); the unaltered control succeeds',flush=True)
 # The hold seam is the housekeeping client's alone. In den's source every failure
 # argument of the repack entry points is "" or a forwarded fail parameter, and
 # only housekeeping.lu names the seam; the CLI repack, with a stdin that stays
@@ -191,6 +231,9 @@ try:
   except (AssertionError,subprocess.SubprocessError) as exc:
    print('FAIL retire-replacement-guard',case,str(exc)[:2000],flush=True);failed.append('retire-replacement-guard')
  if 'retire-replacement-guard' not in failed:print('PASS retire-replacement-guard',' '.join(GUARD_REFUSALS),flush=True)
+ try:after_last(guard,ids,expected)
+ except (AssertionError,subprocess.SubprocessError) as exc:
+  print('FAIL retire-replacement-final',str(exc)[:2000],flush=True);failed.append('retire-replacement-final')
  try:seam_unreachable(guard)
  except (AssertionError,subprocess.SubprocessError) as exc:
   print('FAIL seam-unreachable',str(exc)[:2000],flush=True);failed.append('seam-unreachable')
