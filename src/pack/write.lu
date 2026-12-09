@@ -87,6 +87,7 @@ fn check_output(size: int, addition: int) -> () ! PackErrors {
 // objects. deflate_with returns them as it found them, and its bytes are
 // deflate's.
 fn deflated(mut t: zlib.Tables, data: List[byte]) -> List[byte] ! PackErrors {
+    for i in 0..32768 { t.heads[i] = -1; t.links[i] = -1 }
     zlib.deflate_with(mut t, data, 1, 17000000) else |e| {
         return Unsupported("pack writer compression {e}")
     }
