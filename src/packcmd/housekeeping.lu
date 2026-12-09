@@ -333,7 +333,7 @@ pub fn repack_observed(
     // and loading each index again. The session never lists the pack this
     // repack installs and still lists the packs it retires; a read through
     // it that misses is answered afresh (pack.session_find).
-    let loaded = object.opened(repo)
+    let loaded = copy repo
     var names = reachable(loaded)?
     if keep {
         for name in items.packed { (mut names).push(copy name) }
