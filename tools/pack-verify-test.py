@@ -13,7 +13,8 @@ rows also print a READING line.
 - verify-cycle-coverage: two REF deltas naming each other beside an intact blob: no root reaches them, and the pack
   is refused by name (pack delta cycle), never accepted.
 - verify-two-faults-order: a root R1 with a later OFS child C1 whose identity is wrong, and between them a root R2
-  with a stale CRC: the message is the one for the first fault in offset order (pack entry CRC).
+  with a stale CRC: verify-pack and fsck name the first fault in offset order (pack entry CRC); install, which reads
+  in index order, names the fault whose name sorts first.
 - verify-two-faults-masked-base: a REF child C first, an entry X with a stale CRC next, and C's base B last, stored
   wrong with its CRC matching: today's message, the first fault in offset order as a read reaches it (pack entry CRC).
 - verify-chain-listing: verify-pack -v on the generated pack is byte for byte Git's.
@@ -173,8 +174,9 @@ def check(name, ok, detail=''):
         failures.append(name)
 
 
-def refused(r, expected):
-    """verify-pack, fsck --full and install each refuse naming expected; install leaves no pack behind."""
+def refused(r, expected, install_expected=None):
+    """verify-pack and fsck --full refuse naming expected, the first fault in offset order; install refuses naming
+    install_expected (default expected), the first fault in its own index order, and leaves no pack behind."""
     idx = r / 'objects' / 'pack' / 'pack-fixture.idx'
     v = subprocess.run([str(DEN), 'verify-pack', str(idx)], capture_output=True, env=ENV)
     f = subprocess.run([str(DEN), 'fsck', '--full'], cwd=r, capture_output=True, env=ENV)
@@ -189,7 +191,7 @@ def refused(r, expected):
                            capture_output=True, env=ENV)
         after = sorted(p.name for p in (target / 'objects' / 'pack').iterdir()) if (target / 'objects' / 'pack').exists() else []
         got['install'] = (i.returncode, i.stderr.decode(errors='replace'))
-        ok = ok and i.returncode != 0 and expected in got['install'][1] and before == after
+        ok = ok and i.returncode != 0 and (install_expected or expected) in got['install'][1] and before == after
     return ok, got
 
 
@@ -226,7 +228,9 @@ def rows_corrupt():
     wrong = c1[:-1] + b'!'
     pack, idx = make([(3, r1, r1, b''), (3, r2, r2, b''), (6, wrong, delta(r1, [('copy', 0, 20000), ('insert', b'C1'),
                       ('copy', 20002, 20000 - 2)], c1), 0)], {1: b'other second root\n'})
-    ok, got = refused(repo('two-faults-order', pack, idx), 'pack entry CRC')
+    # install reads its slots in index (name) order without a cache, so it names the fault whose name sorts first.
+    faults = {oid(r2): 'pack entry CRC', oid(wrong): 'pack object identity'}
+    ok, got = refused(repo('two-faults-order', pack, idx), 'pack entry CRC', faults[min(faults)])
     check('verify-two-faults-order', ok, got)
     # C (REF to B) first, X (stale CRC) next, B last, stored wrong with its CRC matching.
     b = rng.randbytes(65536)
@@ -235,7 +239,9 @@ def rows_corrupt():
     c_ops = [('copy', 0, 500), ('insert', b[500:600]), ('copy', 600, 39400), ('insert', b'CC'), ('copy', 40002, 65536 - 40002)]
     xb = b'x entry\n' * 30
     pack, idx = make([(7, c, delta(b, c_ops, c), oid(b)), (3, xb, xb, b''), (3, b, stored_b, b'')], {1: b'not x\n'})
-    ok, got = refused(repo('two-faults-masked-base', pack, idx), 'pack entry CRC')
+    # Without a cache install checks C's base on the way, so C's slot fails as B's does.
+    faults = {oid(c): 'pack object identity', oid(xb): 'pack entry CRC', oid(b): 'pack object identity'}
+    ok, got = refused(repo('two-faults-masked-base', pack, idx), 'pack entry CRC', faults[min(faults)])
     check('verify-two-faults-masked-base', ok, got)
 
 
