@@ -22,6 +22,15 @@ fn main() -> int {
         }
         return 0
     }
+    // REPO prune-present NAME: prune-packed with NAME alone taken as packed, as
+    // repack's read back hands its names over (tools/prune-seam-test.py).
+    if args[1] == "prune-present" && args.len == 3 {
+        let items = packcmd.inventory(repo) else |e| { eprint("{e}"); return 1 }
+        var present = Map[str, bool]()
+        present[args[2]] = true
+        packcmd.prune_present(repo, false, items, present) else |e| { eprint("{e}"); return 1 }
+        return 0
+    }
     if args[1] != "repack" || args.len != 3 { return 2 }
     packcmd.repack(repo, true, true, args[2]) else |e| { eprint("{e}"); return 1 }
     0
