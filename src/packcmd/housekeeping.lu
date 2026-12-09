@@ -280,7 +280,7 @@ pub fn recover_repack(repo: repository.Repo, fail: str) -> () ! object.StoreErro
         let stem = "{dir}/pack-{old}"
         // Each removal is irreversible: the replacement must still be the pair
         // read back above, not removed, truncated, replaced or written since.
-        if name != "empty" {
+        if name == "" {
             if !same_stamp(stamp, replacement_stamp("{dir}/pack-{name}")?) {
                 return Unsupported("repack retirement replacement changed")
             }
