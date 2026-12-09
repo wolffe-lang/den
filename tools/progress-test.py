@@ -575,6 +575,12 @@ class Rows:
         p = self.maint('compress-tiny', 'tiny')
         packdir = p / '.git/objects/pack'
         before = self.objects(p)
+        # The denominator starts at the child's start, so it carries den's own start-up. The first run of a newly
+        # built den took about 230 ms longer to its first record on macOS (353 ms became 583-589 ms), enough to pass
+        # a red encoder. One untimed verify-pack of the same pack first keeps that out of the reading, wherever the
+        # row runs in its leaf.
+        warm = self.call(['verify-pack', str(next(packdir.glob('*.idx')))], p)
+        assert warm == (0, b'', b''), ('the untimed verify-pack', warm)
         rc, out, lines, rest, end = self.timed(['repack', '--progress', '-a', '-d', '-n'], p)
         assert rc == 0 and out == b'' and rest == b'', (rc, out, rest, lines[-4:])
         assert lines and b' Verifying objects ' in lines[0][1], (
