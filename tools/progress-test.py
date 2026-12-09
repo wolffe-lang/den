@@ -41,6 +41,13 @@ RETIRE_PACKS = 24
 RETIRE_FILES = 125
 RETIRE_BOUND = 8
 VERIFIED = re.compile(rb'den: \S+ Verifying objects (\d+)/\1 \(100%\)( \d+s)?')
+# Compressing many small objects: TINY_FILES unique 32-byte blobs in one pack, so the encoder's fixed cost per
+# deflate call is most of its work. The compressing span (the Compressing objects N/N record minus the record before
+# it, a Counting objects record) must take at most COMPRESS_BOUND times the existing pack's verification (the
+# child's start to the first record, Verifying objects).
+TINY_FILES = 9000
+COMPRESS_BOUND = 10
+COMPRESSED = re.compile(rb'den: \S+ Compressing objects (\d+)/\1 \(100%\)( \d+s)?')
 
 
 def snapshot(path):
@@ -443,6 +450,17 @@ class Rows:
             stream.extend(b'\ndone\n')
             self.g(['fast-import', '--quiet'], cwd=p, data=bytes(stream))
             return p
+        if shape == 'tiny':
+            # TINY_FILES unique 32-byte blobs in one fast-import commit, a hundred to a directory.
+            stream = bytearray(b'commit refs/heads/main\ncommitter Progress Fixture '
+                               b'<progress@example.invalid> 1700000000 +0000\ndata 5\ntiny\n')
+            for n in range(TINY_FILES):
+                data = hashlib.sha256(f'tiny {n}'.encode()).hexdigest().encode()[:31] + b'\n'
+                stream.extend(f'M 100644 inline d{n // 100:02d}/f{n:04d}\ndata {len(data)}\n'.encode())
+                stream.extend(data + b'\n')
+            stream.extend(b'\ndone\n')
+            self.g(['fast-import', '--quiet'], cwd=p, data=bytes(stream))
+            return p
         if shape == 'packs':
             # One fast-import, one pack, per commit; each commit adds its files in a directory of its own, so the
             # closure walk queues each tree once and stays far below den's object and link bounds.
@@ -494,6 +512,7 @@ class Rows:
         selector.register(child.stderr, selectors.EVENT_READ, 2)
         out, lines, partial = bytearray(), [], b''
         started = time.monotonic()
+        self.timed_start = started
         while selector.get_map():
             if time.monotonic() - started > 600:
                 child.kill()
@@ -547,6 +566,34 @@ class Rows:
               f'tail_ms={tail * 1000:.0f} ratio={ratio:.2f} bound={RETIRE_BOUND}', flush=True)
         assert ratio <= RETIRE_BOUND, (f'retirement took {ratio:.1f} times the new pack\'s read back '
                                        f'(bound {RETIRE_BOUND}): {tail * 1000:.0f} ms after it, {span * 1000:.0f} ms')
+        assert len(list(packdir.glob('*.pack'))) == 1 and self.objects(p) == before, 'objects after the repack'
+        self.g(['fsck', '--full', '--no-progress'], cwd=p)
+
+    def repack_compress_span(self):
+        p = self.maint('compress-tiny', 'tiny')
+        packdir = p / '.git/objects/pack'
+        before = self.objects(p)
+        rc, out, lines, rest, end = self.timed(['repack', '--progress', '-a', '-d', '-n'], p)
+        assert rc == 0 and out == b'' and rest == b'', (rc, out, rest, lines[-4:])
+        assert lines and b' Verifying objects ' in lines[0][1], (
+            'the first record is not the existing pack\'s verification', [x for _, x in lines[:3]])
+        compressed = [i for i, (_, line) in enumerate(lines) if COMPRESSED.fullmatch(line)]
+        # Compressing ending inside the 100 ms refresh draws no N/N record: then the fixture is too small for
+        # this host, and the row says so rather than measuring something else.
+        assert compressed and compressed[-1] > 0 and b' Counting objects ' in lines[compressed[-1] - 1][1], (
+            'no Compressing objects N/N record right after a Counting objects record: compressing ended inside '
+            'the 100 ms refresh, so this fixture is too small for this host', [x for _, x in lines[-6:]])
+        last = compressed[-1]
+        total = int(COMPRESSED.fullmatch(lines[last][1]).group(1))
+        assert total == len(before.splitlines()), ('the record does not count every object', total)
+        verifying = lines[0][0] - self.timed_start
+        span = lines[last][0] - lines[last - 1][0]
+        ratio = span / verifying
+        print(f'READING maint-repack-compress-span objects={total} verifying_ms={verifying * 1000:.0f} '
+              f'compressing_ms={span * 1000:.0f} ratio={ratio:.2f} bound={COMPRESS_BOUND}', flush=True)
+        assert ratio <= COMPRESS_BOUND, (f'compressing took {ratio:.1f} times the existing pack\'s verification '
+                                         f'(bound {COMPRESS_BOUND}): {span * 1000:.0f} ms against '
+                                         f'{verifying * 1000:.0f} ms')
         assert len(list(packdir.glob('*.pack'))) == 1 and self.objects(p) == before, 'objects after the repack'
         self.g(['fsck', '--full', '--no-progress'], cwd=p)
 
@@ -623,7 +670,7 @@ ROWS = {'progress-bytes-exits': 'parity', 'progress-nontty-silent': 'nontty',
         'maint-repack-pipe-parity': 'repack_parity', 'maint-repack-same-result': 'repack_same',
         'maint-repack-auto-pty': 'repack_terminal', 'maint-repack-force-pipe': 'repack_forced',
         'maint-repack-quiet-veto': 'repack_quiet', 'maint-repack-refusals-kept': 'repack_refusals',
-        'maint-repack-retire-span': 'repack_retire_span'}
+        'maint-repack-retire-span': 'repack_retire_span', 'maint-repack-compress-span': 'repack_compress_span'}
 
 
 def main():
