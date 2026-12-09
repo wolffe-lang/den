@@ -1,8 +1,11 @@
 #!/bin/sh
 # Own code, scent b6f63a4 tools/in-container pattern. Call under host flock.
+# The image comes from tools/oracle-image: present under its recipe's tag and
+# held to ci/oracle-packages.lock, or built within its bounds (FETCH-FAILURE,
+# exit 75, when the package archive does not answer).
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 engine=${DEN_ENGINE:-podman}
-image=localhost/den-vc00-$(sha256sum "$root/ci/oracle.Containerfile" | cut -c1-12)
-"$engine" image inspect "$image" >/dev/null 2>&1 || "$engine" build --cpuset-cpus "${DEN_CPUS:-12-15}" -t "$image" -f "$root/ci/oracle.Containerfile" "$root/ci"
+image=$(python3 -I "$root/tools/oracle-image" --tag)
+python3 -I "$root/tools/oracle-image"
 exec "$engine" run --rm --cpuset-cpus "${DEN_CPUS:-12-15}" --ulimit core=0:0 -e DEN_IN_CONTAINER=1 -e LC_ALL=C -v "$root:/work/den:Z" -w /work/den "$image" "$@"
