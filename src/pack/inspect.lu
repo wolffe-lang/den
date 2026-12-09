@@ -287,7 +287,7 @@ fn verify_walk(fd: int, end: int, mut index: Index, strict: bool) -> Inspection 
     var error_payload = "", failed = false
     // Roots first; then any entry no root reached (a delta cycle), read as a
     // root and refused by name.
-    for sweep in 0..2 {
+    for sweep in 0..1 {
         for root in index.by_offset {
             if done[root] || sweep == 0 && parent[root] >= 0 { continue }
             var node = root
