@@ -954,7 +954,11 @@ prunes unique unreachable objects or writes a commit graph.
 
 Every replacement is read back before retirement. A synced retirement record
 allows a repeated repack to finish interrupted pack/index removal after verifying
-the replacement again. An incomplete or foreign record is preserved and refused;
+the replacement again. The replacement is read back once per retirement, not once
+per old pack: before each old pack's removal its pack and index must still be the
+files that were read back (same type, size, mode, owner, inode and times), or
+retirement stops with "repack retirement replacement changed" and keeps the record
+and every remaining old pack. An incomplete or foreign record is preserved and refused;
 foreign temporary files are never swept. Interrupted retirement can leave an old
 index without its pack, so ordinary den reads may refuse until repack recovery.
 The new pair remains independently readable; this is not a multi-file transaction.
@@ -965,7 +969,8 @@ hex prefix; both tools are compared on one immutable physical fixture.
 The housekeeping differential has 56 exact command/state rows and four separate
 unreachable-retirement refusals per tier. Validator tests add 41 exact immutable
 commands and three independent metadata clients. Five interruption phases,
-foreign files, repeated cleanup, orphan publication and bounded actual-checked
+foreign files, repeated cleanup, orphan publication, a replacement written in place
+or removed between two removals, and bounded actual-checked
 parser tests have separate witnesses. The larger repetitive/binary/mixed writer
 fixtures retain the original REF 1.399425 headroom warning and every 1.5 size gate.
 
