@@ -16,6 +16,7 @@ for tier in native release; do
     tools/env python3 -I tools/housekeeping-test.py --tier "$tier"
     tools/env python3 -I tools/validator-test.py --tier "$tier"
     tools/env python3 -I tools/housekeeping-recovery-test.py --tier "$tier"
+    tools/env python3 -I tools/prune-seam-test.py --tier "$tier"
 done
 "$WOLF" conform-run src/housekeeping_test.lu --checked --json > target/housekeeping-checked.json
 cat target/housekeeping-checked.json
