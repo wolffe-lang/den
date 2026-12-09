@@ -125,7 +125,7 @@ pub fn encode(bodies: List[Body], mode: str) -> Encoded ! PackErrors {
         while j > 0 {
             let a = order[j - 1], b = order[j]
             if bodies[a].kind < bodies[b].kind ||
-                bodies[a].kind == bodies[b].kind && bodies[a].data.len >= bodies[b].data.len {
+                bodies[a].kind == bodies[b].kind && bodies[a].data.len > bodies[b].data.len {
                 break
             }
             order[j - 1] = b
