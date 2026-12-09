@@ -269,6 +269,9 @@ examples are black-box measurements, not prose-derived goldens.
   lib-toml.sh,build,check-fmt,check-test,in-container,mkscent,oracle-review.py}`,
   `ci/oracle.Containerfile`, CLI and manifest, packaging formula and PKGBUILD.
   Adapted files name the own-code origin in their headers.
+- scent `bc3be25`, `ci/oracle-image`, and trash `9641ddc`, `tools/in-container`:
+  the shape of `tools/oracle-image` (a cached image or a bounded build, and the
+  image held to a package lock).
 - lope `bc388673`, `packaging/{lope.rb,PKGBUILD}`: draft packaging shape.
 - boreutils `f87dc76`, `src/checksum/{sha.lu,digest.lu}`: SHA-1 round function
   vendored and streaming adapter narrowed to SHA-1. The requested `575dc7b`

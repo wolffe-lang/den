@@ -2,6 +2,10 @@
 """tools/oracle-image: make the oracle image every Linux gate leaf runs in
 available, held to the repository's record of it.
 
+Own code. Its shape follows scent's ci/oracle-image as read at bc3be25 (a
+cached image or a bounded build whose fetch failure exits 75 by name) and
+trash's tools/in-container at 9641ddc (the image held to a package lock).
+
 The image is built from ci/oracle.Containerfile, whose packages come from
 Ubuntu's snapshot archive. Its tag is its recipe: the first 16 hex digits of
 a SHA-256 over everything that decides its contents (the Containerfile, every
