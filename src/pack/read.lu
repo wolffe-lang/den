@@ -485,7 +485,7 @@ fn unpack(
     // was rebuilt, exactly what a rebuild from the pack gives at its offset,
     // and every object returned is still checked, so a bad base fails the
     // read that reaches it. An uncached read checks every level, as before.
-    if depth > 0 && cache.keys.len > 0 {
+    if depth > 0 && cache.keys.len > 0 && !cache.held {
         cache_keep(mut cache, pack_no, offset, result)
         return result
     }
@@ -678,10 +678,16 @@ fn entry_kind(
 /// slots (no_cache) no bodies are kept. The five header fields are only a
 /// scalar hint for the most recently verified root entry, not another body.
 /// header_peek is the most an entry's first read takes (unpack).
+/// held: the full verification walk's form (verify_walk). keys, kinds and data
+/// are then a stack of bodies on the walk's current path, pushed by the walk
+/// only after each body's own identity was checked; unpack never adds to it,
+/// and a read through it that must rebuild a base checks that base's identity
+/// too, so no body is used that has not passed its own checks.
 pub struct Cache {
     keys: List[int],
     kinds: List[int],
     data: List[List[byte]],
+    held: bool,
     header_pack: int,
     header_at: int,
     header_size: int,
@@ -712,6 +718,7 @@ pub fn base_cache() -> Cache {
         keys: keys,
         kinds: kinds,
         data: data,
+        held: false,
         header_pack: -1,
         header_at: -1,
         header_size: 0,
@@ -733,6 +740,7 @@ fn no_cache() -> Cache {
         keys: List[int](),
         kinds: List[int](),
         data: List[List[byte]](),
+        held: false,
         header_pack: -1,
         header_at: -1,
         header_size: 0,
@@ -740,6 +748,20 @@ fn no_cache() -> Cache {
         header_base: -1,
         header_peek: read_peek(),
     }
+}
+
+/// The verification walk's held stack: empty, with strict inspection's first
+/// read, and one reusable body buffer per chain level (data[i] holds the body
+/// keyed by keys[i] while i < keys.len).
+fn held_cache() -> Cache {
+    var c = no_cache()
+    c.held = true
+    c.header_peek = inspection_peek()
+    for _ in 0..66 {
+        let level = List[byte]()
+        (mut c.data).push(take level)
+    }
+    c
 }
 
 fn cache_object_limit() -> int { 16384 }
@@ -752,6 +774,15 @@ fn cache_key(pack_no: int, offset: int) -> int { pack_no * 1099511627776 + offse
 
 fn cache_find(c: Cache, pack_no: int, offset: int) -> int {
     if c.keys.len == 0 { return -1 }
+    if c.held {
+        // The walk's path, nearest first: at most one body per chain link.
+        var i = c.keys.len - 1
+        while i >= 0 {
+            if c.keys[i] == cache_key(pack_no, offset) { return i }
+            i -= 1
+        }
+        return -1
+    }
     let slot = cache_slot(c, pack_no, offset)
     if c.keys[slot] == cache_key(pack_no, offset) { return slot }
     -1
@@ -776,7 +807,7 @@ fn kind_code(kind: str) -> int {
 }
 
 fn cache_keep(mut c: Cache, pack_no: int, offset: int, body: Body) {
-    if c.keys.len == 0 || body.data.len > cache_object_limit() { return }
+    if c.held || c.keys.len == 0 || body.data.len > cache_object_limit() { return }
     let slot = cache_slot(c, pack_no, offset)
     c.keys[slot] = cache_key(pack_no, offset)
     c.kinds[slot] = kind_code(body.kind)

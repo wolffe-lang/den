@@ -2,11 +2,40 @@
 use std.fs
 use oid
 
+/// Every object of a pack about to be published, each rebuilt once from a base
+/// whose own checks passed (verify_walk). A pair the walk refuses is read again
+/// slot by slot (validate_scan), so its failure is named as it always was.
 fn validate_pair(pack_path: str, idx_path: str) -> () ! PackErrors {
-    let index = load_index(idx_path)?
+    var index = load_index(idx_path)?
     let fd = open_pack(pack_path)?
     defer fs_close(fd) else |_| {}
     let end = verify(fd, index)?
+    var error_payload = "", failed = false
+    let _ = verify_walk(fd, end, mut index, false) else |e| match e {
+        Unsupported(message) => {
+            error_payload = copy message
+            failed = true
+            Inspection {
+                objects: List[PackedEntry](),
+                bytes: 0,
+                entry_read: 0,
+                entry_reserved: 0,
+                entry_window: 0,
+            }
+        },
+        not_found => { return not_found },
+        denied => { return denied },
+        io => { return io },
+    }
+    if failed {
+        validate_scan(fd, end, index)?
+        return Unsupported(error_payload)
+    }
+}
+
+/// The slot-by-slot reads validation made before verify_walk, each without a
+/// cache; now only the namer of a refused pair's first failure.
+fn validate_scan(fd: int, end: int, index: Index) -> () ! PackErrors {
     // An object's diagnostic is built in object_check: it is copied out and
     // raised once the region is freed.
     var error_payload = "", failed = false
