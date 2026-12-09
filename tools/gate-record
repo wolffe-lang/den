@@ -94,6 +94,7 @@ leaf prune-preflight python3 -I tools/gate-prune.py --preflight
 leaf prune-test python3 -I tools/gate-prune-test.py
 leaf runner-test python3 -I tools/gate-record-test.py
 leaf planner python3 -I ci/tiers-test.py
+leaf oracle-image python3 -I ci/oracle-image-test.py
 leaf local-gate-routing python3 -I ci/local-gate-test.py
 leaf public-text-self-test python3 -I tools/check-public-text --self-test
 leaf public-text env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory 'GIT_CONFIG_VALUE_0=*' python3 -I tools/check-public-text
