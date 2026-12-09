@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### repack finds packed objects through indexes it reads once
+
+- `repack -a` reads every object it keeps twice: once to walk what is
+  reachable, and again for the pack encoder. Each read listed
+  `objects/pack` and loaded pack indexes until it found the object, so on a
+  repository of many packs most of the time went to opening files. repack
+  now loads the pack indexes once, after recovering any interrupted
+  retirement and verifying the existing packs, and reads through them.
+- The new pack's read back and prune-packed still read the files afresh:
+  the indexes loaded before the new pack was written do not list it.
+- Nothing repack writes changes.
+
 ### Packing many small objects builds its compression tables once
 
 - The pack encoder used by `repack` and `pack-objects` deflates each object,
