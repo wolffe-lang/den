@@ -18,7 +18,9 @@ leaves the machine):
   none        every source refuses: FETCH-FAILURE naming the file and every
               source tried, exit 75, within the bounds
   wrong-bytes a source serving other bytes is refused, the next one used
-  skip        a source that fails two files in a row is not asked again
+  skip        a source that fails two files in a row is asked last after
+              that, so it costs nothing while another source gives, and is
+              still asked for a file no other source gives
   budget      a set that outruns its budget ends in FETCH-FAILURE, exit 75
   stall       a source that never answers is ended at the per-file bound
   lock        the lock's lines are `SET URI FILE SIZE SHA512:HEX`, one
@@ -53,7 +55,7 @@ class Source:
     """A stand-in for one source: serves `files` (pool name -> bytes) at /<prefix>/...,
     or refuses (status), or stalls."""
 
-    def __init__(self, case, files=None, status=200, stall=False, wrong=False):
+    def __init__(self, case, files=None, status=200, stall=False, wrong=False, fail_first=0):
         self.hits = 0
         files = files or {}
         me = self
@@ -61,6 +63,10 @@ class Source:
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
                 me.hits += 1
+                if me.hits <= fail_first:
+                    self.send_response(503)
+                    self.end_headers()
+                    return
                 if stall:
                     time.sleep(30)
                     return
@@ -172,7 +178,17 @@ class Fetch(unittest.TestCase):
         p = rig.run(rig.lock(snap.base), lib.base, pool.base + 'ubuntu/')
         self.assertEqual(p.returncode, 0, 'skip\n' + p.all)
         self.assertEqual(lib.hits, 2, 'skip-librarian-after-two')
-        self.assertIn('librarian skipped for the rest of the set', p.all, 'skip-named')
+        self.assertIn('librarian asked last from now on, after 2 consecutive failures', p.all, 'skip-named')
+
+    def test_a_source_asked_last_is_still_asked(self):
+        rig = Rig(self, n=4)
+        names = sorted(rig.files)
+        early = {n: rig.files[n] for n in names[:2]}
+        lib, snap, pool = Source(self, rig.files, fail_first=2), Source(self, early), Source(self, status=503)
+        p = rig.run(rig.lock(snap.base), lib.base, pool.base + 'ubuntu/')
+        self.assertEqual(p.returncode, 0, 'last-still-asked\n' + p.all)
+        self.assertTrue(rig.complete(), 'last-still-asked-complete')
+        self.assertEqual(lib.hits, 4, 'last-still-asked-librarian-gave-the-rest')
 
     def test_budget_bounds_the_set(self):
         rig = Rig(self, n=4)
