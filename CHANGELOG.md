@@ -11,6 +11,21 @@
 - Read local time zones and identities as Git does, name directories the walk cannot open, and handle submodules and the everyday wire gaps over smart HTTP.
 - The entries below give the detail of each part of this release.
 
+### repack copies a one-pack repository's entries
+
+- When the repository holds one pack, loose objects beside it allowed,
+  `repack -a` copies that pack's entries instead of compressing them again:
+  each selected entry stored whole, or as a delta of a copied base at
+  depth 50 or less, its bytes unchanged. Loose objects and anything that
+  cannot be copied are encoded as before. With two or more packs nothing
+  changes.
+- A repository already in one pack with nothing loose keeps that pack under
+  its own name, as Git does.
+- Each copied entry's CRC is checked as it is read, and repack stops with
+  "pack reuse source changed" if the pack or its index changed after the
+  start inspected them. The new pack is validated before publication and
+  read back after it, as before.
+
 ### repack finds packed objects through indexes it reads once
 
 - `repack -a` reads every object it keeps twice: once to walk what is

@@ -952,6 +952,20 @@ written, and the new pack verified.
 `gc` remains separate and unsupported: repack never expires reflogs, packs refs,
 prunes unique unreachable objects or writes a commit graph.
 
+When the repository holds exactly one pack, loose objects beside it allowed, repack
+copies that pack's entries instead of encoding them again. It copies each selected
+entry that is stored whole, or as a delta whose base is also copied, at a depth of
+at most 50. The bytes are unchanged: a REF delta keeps its header, and an OFS
+delta's distance is rewritten for its new place. Everything else is encoded as
+before and written after the copied entries: loose objects, objects also held
+loose, and deltas that cannot be copied. With every object selected and nothing
+loose, the new pack is the old one, under the same name, and nothing is retired.
+With two or more packs nothing is copied. Each copied entry's CRC is checked
+against its index as it is read, and the pack and index must still be the files
+the start inspected (same type, size, mode, owner, inode and times), or repack
+stops before writing with "pack reuse source changed". The new pack is validated
+in full before publication and read back after it, as before.
+
 Every replacement is read back before retirement. A synced retirement record
 allows a repeated repack to finish interrupted pack/index removal after verifying
 the replacement again. The replacement is read back once per retirement, not once
