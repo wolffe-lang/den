@@ -480,6 +480,16 @@ class Rows:
                 stream.extend(data + b'\n')
             stream.extend(b'\ndone\n')
             self.g(['fast-import', '--quiet'], cwd=p, data=bytes(stream))
+            # Every blob also written loose, in the loose object format: repack copies a one-pack repository's
+            # entries instead of encoding them, but never an object also held loose, so these stay the encoder's.
+            for n in range(TINY_FILES):
+                data = hashlib.sha256(f'tiny {n}'.encode()).hexdigest().encode()[:31] + b'\n'
+                raw = f'blob {len(data)}'.encode() + b'\0' + data
+                name = hashlib.sha1(raw).hexdigest()
+                path = p / '.git/objects' / name[:2] / name[2:]
+                path.parent.mkdir(exist_ok=True)
+                path.write_bytes(zlib.compress(raw))
+                path.chmod(0o444)
             return p
         if shape == 'own-pack':
             for k, (prefix, count) in enumerate((('d', OWN_FILES), ('later', OWN_LOOSE))):
