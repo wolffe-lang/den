@@ -113,13 +113,13 @@ def fx_base_unselected():
     blob(s, 'f', big)
     git(p, '-c', 'fastimport.unpackLimit=0', 'fast-import', '--quiet', data=bytes(s))
     names = git(p, 'cat-file', '--batch-all-objects', '--batch-check=%(objectname)')
-    git(p, 'pack-objects', '-q', '--delta-base-offset', '.git/objects/pack/pack', data=names)
+    # --no-reuse-delta: fast-import stored the larger version as a delta of the smaller; search afresh.
+    made = git(p, 'pack-objects', '-q', '--no-reuse-delta', '--delta-base-offset', '.git/objects/pack/pack',
+               data=names).decode().strip()
     git(p, 'update-ref', '-d', 'refs/heads/dropped')
-    made = sorted((p/'.git/objects/pack').glob('*.pack'), key=lambda x: x.stat().st_mtime_ns)
-    for old in made[:-1]:
-        for ext in ('.pack', '.idx', '.rev'):
-            if old.with_suffix(ext).exists():
-                old.with_suffix(ext).unlink()
+    for old in (p/'.git/objects/pack').glob('pack-*'):
+        if old.name.split('.')[0] != 'pack-' + made:
+            old.unlink()
     git(p, 'prune-packed')
     (idx,) = packs(p)
     e = entries(idx)
@@ -250,8 +250,11 @@ def check(name, form, source):
     ids = git(gp, 'cat-file', '--batch-all-objects', '--batch-check=%(objectname)')
     assert git(dp, 'cat-file', '--batch-all-objects', '--batch-check=%(objectname)') == ids, 'the object set differs from Git'
     assert git(dp, 'cat-file', '--batch', data=ids) == git(gp, 'cat-file', '--batch', data=ids), 'object bytes differ from Git'
+    # Without -d the old packs stay beside the new one, and whether the new pack is a separate file depends on its
+    # layout (Git keeps a pack it rewrites byte for byte); with -d each pack's membership must be Git's.
     member = lambda p: sorted(sorted(entries(i)) for i in packs(p))
-    assert member(dp) == member(gp), ('pack membership differs from Git', len(packs(dp)), len(packs(gp)))
+    if '-d' in FORMS[form]:
+        assert member(dp) == member(gp), ('pack membership differs from Git', len(packs(dp)), len(packs(gp)))
     git(dp, 'fsck', '--full', '--no-progress')
     new = [i for i in packs(dp) if i.name not in {x.name for x in src_packs}] or [i for i in packs(dp) if len(src_packs) == 1]
     assert len(new) == 1, ('den\'s new pack', [i.name for i in packs(dp)])
