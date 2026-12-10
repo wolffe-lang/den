@@ -282,14 +282,28 @@ def generated():
     return d, next((d / 'objects' / 'pack').glob('*.idx'))
 
 
+# A child's peak counts from its fork: on Linux a process forked from this test, which holds the generated pack's
+# history, starts at this test's size and keeps it through exec (both tools read about 390 MB there). So each run
+# starts from a small parent, a fresh interpreter that only forks, execs and reports the child's own usage; its own
+# size is the floor any reading can show (READING floor_kib).
+PARENT = """import os, sys
+pid = os.fork()
+if pid == 0:
+    os.execv(sys.argv[2], sys.argv[2:])
+_, status, ru = os.wait4(pid, 0)
+peak = ru.ru_maxrss if sys.platform == 'darwin' else ru.ru_maxrss * 1024
+open(sys.argv[1], 'w').write(f'{os.waitstatus_to_exitcode(status)} {ru.ru_utime + ru.ru_stime} {peak}')
+"""
+
+
 def measured(argv, cwd):
-    p = subprocess.Popen(argv, cwd=cwd, env=ENV, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.PIPE)
-    err = p.stderr.read()
-    _, status, ru = os.wait4(p.pid, 0)
-    p.returncode = os.waitstatus_to_exitcode(status)
-    peak = ru.ru_maxrss if sys.platform == 'darwin' else ru.ru_maxrss * 1024
-    return p.returncode, ru.ru_utime + ru.ru_stime, peak, err
+    report = OUT / 'usage.txt'
+    p = subprocess.run([sys.executable, '-I', '-S', '-c', PARENT, str(report), *argv], cwd=cwd, env=ENV,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    assert p.returncode == 0 and report.exists(), ('the measuring parent failed', p.returncode, p.stderr[-300:])
+    code, cpu, peak = report.read_text().split()
+    report.unlink()
+    return int(code), float(cpu), int(peak), p.stderr
 
 
 def walk_peak(git, d):
@@ -331,6 +345,7 @@ def rows_generated(wanted):
         ok_runs = all(x[0] == 0 for x in dens + gits)
         den_cpu, git_cpu = min(x[1] for x in dens), min(x[1] for x in gits)
         den_peak, git_peak = max(x[2] for x in dens), max(x[2] for x in gits)
+        floor = measured([shutil.which('true') or '/usr/bin/true'], d)[2]
         peak_bodies = walk_peak(A.git, d)
         if 'verify-chain-speed' in wanted:
             ratio = den_cpu / git_cpu
@@ -342,7 +357,7 @@ def rows_generated(wanted):
         if 'verify-chain-memory' in wanted:
             bound = peak_bodies + MEMORY_SLACK
             print(f'READING verify-chain-memory den_peak_kib={den_peak // 1024} git_peak_kib={git_peak // 1024} '
-                  f'path_bodies_kib={peak_bodies // 1024} bound_kib={bound // 1024}', flush=True)
+                  f'path_bodies_kib={peak_bodies // 1024} bound_kib={bound // 1024} floor_kib={floor // 1024}', flush=True)
             check('verify-chain-memory', ok_runs and den_peak <= bound,
                   f'den peaked at {den_peak // 1024} KiB (bound {bound // 1024} KiB)')
 
