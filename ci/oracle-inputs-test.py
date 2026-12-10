@@ -17,6 +17,9 @@ leaves the machine):
   pool-only   the librarian and the snapshot refuse, the pool serves
   none        every source refuses: FETCH-FAILURE naming the file and every
               source tried, exit 75, within the bounds
+  pool-first  the archive's pool is asked first: it holds every version
+              still current and is mirrored apart from the other two; a
+              source that answers that it has no such file is not failing
   wrong-bytes a source serving other bytes is refused, the next one used
   skip        a source that fails two files in a row is asked last after
               that, so it costs nothing while another source gives, and is
@@ -160,9 +163,24 @@ class Fetch(unittest.TestCase):
         lib, snap, pool = Source(self, status=503), Source(self, status=503), Source(self, status=500)
         p = rig.run(rig.lock(snap.base), lib.base, pool.base + 'ubuntu/')
         self.assertEqual(p.returncode, 75, 'none\n' + p.all)
-        self.assertRegex(p.all, r'FETCH-FAILURE oracle-inputs: pkg0_1\.0-1_amd64\.deb: cache, librarian, snapshot, archive',
+        self.assertRegex(p.all, r'FETCH-FAILURE oracle-inputs: pkg0_1\.0-1_amd64\.deb: cache, archive, librarian, snapshot',
                          'none-named')
         self.assertLess(p.seconds, 60, 'none-within-bounds')
+
+    def test_the_pool_is_asked_first(self):
+        rig = Rig(self)
+        lib, snap, pool = Source(self, rig.files), Source(self, rig.files), Source(self, rig.files)
+        p = rig.run(rig.lock(snap.base), lib.base, pool.base + 'ubuntu/')
+        self.assertEqual(p.returncode, 0, 'pool-first\n' + p.all)
+        self.assertEqual((pool.hits, lib.hits, snap.hits), (3, 0, 0), 'pool-first-only-the-pool')
+
+    def test_not_found_is_not_a_failure(self):
+        rig = Rig(self, n=4)
+        lib, snap, pool = Source(self, rig.files), Source(self, status=503), Source(self, {})
+        p = rig.run(rig.lock(snap.base), lib.base, pool.base + 'ubuntu/')
+        self.assertEqual(p.returncode, 0, 'not-found\n' + p.all)
+        self.assertEqual(pool.hits, 4, 'not-found-pool-still-asked-first')
+        self.assertNotIn('archive asked last', p.all, 'not-found-not-counted')
 
     def test_wrong_bytes_are_refused(self):
         rig = Rig(self, n=1)
