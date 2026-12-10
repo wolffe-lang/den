@@ -64,6 +64,24 @@ COUNT_BOUND = 5
 REUSE_BOUND = {'native': 6, 'release': 6}
 # The row repacks the same repository three times and judges the least ratio: noise only ever adds time.
 REUSE_RUNS = 3
+# Reuse's peak memory: den's repack of the large shape in one pack (its entries copied) may peak above den's repack of
+# the same objects in two packs (nothing copied: every object encoded, as before reuse) by at most REUSE_PEAK_SHARE of
+# the pack's size: the copy must not hold more than it writes. Each repack runs on a fresh copy, measured from a small
+# parent (a child forked from this test would keep the test's own peak through exec on Linux), the least of two takes
+# each; the floor is `true` measured alike.
+REUSE_PEAK_SHARE = 0.25
+PEAK_PARENT = """import os, sys
+pid = os.fork()
+if pid == 0:
+    os.chdir(sys.argv[2])
+    fd = os.open(os.devnull, os.O_RDWR)
+    for k in (0, 1, 2):
+        os.dup2(fd, k)
+    os.execv(sys.argv[3], sys.argv[3:])
+_, status, ru = os.wait4(pid, 0)
+peak = ru.ru_maxrss // 1024 if sys.platform == 'darwin' else ru.ru_maxrss
+print(os.waitstatus_to_exitcode(status), peak)
+"""
 WRITTEN = re.compile(rb'den: \S+ Writing objects (\d+)/\1 \(100%\)( \d+s)?')
 # The repack's own pack: OWN_FILES files in one pack, then a commit of OWN_LOOSE files that fast-import leaves loose
 # (fewer objects than its default unpack limit of 100), and a loose copy of one packed blob. The read back must count
@@ -697,6 +715,48 @@ class Rows:
         assert len(list(packdir.glob('*.pack'))) == 1 and self.objects(p) == before, 'objects after the repack'
         self.g(['fsck', '--full', '--no-progress'], cwd=p)
 
+    def peak(self, argv, cwd):
+        p = subprocess.run([sys.executable, '-I', '-S', '-c', PEAK_PARENT, 'peak', str(cwd), *map(str, argv)],
+                           env=self.env, stdin=subprocess.DEVNULL, capture_output=True, timeout=600)
+        code, kib = p.stdout.split()
+        return int(code), int(kib)
+
+    def repack_reuse_peak(self):
+        one = self.maint('peak-one', 'large')
+        two = self.maint('peak-two', 'large')
+        # One more commit, packed on its own by the fixture Git: the same objects and one more in two packs.
+        stream = (b'commit refs/heads/main\ncommitter Progress Fixture <progress@example.invalid> 1700000001 +0000\n'
+                  b'data 5\nmore\nfrom refs/heads/main^0\nM 100644 inline more\ndata 5\nmore\n\ndone\n')
+        self.g(['fast-import', '--quiet'], cwd=two, data=stream)
+        self.g(['repack', '-d', '-q'], cwd=two)
+        for repo, want in ((one, 1), (two, 2)):
+            got = sorted((repo / '.git/objects/pack').glob('*.pack'))
+            assert len(got) == want and not any((repo / '.git/objects').glob('[0-9a-f][0-9a-f]/*')), (
+                'fixture packs', repo.name, len(got))
+        pack_kib = sum(x.stat().st_size for x in (one / '.git/objects/pack').glob('*.pack')) // 1024
+        peaks = {}
+        for name, repo in (('one_pack', one), ('two_packs', two)):
+            takes = []
+            for k in range(2):
+                work = self.root / f'{repo.name}-{k}'
+                shutil.copytree(repo, work, symlinks=True)
+                code, kib = self.peak([self.den, 'repack', '-a', '-d', '-n', '-q'], work)
+                assert code == 0, (name, k, code)
+                assert len(list((work / '.git/objects/pack').glob('*.pack'))) == 1, (name, k, 'packs after')
+                shutil.rmtree(work)
+                takes.append(kib)
+            peaks[name] = min(takes)
+        floor = self.peak(['/usr/bin/true'], self.root)[1]
+        excess = peaks['one_pack'] - peaks['two_packs']
+        print(f'READING maint-repack-reuse-peak one_pack_kib={peaks["one_pack"]} two_packs_kib={peaks["two_packs"]} '
+              f'excess_kib={excess} pack_kib={pack_kib} share={excess / pack_kib:.2f} bound={REUSE_PEAK_SHARE} '
+              f'floor_kib={floor}', flush=True)
+        assert excess <= REUSE_PEAK_SHARE * pack_kib, (
+            f'repacking one pack peaked {excess} KiB above repacking the same objects in two packs, '
+            f'{excess / pack_kib:.2f} of the {pack_kib} KiB pack (bound {REUSE_PEAK_SHARE})')
+        shutil.rmtree(one)
+        shutil.rmtree(two)
+
     def repack_reuse_least(self):
         # The reuse row judges the least of its three runs' ratios: noise only ever adds time. One outlier over the
         # bound, even the first run, must not fail it; three runs over the bound must.
@@ -873,6 +933,7 @@ ROWS = {'progress-bytes-exits': 'parity', 'progress-nontty-silent': 'nontty',
         'maint-repack-retire-span': 'repack_retire_span', 'maint-repack-compress-span': 'repack_compress_span',
         'maint-repack-count-span': 'repack_count_span',
         'maint-repack-reuse-span': 'repack_reuse_span', 'maint-repack-reuse-least': 'repack_reuse_least',
+        'maint-repack-reuse-peak': 'repack_reuse_peak',
         'maint-repack-session-own-pack': 'repack_session_own_pack'}
 
 
