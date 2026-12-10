@@ -6,11 +6,16 @@ Own code. Its shape follows scent's ci/oracle-image as read at bc3be25 (a
 cached image or a bounded build whose fetch failure exits 75 by name) and
 trash's tools/in-container at 9641ddc (the image held to a package lock).
 
-The image is built from ci/oracle.Containerfile, whose packages come from
-Ubuntu's snapshot archive. Its tag is its recipe: the first 16 hex digits of
-a SHA-256 over everything that decides its contents (the Containerfile, every
-file it copies in, and this builder), so an image built from any other recipe
-has another name and is never taken for this one.
+The image is built from ci/oracle.Containerfile with no network. Every
+package it installs is a file of ci/inputs/debs/, which tools/oracle-inputs
+fills before the build from ci/oracle-inputs.lock: each .deb by its size and
+SHA512 from Ubuntu's signed Packages index, taken from the Actions cache,
+Launchpad's librarian, Ubuntu's snapshot archive or the archive's pool. Its
+tag is its recipe: the first 16 hex digits of a SHA-256 over everything that
+decides its contents (the Containerfile, every file it copies in, and this
+builder), so an image built from any other recipe has another name and is
+never taken for this one. The files under ci/inputs/ count by the lock that
+names them, since tools/oracle-inputs takes no other bytes.
 
     tools/oracle-image [--cache DIR]   restore DIR/oracle-image.tar, or build
                                        within bounds and save it there
@@ -24,11 +29,15 @@ is refused); else a build. Whichever it is, its installed packages are
 diffed against ci/oracle-packages.lock before this exits 0. A restored image
 that differs is refused and rebuilt; a built one that differs fails by name.
 
-A build is bounded: DEN_ORACLE_ATTEMPTS tries (3) of DEN_ORACLE_ATTEMPT_SECONDS
-(1200) each, with DEN_ORACLE_PAUSES between them ("30 60"). Only a failure to
-fetch from the package archive is retried. When every try fails that way it
-prints FETCH-FAILURE naming the archive and exits 75: no gate leaf has run, and
-it is not a verdict on the code. Any other build failure exits 1 at once.
+A build is bounded. The inputs' fetch first, within ORACLE_INPUTS_BUDGET
+(1800 s): a file no source gives ends it with tools/oracle-inputs's
+FETCH-FAILURE line and exit 75, and no build starts. Then DEN_ORACLE_ATTEMPTS
+tries (3) of DEN_ORACLE_ATTEMPT_SECONDS (1200) each, with DEN_ORACLE_PAUSES
+between them ("30 60"); the build has no network, so what can still fail to
+fetch is the base image, pulled by digest. Only a fetch failure is retried.
+When every try fails that way it prints FETCH-FAILURE naming the host and the
+time the tries took, and exits 75: no gate leaf has run, and it is not a
+verdict on the code. Any other build failure exits 1 at once.
 
 The engine is $DEN_ENGINE (default podman) and the CPUs $DEN_CPUS (default
 12-15), as tools/in-container's.
@@ -58,6 +67,8 @@ FETCH_LINE = re.compile(r'(Err:\d+|Failed to fetch|Unable to fetch|Could not (co
                         r'\b5\d\d\s+(Service|Bad|Internal|Gateway))')
 HOST = re.compile(r'https?://([A-Za-z0-9.-]+)')
 QUERY = ['dpkg-query', '-W', '-f', '${db:Status-Status} ${binary:Package}\\t${Version}\\n']
+INPUTS_LOCK = 'ci/oracle-inputs.lock'
+INPUTS_DIR = 'ci/inputs'
 
 
 def say(*words):
@@ -73,6 +84,10 @@ def bounds():
     return attempts, seconds, pauses
 
 
+def fetch_budget():
+    return int(float(os.environ.get('ORACLE_INPUTS_BUDGET', '1800')))
+
+
 def pause_after(pauses, n):
     """The pause after try n (1-based): the list's n-th, its last when shorter, none when empty."""
     return pauses[min(n - 1, len(pauses) - 1)] if pauses else 0
@@ -80,7 +95,21 @@ def pause_after(pauses, n):
 
 def worst_case():
     attempts, seconds, pauses = bounds()
-    return attempts * seconds + sum(pause_after(pauses, n) for n in range(1, attempts))
+    return fetch_budget() + attempts * seconds + sum(pause_after(pauses, n) for n in range(1, attempts))
+
+
+def copied_sources(text):
+    """Every source the Containerfile's COPY and ADD lines name."""
+    found = []
+    for line in text.replace('\\\n', ' ').splitlines():
+        words = shlex.split(line, comments=True) if line.strip() else []
+        if words and words[0].upper() in ('COPY', 'ADD'):
+            found += [w for w in words[1:] if not w.startswith('--')][:-1]
+    return found
+
+
+def uses_inputs(root):
+    return any(s.startswith('inputs/') for s in copied_sources((root / 'ci/oracle.Containerfile').read_text()))
 
 
 def recipe_inputs(root):
@@ -89,20 +118,23 @@ def recipe_inputs(root):
     context = containerfile.parent
     text = containerfile.read_text()
     inputs = [('ci/oracle.Containerfile', text.encode())]
-    for line in text.replace('\\\n', ' ').splitlines():
-        words = shlex.split(line, comments=True) if line.strip() else []
-        if not words or words[0].upper() not in ('COPY', 'ADD'):
+    for source in copied_sources(text):
+        if source.startswith('inputs/'):
+            lock = root / INPUTS_LOCK
+            if not lock.is_file():
+                raise SystemExit('oracle-image: REFUSED: the Containerfile copies in %s, and %s is missing'
+                                 % (source, INPUTS_LOCK))
+            if (INPUTS_LOCK, lock.read_bytes()) not in inputs:
+                inputs.append((INPUTS_LOCK, lock.read_bytes()))
             continue
-        sources = [w for w in words[1:] if not w.startswith('--')][:-1]
-        for source in sources:
-            if re.match(r'https?://', source):
-                inputs.append(('url ' + source, source.encode()))
-                continue
-            found = sorted(p for p in context.glob(source) if p.is_file())
-            if not found:
-                raise SystemExit('oracle-image: REFUSED: the Containerfile copies in %s, which is not in %s'
-                                 % (source, context.relative_to(root)))
-            inputs += [(str(p.relative_to(root)), p.read_bytes()) for p in found]
+        if re.match(r'https?://', source):
+            inputs.append(('url ' + source, source.encode()))
+            continue
+        found = sorted(p for p in context.glob(source) if p.is_file())
+        if not found:
+            raise SystemExit('oracle-image: REFUSED: the Containerfile copies in %s, which is not in %s'
+                             % (source, context.relative_to(root)))
+        inputs += [(str(p.relative_to(root)), p.read_bytes()) for p in found]
     inputs.append(('tools/oracle-image', SELF.read_bytes()))
     inputs.append(('machine', platform.machine().encode()))
     return inputs
@@ -195,14 +227,34 @@ def one_try(argv, seconds):
     return status, seen['fetch'], seen['host']
 
 
+def fetch_inputs(root):
+    """Fill ci/inputs/debs/ from the inputs lock; tools/oracle-inputs's exit status."""
+    say('fetching the inputs %s names, bounded at %d s' % (INPUTS_LOCK, fetch_budget()))
+    return subprocess.run([sys.executable, '-I', str(root / 'tools/oracle-inputs'), 'fetch',
+                           '--lock', str(root / INPUTS_LOCK), '--set', 'oracle', '--out', str(root / INPUTS_DIR),
+                           '--budget', str(fetch_budget())]).returncode
+
+
 def build(root, image, digest):
     attempts, seconds, pauses = bounds()
+    if uses_inputs(root):
+        sys.stdout.flush()
+        status = fetch_inputs(root)
+        if status == FETCH_EXIT:
+            print('::error title=Oracle input fetch failure::no source gave every locked input; '
+                  'no gate leaf ran.', flush=True)
+            return FETCH_EXIT
+        if status != 0:
+            say('FAIL oracle-image: tools/oracle-inputs exited %d' % status)
+            return 1
     argv = [engine(), 'build']
     if os.path.basename(engine()) == 'docker':
         argv.append('--progress=plain')
-    argv += ['--cpuset-cpus', os.environ.get('DEN_CPUS', '12-15'), '--label', '%s=%s' % (LABEL, digest),
+    argv += ['--network', 'none', '--cpuset-cpus', os.environ.get('DEN_CPUS', '12-15'),
+             '--label', '%s=%s' % (LABEL, digest),
              '-t', image, '-f', str(root / 'ci/oracle.Containerfile'), str(root / 'ci')]
     host, last = 'the package archive', 'no try made'
+    began = time.monotonic()
     for n in range(1, attempts + 1):
         say('building %s, try %d of %d, bounded at %d s' % (image, n, attempts, seconds))
         started = time.monotonic()
@@ -227,8 +279,8 @@ def build(root, image, digest):
             time.sleep(pause)
     print('::error title=Package archive fetch failure::%s did not answer after %d bounded tries; '
           'no gate leaf ran.' % (host, attempts), flush=True)
-    say('FETCH-FAILURE %s did not answer after %d tries of %d s: %s. This is a fetch failure, '
-        'not a gate verdict: no gate leaf ran.' % (host, attempts, seconds, last))
+    say('FETCH-FAILURE %s did not answer: %d tries in %d s, each bounded at %d s: %s. This is a fetch '
+        'failure, not a gate verdict: no gate leaf ran.' % (host, attempts, time.monotonic() - began, seconds, last))
     return FETCH_EXIT
 
 
@@ -277,7 +329,8 @@ def main():
         return 0
     if a.bounds:
         attempts, seconds, pauses = bounds()
-        print('attempts=%d seconds=%d pauses=%s worst=%d' % (attempts, seconds, ','.join(map(str, pauses)), worst_case()))
+        print('fetch=%d attempts=%d seconds=%d pauses=%s worst=%d'
+              % (fetch_budget(), attempts, seconds, ','.join(map(str, pauses)), worst_case()))
         return 0
     digest = recipe(root)
     image = '%s:%s' % (NAME, digest[:16])
