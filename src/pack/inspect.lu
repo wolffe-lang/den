@@ -2,6 +2,7 @@
 use oid
 
 /// Physical entry metadata; size is delta instruction bytes for a delta.
+/// length is the object's own length, its delta chain applied.
 pub struct PackedEntry {
     name: str,
     kind: str,
@@ -10,6 +11,7 @@ pub struct PackedEntry {
     offset: int,
     depth: int,
     base: str,
+    length: int,
 }
 
 /// Owned physical rows and the complete pack's logical byte count.
@@ -94,6 +96,7 @@ pub fn inspect(path: str) -> Inspection ! PackErrors {
             offset: index.offsets[slot],
             depth: 0,
             base: "",
+            length: 0,
         }
         region object_check {
             var seen = Map[int, bool](),
@@ -142,6 +145,7 @@ pub fn inspect(path: str) -> Inspection ! PackErrors {
             row.stored = stored
             row.base = copy base
             row.depth = depth
+            row.length = body.data.len
         }
         (mut objects).push(row)
         var j = objects.len - 1
