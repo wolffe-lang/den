@@ -22,8 +22,9 @@ this tries, in order, until one gives the locked size and digest:
 Each read waits at most ORACLE_INPUTS_READ_SECONDS (30), each file at most
 ORACLE_INPUTS_FILE_SECONDS (180), the whole set at most --budget
 ($ORACLE_INPUTS_BUDGET or 1800). A
-remote source that fails two files in a row is skipped for the rest of the
-set. Bytes that are not the lock's are refused (`MISMATCH FILE from SOURCE`)
+remote source that fails two files in a row is asked last from then on, until
+it gives a file again: it costs nothing while another source gives, and is
+still asked for a file no other source gives. Bytes that are not the lock's are refused (`MISMATCH FILE from SOURCE`)
 and the next source is tried. A file no source gives ends the run with
 `FETCH-FAILURE oracle-inputs: FILE: cache, librarian, snapshot, archive` and
 exit 75, a set that outruns its budget with `FETCH-FAILURE oracle-inputs:
@@ -120,11 +121,10 @@ def fetch(a):
         m = SNAPSHOT.match(row['uri'])
         order = [('librarian', a.librarian + row['file'], 1), ('snapshot', row['uri'], 3),
                  ('archive', a.archive + m.group(2) if m else None, 1)]
+        order.sort(key=lambda source: failures[source[0]] >= 2)
         got = served = None
         for label, url, tries in order:
             if url is None:
-                continue
-            if failures[label] >= 2:
                 continue
             for n in range(tries):
                 if time.monotonic() > deadline:
@@ -149,7 +149,7 @@ def fetch(a):
                 break
             failures[label] += 1
             if failures[label] == 2:
-                say('%s skipped for the rest of the set after 2 consecutive failures' % label)
+                say('%s asked last from now on, after 2 consecutive failures' % label)
         if got is None:
             say('FETCH-FAILURE oracle-inputs: %s: cache, librarian, snapshot, archive' % row['file'])
             print('::error title=Oracle input fetch failure::%s: no source gave its locked bytes; '
