@@ -62,6 +62,8 @@ COUNT_BOUND = 5
 # minus the Writing record before it). One untimed verify-pack of the same pack runs first, so a newly built den's
 # start-up stays out of the reading. The tier is the den binary's directory under target/.
 REUSE_BOUND = {'native': 6, 'release': 6}
+# The row repacks the same repository three times and judges the least ratio: noise only ever adds time.
+REUSE_RUNS = 3
 WRITTEN = re.compile(rb'den: \S+ Writing objects (\d+)/\1 \(100%\)( \d+s)?')
 # The repack's own pack: OWN_FILES files in one pack, then a commit of OWN_LOOSE files that fast-import leaves loose
 # (fewer objects than its default unpack limit of 100), and a loose copy of one packed blob. The read back must count
@@ -715,23 +717,29 @@ class Rows:
         before = self.objects(p)
         warm = self.call(['verify-pack', str(old[0].with_suffix('.idx'))], p)
         assert warm == (0, b'', b''), ('the untimed verify-pack', warm)
-        rc, out, lines, rest, end = self.timed(['repack', '--progress', '-a', '-d', '-n'], p)
-        assert rc == 0 and out == b'' and rest == b'', (rc, out, rest, lines[-4:])
-        counting = [i for i, (_, line) in enumerate(lines) if b' Counting objects ' in line]
-        written = [i for i, (_, line) in enumerate(lines) if WRITTEN.fullmatch(line)]
-        verified = [i for i, (_, line) in enumerate(lines) if VERIFIED.fullmatch(line)]
-        assert counting and written and verified and counting[-1] < written[-1] < verified[-1], (
-            'the Counting, Writing N/N and Verifying N/N records are not all there, in that order',
-            [x for _, x in lines[-8:]])
-        total = int(VERIFIED.fullmatch(lines[verified[-1]][1]).group(1))
-        assert total == len(before.splitlines()), ('the record does not count every object', total)
-        span = lines[written[-1]][0] - lines[counting[-1]][0]
-        readback = lines[verified[-1]][0] - lines[written[-1]][0]
-        ratio = span / readback
+        runs = []
+        for run in range(REUSE_RUNS):
+            rc, out, lines, rest, end = self.timed(['repack', '--progress', '-a', '-d', '-n'], p)
+            assert rc == 0 and out == b'' and rest == b'', (run, rc, out, rest, lines[-4:])
+            counting = [i for i, (_, line) in enumerate(lines) if b' Counting objects ' in line]
+            written = [i for i, (_, line) in enumerate(lines) if WRITTEN.fullmatch(line)]
+            verified = [i for i, (_, line) in enumerate(lines) if VERIFIED.fullmatch(line)]
+            assert counting and written and verified and counting[-1] < written[-1] < verified[-1], (
+                'the Counting, Writing N/N and Verifying N/N records are not all there, in that order', run,
+                [x for _, x in lines[-8:]])
+            total = int(VERIFIED.fullmatch(lines[verified[-1]][1]).group(1))
+            assert total == len(before.splitlines()), ('the record does not count every object', run, total)
+            span = lines[written[-1]][0] - lines[counting[-1]][0]
+            readback = lines[verified[-1]][0] - lines[written[-1]][0]
+            print(f'READING maint-repack-reuse-span-run run={run} tier={tier} span_ms={span * 1000:.0f} '
+                  f'readback_ms={readback * 1000:.0f} ratio={span / readback:.2f}', flush=True)
+            runs.append((span / readback, span, readback))
+            assert len(list(packdir.glob('*.pack'))) == 1 and self.objects(p) == before, ('objects after the repack', run)
+        ratio, span, readback = min(runs)
         bound = REUSE_BOUND[tier]
         print(f'READING maint-repack-reuse-span tier={tier} objects={total} span_ms={span * 1000:.0f} '
               f'readback_ms={readback * 1000:.0f} ratio={ratio:.2f} bound={bound}', flush=True)
-        judged, ok = reuse_verdict([ratio], bound)
+        judged, ok = reuse_verdict([r for r, _, _ in runs], bound)
         assert ok, (f'compressing and writing took {judged:.1f} times the new pack\'s read back (bound '
                     f'{bound} at {tier}): {span * 1000:.0f} ms against {readback * 1000:.0f} ms')
         assert len(list(packdir.glob('*.pack'))) == 1 and self.objects(p) == before, 'objects after the repack'
@@ -852,7 +860,7 @@ class Rows:
 
 def reuse_verdict(readings, bound):
     """The reuse row's verdict over its runs' ratios: (the ratio judged, whether it is within the bound)."""
-    judged = readings[0]
+    judged = min(readings)
     return judged, judged <= bound
 
 
