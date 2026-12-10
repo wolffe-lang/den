@@ -5,7 +5,7 @@
   pass on den's result, and den's verify-pack -v listing of its new pack is Git's; den's new pack is at most 1.5 times
   Git's. Representation, read by this test's own parser of gitformat-pack(5) (checked against Git's verify-pack -v on
   every pack it reads): on a one-pack repository every entry that qualifies (selected, not also held loose, depth at
-  most 50) is copied: a whole entry or a REF delta byte for byte, an OFS delta with its type, size and compressed
+  most 50, and stored whole or a delta whose base qualifies) is copied: a whole entry or a REF delta byte for byte, an OFS delta with its type, size and compressed
   stream unchanged and its distance naming its base's new offset; no entry is deeper than 50. With two or more packs
   no entry is copied. The ofs-moved fixture writes loose one entry that sits between a copied OFS delta and its base, so
   the copied delta's distance must change.
@@ -309,12 +309,17 @@ def check(name, form, source):
     assert all(e['depth'] <= 50 for e in out.values()), 'an entry deeper than 50'
     copied = 0
     if len(src_packs) == 1:
-        for n, e in out.items():
+        # An entry qualifies when it is selected (in the new pack), not also held loose, at depth 50 or less, and
+        # stored whole or a delta whose base qualifies: a delta of a base that is encoded is encoded too.
+        def qualifies(n):
             s = src.get(n)
-            if s is None or n in held_loose or s['depth'] > 50:
+            if s is None or n in held_loose or n not in out or s['depth'] > 50:
+                return False
+            return s['kind'] not in (6, 7) or qualifies(s['base_name'])
+        for n, e in out.items():
+            if not qualifies(n):
                 continue
-            if s['kind'] in (6, 7) and s['base_name'] not in out:
-                continue
+            s = src[n]
             copied += 1
             if s['kind'] == 6:
                 assert e['kind'] == 6 and e['size'] == s['size'] and e['stream'] == s['stream'] and e['base_name'] == s['base_name'], (
