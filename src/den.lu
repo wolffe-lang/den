@@ -52,7 +52,7 @@ fn main() -> int {
         args = args[1..args.len]
     }
     if args.len == 1 && args[0] == "--version" {
-        print("den 0.1.0 (built with {compiler_provenance()})")
+        print("den 0.1.1 (built with {compiler_provenance()})")
         return 0
     }
     let (progress_args, pending_progress) = progress.begin(args)
