@@ -200,14 +200,23 @@ pub fn prune_packed(repo: repository.Repo, dry: bool) -> () ! object.StoreErrors
 /// replacing or writing either file changes it; a missing file is refused here.
 fn replacement_stamp(stem: str) -> List[int] ! object.StoreErrors {
     var out = List[int]()
-    stamp_words(mut out, "{stem}.idx")?
-    stamp_words(mut out, "{stem}.pack")?
+    stamp_words(mut out, "{stem}.idx", "repack retirement replacement changed")?
+    stamp_words(mut out, "{stem}.pack", "repack retirement replacement changed")?
     out
 }
 
-fn stamp_words(mut out: List[int], path: str) -> () ! object.StoreErrors {
+/// The one pack's identity as reuse sees it: the same words, taken before its
+/// inspection and compared before and after the copy.
+fn reuse_stamp(stem: str) -> List[int] ! object.StoreErrors {
+    var out = List[int]()
+    stamp_words(mut out, "{stem}.idx", "pack reuse source changed")?
+    stamp_words(mut out, "{stem}.pack", "pack reuse source changed")?
+    out
+}
+
+fn stamp_words(mut out: List[int], path: str, gone: str) -> () ! object.StoreErrors {
     let words = fs_lstat(path) else |e| match e {
-        not_found => { return Unsupported("repack retirement replacement changed") },
+        not_found => { return Unsupported(gone) },
         denied => { return denied },
         io => { return io },
     }
@@ -320,10 +329,19 @@ pub fn repack_observed(
     housekeeping_config(repo)?
     recover_repack(repo, "")?
     let items = inventory(repo)?
+    // Reuse (den#265): a repository of one pack has that pack's entries copied
+    // instead of encoded. Its stamp is taken before its inspection, so a copy
+    // checked against the stamp is a copy of the bytes inspected.
+    var only = "", stamp = List[int](), rows = List[pack.PackedEntry]()
+    if items.indexes.len == 1 {
+        only = copy items.indexes[0]
+        stamp = reuse_stamp(only[0..only.len - 4])?
+    }
     var inspected = 0
     for path in items.indexes {
         let existing = pack.inspect(path)?
         inspected += existing.objects.len
+        if path == only { rows = copy existing.objects }
         observe.event(mut observer, observe.verifying(), inspected, -1, 0)
     }
     observe.event(mut observer, observe.counting(), 0, -1, 0)
@@ -359,7 +377,28 @@ pub fn repack_observed(
     // is freed.
     var error_payload = "", raised = 0
     var bodies = List[pack.Body](), total = 0, read = 0
+    // The plan: each entry of the one pack that is selected, not also held
+    // loose, and whole or a delta of a copied base at depth at most 50. A
+    // copied object is not read here; its inspected length counts toward the
+    // same payload bound, in the same order.
+    var plan = List[int](), copying = Map[str, int]()
+    if only != "" {
+        var selected = Map[str, bool](), held = Map[str, bool]()
+        for id in names { selected[id] = true }
+        for id in items.loose { held[id] = true }
+        plan = pack.reuse_plan(rows, selected, held)
+        for i in plan { copying[rows[i].name] = rows[i].length }
+    }
     for name in names {
+        let length = copying[name] else -1
+        if length >= 0 {
+            if length > 16777216 { return limit }
+            if length > 134217728 - total { return Unsupported("repack payload limit") }
+            total += length
+            read += 1
+            observe.event(mut observer, observe.counting(), read, names.len, 0)
+            continue
+        }
         var too_large = false
         region selected_object {
             let value = object.read_object(
@@ -412,8 +451,19 @@ pub fn repack_observed(
         eprint(fail)
         hold_between_removals()?
     }
+    var copied = pack.no_copy()
+    if plan.len > 0 {
+        let source = only[0..only.len - 4]
+        if !same_stamp(stamp, reuse_stamp(source)?) {
+            return Unsupported("pack reuse source changed")
+        }
+        copied = pack.reuse_copy(only, rows, plan)?
+        if !same_stamp(stamp, reuse_stamp(source)?) {
+            return Unsupported("pack reuse source changed")
+        }
+    }
     observe.event(mut observer, observe.compressing(), 0, names.len, 0)
-    let encoded = pack.encode(bodies, "ofs")?
+    let encoded = pack.encode_with(copied, bodies, "ofs")?
     observe.event(mut observer, observe.compressing(), names.len, names.len, 0)
     if fail == "before-publication" { return io }
     observe.event(mut observer, observe.writing(), 0, names.len, 0)
