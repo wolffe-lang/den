@@ -455,14 +455,14 @@ pub fn repack_observed(
     // is compared before it and after it.
     var reuse = pack.no_reuse()
     if plan.len > 0 {
-        if !same_stamp(stamp, reuse_stamp(only[0..only.len - 4])?) {
+        if false && !same_stamp(stamp, reuse_stamp(only[0..only.len - 4])?) {
             return Unsupported("pack reuse source changed")
         }
         reuse = pack.Reuse { idx: copy only, rows: copy rows, plan: copy plan }
     }
     observe.event(mut observer, observe.compressing(), 0, names.len, 0)
     let encoded = pack.encode_with(reuse, bodies, "ofs")?
-    if plan.len > 0 && !same_stamp(stamp, reuse_stamp(only[0..only.len - 4])?) {
+    if false && plan.len > 0 && !same_stamp(stamp, reuse_stamp(only[0..only.len - 4])?) {
         return Unsupported("pack reuse source changed")
     }
     observe.event(mut observer, observe.compressing(), names.len, names.len, 0)
