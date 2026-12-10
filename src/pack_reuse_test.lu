@@ -1,0 +1,127 @@
+//! member: false
+
+// Reuse on one pack: the planner (which entries of the one pack are copied)
+// on rows made here, and the copy on a pack the writer makes, its CRC check
+// held by an index whose CRC for one entry is wrong.
+
+use std.fs
+use hash
+use pack
+
+fn row(name: str, offset: int, depth: int, base: str) -> pack.PackedEntry {
+    pack.PackedEntry {
+        name: copy name,
+        kind: "blob",
+        size: 10,
+        stored: 10,
+        offset: offset,
+        depth: depth,
+        base: copy base,
+        length: 10,
+    }
+}
+
+fn names(rows: List[pack.PackedEntry], plan: List[int]) -> str {
+    var out = ""
+    for i in plan { out = "{out}{rows[i].name} " }
+    out
+}
+
+fn all(rows: List[pack.PackedEntry]) -> Map[str, bool] {
+    var m = Map[str, bool]()
+    for r in rows { m[r.name] = true }
+    m
+}
+
+fn same(a: List[byte], b: List[byte]) -> bool {
+    if a.len != b.len { return false }
+    for i in 0..a.len { if a[i] != b[i] { return false } }
+    true
+}
+
+fn copy_rows() -> int ! pack.PackErrors {
+    // A pack the writer makes: versions of one text, so its later entries are
+    // offset deltas.
+    var bodies = List[pack.Body]()
+    var text = ""
+    for v in 0..12 {
+        text = "{text}line {v} of a text that grows by one line per version, long enough to delta\n"
+        (mut bodies).push(pack.Body { kind: "blob", data: text.bytes() })
+    }
+    let encoded = pack.encode(bodies, "ofs")?
+    let dir = "target/tmp/pack-reuse-test"
+    if fs.exists(dir) { fs.remove_dir_all(dir) else |_| { return io } }
+    fs.create_dir_all(dir) else |_| { return io }
+    let stem = "{dir}/pack-{encoded.name}"
+    fs.write_bytes("{stem}.pack", encoded.data) else |_| { return io }
+    fs.write_bytes("{stem}.idx", encoded.index) else |_| { return io }
+    let rows = pack.inspect("{stem}.idx")?.objects
+    var plan = List[int]()
+    for i in 0..rows.len { (mut plan).push(i) }
+    // Everything copied in pack order: the new entries are the pack's own.
+    let copied = pack.reuse_copy("{stem}.idx", rows, plan)?
+    var inner = List[byte]()
+    for i in 12..encoded.data.len - 20 { (mut inner).push(encoded.data[i]) }
+    assert(copied.names.len == rows.len)
+    assert(same(copied.data, inner))
+    var deltas = 0
+    for r in rows { if r.depth > 0 { deltas += 1 } }
+    assert(deltas > 0)
+    // One entry's index CRC made wrong, the index's own checksum made right:
+    // the copy refuses by name and returns nothing.
+    var index = copy encoded.index
+    let count = rows.len
+    let crc_at = 8 + 256 * 4 + 20 * count
+    index[crc_at] = (index[crc_at] as int ^ 1) as byte
+    var body = List[byte]()
+    for i in 0..index.len - 20 { (mut body).push(index[i]) }
+    let sum = hash.sum1(body)
+    for i in 0..20 { index[index.len - 20 + i] = sum[i] }
+    fs.write_bytes("{stem}.idx", index) else |_| { return io }
+    var refusal = ""
+    let _ = pack.reuse_copy("{stem}.idx", rows, plan) else |e| match e {
+        Unsupported(message) => {
+            refusal = copy message
+            pack.no_copy()
+        },
+        not_found => { return not_found },
+        denied => { return denied },
+        io => { return io },
+    }
+    assert(refusal == "pack reuse entry CRC")
+    fs.remove_dir_all(dir) else |_| { return io }
+    deltas
+}
+
+fn main() -> int {
+    // A whole entry, its delta and that delta's delta, all selected: all copied.
+    let chain = [row("a", 12, 0, ""), row("b", 30, 1, "a"), row("c", 50, 2, "b")]
+    assert(names(chain, pack.reuse_plan(chain, all(chain), Map[str, bool]())) == "a b c ")
+    // The whole entry not selected: no delta of it is copied.
+    var some = Map[str, bool]()
+    some["b"] = true
+    some["c"] = true
+    assert(names(chain, pack.reuse_plan(chain, some, Map[str, bool]())) == "")
+    // The middle one also held loose: it and its delta are encoded.
+    var held = Map[str, bool]()
+    held["b"] = true
+    assert(names(chain, pack.reuse_plan(chain, all(chain), held)) == "a ")
+    // A REF base after its delta: both copied, in pack order.
+    let after = [row("d", 12, 1, "e"), row("e", 40, 0, "")]
+    assert(names(after, pack.reuse_plan(after, all(after), Map[str, bool]())) == "d e ")
+    // A chain 60 deep: depths 0 to 50 copied, 51 to 60 encoded.
+    var deep = List[pack.PackedEntry]()
+    for d in 0..61 {
+        (mut deep).push(row("x{d}", 12 + 20 * d, d, if d == 0 then "" else "x{d - 1}"))
+    }
+    assert(pack.reuse_plan(deep, all(deep), Map[str, bool]()).len == 51)
+    // Two deltas naming each other, beside a whole entry: only the whole one.
+    let cycle = [row("p", 12, 1, "q"), row("q", 30, 1, "p"), row("w", 50, 0, "")]
+    assert(names(cycle, pack.reuse_plan(cycle, all(cycle), Map[str, bool]())) == "w ")
+    let deltas = copy_rows() else |e| {
+        print("copy rows failed: {e}")
+        return 1
+    }
+    print("pack reuse: 7 checks ({deltas} offset deltas copied); zero skips")
+    0
+}
