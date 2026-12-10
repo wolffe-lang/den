@@ -333,7 +333,7 @@ pub fn repack_observed(
     // instead of encoded. Its stamp is taken before its inspection, so a copy
     // checked against the stamp is a copy of the bytes inspected.
     var only = "", stamp = List[int](), rows = List[pack.PackedEntry]()
-    if items.indexes.len == 1 {
+    if items.indexes.len >= 1 {
         only = copy items.indexes[0]
         stamp = reuse_stamp(only[0..only.len - 4])?
     }
