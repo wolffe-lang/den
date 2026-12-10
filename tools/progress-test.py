@@ -56,6 +56,13 @@ COMPRESSED = re.compile(rb'den: \S+ Compressing objects (\d+)/\1 \(100%\)( \d+s)
 MANY_PACKS = 48
 MANY_FILES = 64
 COUNT_BOUND = 5
+# Reuse on one pack: the large shape (1,517 objects in one pack). The span from the last Counting objects record to
+# the Writing objects N/N record (compressing and writing: copying under 100 ms draws no Compressing record of its
+# own) must take at most REUSE_BOUND[tier] times the new pack's read back (the last Verifying objects N/N record
+# minus the Writing record before it). One untimed verify-pack of the same pack runs first, so a newly built den's
+# start-up stays out of the reading. The tier is the den binary's directory under target/.
+REUSE_BOUND = {'native': 6, 'release': 6}
+WRITTEN = re.compile(rb'den: \S+ Writing objects (\d+)/\1 \(100%\)( \d+s)?')
 # The repack's own pack: OWN_FILES files in one pack, then a commit of OWN_LOOSE files that fast-import leaves loose
 # (fewer objects than its default unpack limit of 100), and a loose copy of one packed blob. The read back must count
 # every object, and prune-packed must find every loose one in the pack the same repack installed.
@@ -669,6 +676,38 @@ class Rows:
         assert len(list(packdir.glob('*.pack'))) == 1 and self.objects(p) == before, 'objects after the repack'
         self.g(['fsck', '--full', '--no-progress'], cwd=p)
 
+    def repack_reuse_span(self):
+        tier = pathlib.Path(self.den).parent.name
+        assert tier in REUSE_BOUND, ('no tier: the den binary is not under target/native or target/release', self.den)
+        p = self.maint('reuse-large', 'large')
+        packdir = p / '.git/objects/pack'
+        old = sorted(packdir.glob('*.pack'))
+        assert len(old) == 1, ('fixture packs', old)
+        before = self.objects(p)
+        warm = self.call(['verify-pack', str(old[0].with_suffix('.idx'))], p)
+        assert warm == (0, b'', b''), ('the untimed verify-pack', warm)
+        rc, out, lines, rest, end = self.timed(['repack', '--progress', '-a', '-d', '-n'], p)
+        assert rc == 0 and out == b'' and rest == b'', (rc, out, rest, lines[-4:])
+        counting = [i for i, (_, line) in enumerate(lines) if b' Counting objects ' in line]
+        written = [i for i, (_, line) in enumerate(lines) if WRITTEN.fullmatch(line)]
+        verified = [i for i, (_, line) in enumerate(lines) if VERIFIED.fullmatch(line)]
+        assert counting and written and verified and counting[-1] < written[-1] < verified[-1], (
+            'the Counting, Writing N/N and Verifying N/N records are not all there, in that order',
+            [x for _, x in lines[-8:]])
+        total = int(VERIFIED.fullmatch(lines[verified[-1]][1]).group(1))
+        assert total == len(before.splitlines()), ('the record does not count every object', total)
+        span = lines[written[-1]][0] - lines[counting[-1]][0]
+        readback = lines[verified[-1]][0] - lines[written[-1]][0]
+        ratio = span / readback
+        bound = REUSE_BOUND[tier]
+        print(f'READING maint-repack-reuse-span tier={tier} objects={total} span_ms={span * 1000:.0f} '
+              f'readback_ms={readback * 1000:.0f} ratio={ratio:.2f} bound={bound}', flush=True)
+        assert ratio <= bound, (f'compressing and writing took {ratio:.1f} times the new pack\'s read back (bound '
+                                f'{bound} at {tier}): {span * 1000:.0f} ms against {readback * 1000:.0f} ms')
+        assert len(list(packdir.glob('*.pack'))) == 1 and self.objects(p) == before, 'objects after the repack'
+        self.g(['fsck', '--full', '--no-progress'], cwd=p)
+        shutil.rmtree(p)
+
     def loose_names(self, p):
         return sorted(d.name + f.name for d in (p / '.git/objects').iterdir()
                       if len(d.name) == 2 and all(c in '0123456789abcdef' for c in d.name) for f in d.iterdir())
@@ -789,6 +828,7 @@ ROWS = {'progress-bytes-exits': 'parity', 'progress-nontty-silent': 'nontty',
         'maint-repack-quiet-veto': 'repack_quiet', 'maint-repack-refusals-kept': 'repack_refusals',
         'maint-repack-retire-span': 'repack_retire_span', 'maint-repack-compress-span': 'repack_compress_span',
         'maint-repack-count-span': 'repack_count_span',
+        'maint-repack-reuse-span': 'repack_reuse_span',
         'maint-repack-session-own-pack': 'repack_session_own_pack'}
 
 
