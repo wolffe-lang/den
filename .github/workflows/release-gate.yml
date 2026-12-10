@@ -95,7 +95,7 @@ jobs:
           path: |
             .wolf-bin
             target/oracle
-          key: den-linux-${{ hashFiles('wolf-toolchain.toml', 'den-oracle.toml', 'ci/oracle.Containerfile', 'tools/fetch-oracle.py') }}
+          key: den-linux-${{ hashFiles('wolf-toolchain.toml', 'den-oracle.toml', 'ci/oracle.Containerfile', 'ci/oracle-inputs.lock', 'tools/fetch-oracle.py') }}
       - name: the oracle image's recipe
         id: oracle-recipe
         run: echo "key=den-oracle-image-$(python3 -I tools/oracle-image --recipe)" >> "$GITHUB_OUTPUT"
@@ -105,8 +105,16 @@ jobs:
         with:
           path: ${{ runner.temp }}/oracle-image
           key: ${{ steps.oracle-recipe.outputs.key }}
+      - name: restore the oracle image's inputs
+        id: inputs-cache
+        if: ${{ steps.oracle-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: ci/inputs
+          key: den-oracle-inputs-${{ hashFiles('ci/oracle-inputs.lock') }}
       - name: the oracle image, restored or built within its bounds, held to its lock
-        timeout-minutes: 70
+        id: oracle-image
+        timeout-minutes: 100
         env:
           DEN_ENGINE: docker
           DEN_CPUS: 0-3
@@ -117,6 +125,12 @@ jobs:
         with:
           path: ${{ runner.temp }}/oracle-image
           key: ${{ steps.oracle-recipe.outputs.key }}
+      - name: save the oracle image's inputs for later runs
+        if: ${{ !cancelled() && steps.oracle-cache.outputs.cache-hit != 'true' && steps.inputs-cache.outputs.cache-hit != 'true' && hashFiles('ci/inputs/sources.txt') != '' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ci/inputs
+          key: den-oracle-inputs-${{ hashFiles('ci/oracle-inputs.lock') }}
       - name: every gate inside the pinned Ubuntu container
         env:
           DEN_ENGINE: docker
