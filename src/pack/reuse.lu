@@ -1,0 +1,40 @@
+// Reuse on one pack (den#265): which entries of a repository's one pack
+// repack copies instead of encoding, and the copy. Not yet: nothing is copied.
+
+/// Entries copied from one pack, to precede the encoded ones in a new pack:
+/// their bytes (no pack header), each one's name, offset in the new pack and
+/// CRC, and the copied objects' total length.
+pub struct Copied {
+    data: List[byte],
+    names: List[str],
+    offsets: List[int],
+    crcs: List[int],
+    length: int,
+}
+
+/// Nothing copied.
+pub fn no_copy() -> Copied {
+    Copied {
+        data: List[byte](),
+        names: List[str](),
+        offsets: List[int](),
+        crcs: List[int](),
+        length: 0,
+    }
+}
+
+/// The rows of a repository's one pack that repack copies. Not yet: none.
+pub fn reuse_plan(
+    rows: List[PackedEntry],
+    selected: Map[str, bool],
+    loose: Map[str, bool],
+) -> List[int] {
+    if rows.len + selected.len + loose.len < 0 { return [0] }
+    List[int]()
+}
+
+/// Copy the planned rows of the pack beside idx_path. Not yet: nothing.
+pub fn reuse_copy(idx_path: str, rows: List[PackedEntry], plan: List[int]) -> Copied ! PackErrors {
+    if idx_path.len + rows.len + plan.len < 0 { return Unsupported("pack reuse") }
+    no_copy()
+}
