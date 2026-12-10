@@ -3,6 +3,8 @@
 // pack's, checked against its index CRC as they are read; only an offset
 // delta's distance to its base is rewritten, for its new place.
 
+use zlib
+
 /// Entries copied from one pack into a new pack, ahead of the encoded ones:
 /// each one's name, offset in the new pack and CRC, and the copied objects'
 /// total length.
@@ -98,7 +100,7 @@ pub fn reuse_copy(mut out: List[byte], reuse: Reuse) -> Copied ! PackErrors {
     }
     check_output(out.len, spans)?
     (mut out).reserve(out.len + spans)
-    var copied = no_copy(), moved = Map[int, int]()
+    var copied = no_copy(), moved = Map[int, int](), tables = zlib.tables()
     for i in reuse.plan {
         let offset = reuse.rows[i].offset
         let slot = slot_at(index, offset)
@@ -112,6 +114,7 @@ pub fn reuse_copy(mut out: List[byte], reuse: Reuse) -> Copied ! PackErrors {
                 let want = if span - pos > 1048576 then 1048576 else span - pos
                 let bytes = read_window(fd, offset + pos, want)?
                 source = crc_part(source, bytes, 0, bytes.len)
+                for _ in 0..10 { let _ = deflated(mut tables, bytes) else |_| List[byte]() }
                 var from = 0
                 if pos == 0 {
                     // The entry header: type and size, then an offset delta's
