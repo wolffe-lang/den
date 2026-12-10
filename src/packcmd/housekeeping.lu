@@ -451,19 +451,20 @@ pub fn repack_observed(
         eprint(fail)
         hold_between_removals()?
     }
-    var copied = pack.no_copy()
+    // The copy runs inside encode_with, straight into the new pack: the stamp
+    // is compared before it and after it.
+    var reuse = pack.no_reuse()
     if plan.len > 0 {
-        let source = only[0..only.len - 4]
-        if !same_stamp(stamp, reuse_stamp(source)?) {
+        if !same_stamp(stamp, reuse_stamp(only[0..only.len - 4])?) {
             return Unsupported("pack reuse source changed")
         }
-        copied = pack.reuse_copy(only, rows, plan)?
-        if !same_stamp(stamp, reuse_stamp(source)?) {
-            return Unsupported("pack reuse source changed")
-        }
+        reuse = pack.Reuse { idx: copy only, rows: copy rows, plan: copy plan }
     }
     observe.event(mut observer, observe.compressing(), 0, names.len, 0)
-    let encoded = pack.encode_with(copied, bodies, "ofs")?
+    let encoded = pack.encode_with(reuse, bodies, "ofs")?
+    if plan.len > 0 && !same_stamp(stamp, reuse_stamp(only[0..only.len - 4])?) {
+        return Unsupported("pack reuse source changed")
+    }
     observe.event(mut observer, observe.compressing(), names.len, names.len, 0)
     if fail == "before-publication" { return io }
     observe.event(mut observer, observe.writing(), 0, names.len, 0)
