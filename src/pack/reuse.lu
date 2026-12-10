@@ -98,12 +98,12 @@ pub fn reuse_copy(mut out: List[byte], reuse: Reuse) -> Copied ! PackErrors {
     }
     check_output(out.len, spans)?
     (mut out).reserve(out.len + spans)
-    var copied = no_copy(), moved = Map[int, int]()
+    var copied = no_copy(), moved = Map[int, int](), own = List[byte]()
     for i in reuse.plan {
         let offset = reuse.rows[i].offset
         let slot = slot_at(index, offset)
         let span = next_offset(index, offset, end) - offset
-        let at = out.len
+        let at = out.len + own.len
         moved[offset] = at
         check_output(at, span + 8)?
         var source = 0, written = 0, pos = 0, missing_base = false, short_header = false
@@ -134,12 +134,12 @@ pub fn reuse_copy(mut out: List[byte], reuse: Reuse) -> Copied ! PackErrors {
                         var head = List[byte]()
                         for k in 0..p { (mut head).push(bytes[k]) }
                         for x in offset_bytes(at - base) { (mut head).push(x) }
-                        for x in head { (mut out).push(x) }
+                        for x in head { (mut own).push(x) }
                         written = crc_part(written, head, 0, head.len)
                         from = q
                     }
                 }
-                for k in from..bytes.len { (mut out).push(bytes[k]) }
+                for k in from..bytes.len { (mut own).push(bytes[k]) }
                 written = crc_part(written, bytes, from, bytes.len)
                 pos += bytes.len
             }
@@ -152,5 +152,6 @@ pub fn reuse_copy(mut out: List[byte], reuse: Reuse) -> Copied ! PackErrors {
         (mut copied.crcs).push(written)
         copied.length += reuse.rows[i].length
     }
+    for b in own { (mut out).push(b) }
     copied
 }
