@@ -1354,6 +1354,21 @@ failed nightly opens or updates a `nightly-red` issue. Portable implementation
 measurements use Linux containers. The separate live SSH leg builds on macOS
 arm64 and interoperates with pinned Git on a Linux x86-64 host.
 
+The Linux gate's container comes from `ci/oracle.Containerfile`;
+`tools/oracle-image` builds that image with no network: every package it
+installs is a file of `ci/oracle-inputs.lock`, named by its size and SHA512
+from Ubuntu's signed package indexes. `tools/oracle-inputs` fetches the
+files first and takes each from the first source that gives exactly those
+bytes: the Actions cache; the archive's pool, which holds every version
+still current, is mirrored apart from the others and says at once when it
+has a file no more; Launchpad's librarian, which keeps every version ever
+published; and Ubuntu's snapshot archive. The pool goes first because it
+stayed fast and whole through the snapshot archive's outage of December
+2026, when the librarian was slow too. A source that fails two files in a
+row is asked last until it gives one again; one that answers that it has no
+such file has not failed. A file no source gives ends the step with
+`FETCH-FAILURE`, exit 75: a fetch failure, not a verdict.
+
 `packaging/den.rb` and `packaging/PKGBUILD` remain **drafts, not published**.
 They name a future v0.1.0 tag and have an unfilled source-archive digest. Do not
 install or upload them as a release. Neither replaces the system Git or installs
