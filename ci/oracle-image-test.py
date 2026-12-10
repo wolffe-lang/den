@@ -153,7 +153,7 @@ class Rig:
                    STUB_BUILD=build, STUB_PACKAGES=str(self.dir / 'packages'),
                    DEN_ORACLE_ATTEMPTS=attempts, DEN_ORACLE_ATTEMPT_SECONDS=seconds, DEN_ORACLE_PAUSES=pauses,
                    ORACLE_INPUTS_LIBRARIAN=NOWHERE, ORACLE_INPUTS_ARCHIVE=NOWHERE, ORACLE_INPUTS_PAUSE='0',
-                   ORACLE_INPUTS_BUDGET='30')
+                   ORACLE_INPUTS_BUDGET='30', ORACLE_INPUTS_FILE_SECONDS='2')
         started = time.monotonic()
         p = subprocess.run([sys.executable, '-I', str(self.root / 'tools/oracle-image'), '--root', str(self.root)]
                            + list(args), env=env, capture_output=True, text=True, timeout=timeout)
