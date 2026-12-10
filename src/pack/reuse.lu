@@ -133,7 +133,7 @@ pub fn reuse_copy(mut out: List[byte], reuse: Reuse) -> Copied ! PackErrors {
                         if base < 0 { missing_base = true; break }
                         var head = List[byte]()
                         for k in 0..p { (mut head).push(bytes[k]) }
-                        for x in offset_bytes(at - base) { (mut head).push(x) }
+                        for x in offset_bytes(distance) { (mut head).push(x) }
                         for x in head { (mut out).push(x) }
                         written = crc_part(written, head, 0, head.len)
                         from = q
