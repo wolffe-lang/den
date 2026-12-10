@@ -58,12 +58,16 @@ fn copy_rows() -> int ! pack.PackErrors {
     let rows = pack.inspect("{stem}.idx")?.objects
     var plan = List[int]()
     for i in 0..rows.len { (mut plan).push(i) }
-    // Everything copied in pack order: the new entries are the pack's own.
-    let copied = pack.reuse_copy("{stem}.idx", rows, plan)?
+    // Everything copied in pack order, after a 12-byte pack header: the new
+    // entries are the pack's own.
+    let reuse = pack.Reuse { idx: "{stem}.idx", rows: copy rows, plan: copy plan }
+    var out = List[byte]()
+    for i in 0..12 { (mut out).push(encoded.data[i]) }
+    let copied = pack.reuse_copy(mut out, copy reuse)?
     var inner = List[byte]()
-    for i in 12..encoded.data.len - 20 { (mut inner).push(encoded.data[i]) }
+    for i in 0..encoded.data.len - 20 { (mut inner).push(encoded.data[i]) }
     assert(copied.names.len == rows.len)
-    assert(same(copied.data, inner))
+    assert(same(out, inner))
     var deltas = 0
     for r in rows { if r.depth > 0 { deltas += 1 } }
     assert(deltas > 0)
@@ -78,8 +82,9 @@ fn copy_rows() -> int ! pack.PackErrors {
     let sum = hash.sum1(body)
     for i in 0..20 { index[index.len - 20 + i] = sum[i] }
     fs.write_bytes("{stem}.idx", index) else |_| { return io }
-    var refusal = ""
-    let _ = pack.reuse_copy("{stem}.idx", rows, plan) else |e| match e {
+    var refusal = "", again = List[byte]()
+    for i in 0..12 { (mut again).push(encoded.data[i]) }
+    let _ = pack.reuse_copy(mut again, reuse) else |e| match e {
         Unsupported(message) => {
             refusal = copy message
             pack.no_copy()
