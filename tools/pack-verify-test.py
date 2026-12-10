@@ -19,7 +19,7 @@ rows also print a READING line.
   wrong with its CRC matching: today's message, the first fault in offset order as a read reaches it (pack entry CRC).
 - verify-chain-listing: verify-pack -v on the generated pack is byte for byte Git's.
 - verify-chain-speed: den's CPU for verify-pack on the generated pack over Git's (-c pack.threads=2), least of two
-  takes each, at most SPEED_BOUND.
+  takes each, at most SPEED_BOUND[tier].
 - verify-chain-memory: den's peak resident size verifying the generated pack at most the pack's largest root-to-object
   sum of body sizes (from Git's cat-file, black box) plus MEMORY_SLACK.
 Usage: pack-verify-test.py [--tier T] [--den PATH] [--git PATH] [--out DIR] [--row NAME]"""
@@ -35,11 +35,14 @@ import sys
 import zlib
 from pathlib import Path
 
-SPEED_BOUND = 8.0
+# The release build shortens den's verification about 1.6 times against Git's; each tier has its own bound, at least
+# twice its reading after the change and about half its reading before it (Linux: native 14.4 and 2.15, release 8.75
+# and 1.32).
+SPEED_BOUND = {'native': 8.0, 'release': 4.0}
 MEMORY_SLACK = 48 * 1024 * 1024
 ROOT = Path(__file__).resolve().parents[1]
 a = argparse.ArgumentParser()
-a.add_argument('--tier', default='native')
+a.add_argument('--tier', default='native', choices=('native', 'release'))
 a.add_argument('--den')
 a.add_argument('--git', default=os.environ.get('DEN_GIT'))
 a.add_argument('--out')
@@ -332,9 +335,10 @@ def rows_generated(wanted):
         if 'verify-chain-speed' in wanted:
             ratio = den_cpu / git_cpu
             print(f'READING verify-chain-speed den_cpu_ms={den_cpu * 1000:.0f} git_cpu_ms={git_cpu * 1000:.0f} '
-                  f'ratio={ratio:.2f} bound={SPEED_BOUND:g}', flush=True)
-            check('verify-chain-speed', ok_runs and ratio <= SPEED_BOUND,
-                  f'den took {ratio:.1f} times Git\'s CPU (bound {SPEED_BOUND:g}); exits {[x[0] for x in dens + gits]}')
+                  f'ratio={ratio:.2f} bound={SPEED_BOUND[A.tier]:g}', flush=True)
+            check('verify-chain-speed', ok_runs and ratio <= SPEED_BOUND[A.tier],
+                  f'den took {ratio:.1f} times Git\'s CPU (bound {SPEED_BOUND[A.tier]:g} at {A.tier}); exits '
+                  f'{[x[0] for x in dens + gits]}')
         if 'verify-chain-memory' in wanted:
             bound = peak_bodies + MEMORY_SLACK
             print(f'READING verify-chain-memory den_peak_kib={den_peak // 1024} git_peak_kib={git_peak // 1024} '
