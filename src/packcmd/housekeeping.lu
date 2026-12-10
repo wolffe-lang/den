@@ -405,6 +405,13 @@ pub fn repack_observed(
         }
     }
     if raised == 1 { return Unsupported(error_payload) }
+    // A seam for the recovery rows only: after every selected object is
+    // counted and read, before the new pack is built, announce the hold on
+    // stderr and wait for one byte (or the end) on stdin.
+    if fail == "hold-before-reuse" {
+        eprint("hold-before-reuse")
+        hold_between_removals()?
+    }
     observe.event(mut observer, observe.compressing(), 0, names.len, 0)
     let encoded = pack.encode(bodies, "ofs")?
     observe.event(mut observer, observe.compressing(), names.len, names.len, 0)

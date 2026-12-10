@@ -141,6 +141,59 @@ def after_last(fixture,ids,expected):
   assert call(p,G,'cat-file','--batch',data=ids).stdout==expected
   call(p,G,'fsck','--full')
  print('PASS retire-replacement-final a change after the last removal is named by the same repack (pack checksum); the unaltered control succeeds',flush=True)
+# Reuse on one pack: the pack's stamp (lstat of the pack and its index, ctime included) is taken before the
+# start's inspection and compared before the copy. At the reuse seam, held after counting and before the new pack is
+# built, the pack is changed two ways: one byte rewritten in place (mtime restored), and a byte-identical copy
+# renamed over it. Each must refuse by name with no new pack, no record and the old pack kept; restored, the
+# repack then succeeds.
+REUSE_REFUSAL='pack reuse source changed'
+def reuse_source_changed(fixture,ids,expected):
+ for case in ('in-place','renamed'):
+  p=root/('reuse-source-'+case);shutil.copytree(fixture,p);packdir=p/'.git/objects/pack'
+  journal=p/'.git/objects/info/den-repack-retire'
+  old=sorted(packdir.iterdir());assert len(list(packdir.glob('*.pack')))==1,(case,'fixture: one pack',old)
+  target=next(packdir.glob('*.pack'));saved=root/('reuse-source-'+case+'.saved');shutil.copy2(target,saved)
+  argv=[str(C),str(p/'.git'),'repack','hold-before-reuse']
+  held=subprocess.Popen(argv,cwd=p,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+  try:
+   line=held.stderr.readline()
+   assert line==b'hold-before-reuse\n',(case,'the repack did not reach the reuse seam',line,held.poll())
+   time.sleep(0.05)
+   if case=='in-place':rewrite_in_place(case,target)
+   else:
+    twin=packdir/'twin.tmp';shutil.copy2(target,twin);os.replace(twin,target)
+   out,err=held.communicate(b'',timeout=120)
+  finally:
+   if held.poll() is None:held.kill();held.wait()
+  rows.append(dict(args=argv,case='reuse-source-'+case,stdout=out.hex(),stderr=err.hex(),status=held.returncode))
+  assert held.returncode==1 and REUSE_REFUSAL.encode() in err,(case,'the change was not refused by name',held.returncode,err[-400:])
+  assert sorted(packdir.iterdir())==old,(case,'the pack directory changed',sorted(packdir.iterdir()))
+  assert not journal.exists(),(case,'a retirement record was written')
+  target.unlink();shutil.copy2(saved,target)
+  call(p,C,p/'.git','repack','')
+  assert call(p,G,'cat-file','--batch',data=ids).stdout==expected
+  call(p,G,'fsck','--full')
+ print('PASS reuse-source-changed in-place and renamed: refused by name ('+REUSE_REFUSAL+'), nothing published; restored, repacked',flush=True)
+# The no-op: one pack, every object selected, nothing loose: the new pack is the old one. A repack stopped at each
+# seam after install leaves exactly that pack and its index, unchanged and readable, with nothing beside them; only
+# the retirement record may remain, and the next repack consumes it without removing the pack.
+def reuse_noop_interrupted(fixture,ids,expected):
+ packdir0=fixture/'.git/objects/pack'
+ files={x.name:x.read_bytes() for x in packdir0.iterdir()}
+ assert len([x for x in files if x.endswith('.pack')])==1 and not any(len(d.name)==2 for d in (fixture/'.git/objects').iterdir() if any(d.iterdir())),('fixture: one pack, nothing loose',sorted(files))
+ for phase in ('after-publication','before-removal','after-retirement-record'):
+  p=root/('reuse-noop-'+phase);shutil.copytree(fixture,p);packdir=p/'.git/objects/pack'
+  journal=p/'.git/objects/info/den-repack-retire'
+  q=call(p,C,p/'.git','repack',phase,ok=False);assert q.returncode==1,(phase,q.returncode)
+  now={x.name:x.read_bytes() for x in packdir.iterdir()}
+  assert now==files,(phase,'the pack directory is not exactly the one pack and its index, unchanged',sorted(now))
+  assert journal.exists()==(phase=='after-retirement-record'),(phase,'retirement record',journal.exists())
+  idx=next(packdir.glob('*.idx'));call(p,G,'verify-pack','-v',idx);call(p,G,'fsck','--full')
+  assert call(p,G,'cat-file','--batch',data=ids).stdout==expected
+  call(p,C,p/'.git','repack','');assert not journal.exists()
+  assert {x.name:x.read_bytes() for x in packdir.iterdir()}==files,(phase,'the next repack changed the pack')
+  before=snap(p);call(p,C,p/'.git','repack','');assert snap(p)==before,(phase,'a repeated repack changed the repository')
+ print('PASS reuse-noop-interrupted after-publication before-removal after-retirement-record: the one pack kept unchanged',flush=True)
 # The hold seam is the housekeeping client's alone. In den's source every failure
 # argument of the repack entry points is "" or a forwarded fail parameter, and
 # only housekeeping.lu names the seam; the CLI repack, with a stdin that stays
@@ -168,13 +221,17 @@ def seam_unreachable(fixture):
  calls=[]
  for f in sorted((R/'src').rglob('*.lu')):
   text=f.read_text()
-  if 'hold-after-pack-removal' in text and (f!=R/'src/packcmd/housekeeping.lu' or text.count('hold-after-pack-removal')!=1):
-   problems.append((str(f.relative_to(R)),'names the hold seam',text.count('hold-after-pack-removal')))
+  for seam in ('hold-after-pack-removal','hold-before-reuse'):
+   if seam in text and (f!=R/'src/packcmd/housekeeping.lu' or text.count(seam)!=1):
+    problems.append((str(f.relative_to(R)),'names the seam '+seam,text.count(seam)))
   for line in text.splitlines():
    m=SEAM_CALL.search(line)
    if not m or re.search(r'\bfn\s',line):continue
    arguments=[x.strip() for x in m.group(2).split(',')]
    calls.append((str(f.relative_to(R)),m.group(1),arguments[SEAM_POSITION[m.group(1)]]))
+ hk=(R/'src/packcmd/housekeeping.lu').read_text()
+ for seam in ('hold-after-pack-removal','hold-before-reuse'):
+  if hk.count(seam)!=1:problems.append(('housekeeping.lu names the seam '+seam,hk.count(seam)))
  if not calls or not all(x[2] in ('""','fail') for x in calls):problems.append(('a failure argument that is not "" or forwarded',calls))
  if ('src/packcmd/housekeeping.lu','repack_observed','""') not in calls:problems.append(('the CLI repack passes no seam',calls))
  assert not problems,problems
@@ -234,6 +291,13 @@ try:
  try:after_last(guard,ids,expected)
  except (AssertionError,subprocess.SubprocessError) as exc:
   print('FAIL retire-replacement-final',str(exc)[:2000],flush=True);failed.append('retire-replacement-final')
+ try:reuse_source_changed(base,ids,expected)
+ except (AssertionError,subprocess.SubprocessError) as exc:
+  print('FAIL reuse-source-changed',str(exc)[:2000],flush=True);failed.append('reuse-source-changed')
+ noop=root/'noop-base';shutil.copytree(base,noop);call(noop,G,'repack','-a','-d','-n','-q')
+ try:reuse_noop_interrupted(noop,ids,expected)
+ except (AssertionError,subprocess.SubprocessError) as exc:
+  print('FAIL reuse-noop-interrupted',str(exc)[:2000],flush=True);failed.append('reuse-noop-interrupted')
  try:seam_unreachable(guard)
  except (AssertionError,subprocess.SubprocessError) as exc:
   print('FAIL seam-unreachable',str(exc)[:2000],flush=True);failed.append('seam-unreachable')
