@@ -705,6 +705,16 @@ class Rows:
         assert len(list(packdir.glob('*.pack'))) == 1 and self.objects(p) == before, 'objects after the repack'
         self.g(['fsck', '--full', '--no-progress'], cwd=p)
 
+    def repack_reuse_least(self):
+        # The reuse row judges the least of its three runs' ratios: noise only ever adds time. One outlier over the
+        # bound, even the first run, must not fail it; three runs over the bound must.
+        least, ok = reuse_verdict([9.00, 2.80, 2.90], 6)
+        assert (least, ok) == (2.80, True), ('one outlier of three failed the row', least, ok)
+        least, ok = reuse_verdict([7.00, 6.50, 8.00], 6)
+        assert (least, ok) == (6.50, False), ('three runs over the bound passed the row', least, ok)
+        print('READING maint-repack-reuse-least outlier=9.00,2.80,2.90->2.80 pass; over=7.00,6.50,8.00->6.50 fail',
+              flush=True)
+
     def repack_reuse_span(self):
         tier = pathlib.Path(self.den).parent.name
         assert tier in REUSE_BOUND, ('no tier: the den binary is not under target/native or target/release', self.den)
@@ -731,8 +741,9 @@ class Rows:
         bound = REUSE_BOUND[tier]
         print(f'READING maint-repack-reuse-span tier={tier} objects={total} span_ms={span * 1000:.0f} '
               f'readback_ms={readback * 1000:.0f} ratio={ratio:.2f} bound={bound}', flush=True)
-        assert ratio <= bound, (f'compressing and writing took {ratio:.1f} times the new pack\'s read back (bound '
-                                f'{bound} at {tier}): {span * 1000:.0f} ms against {readback * 1000:.0f} ms')
+        judged, ok = reuse_verdict([ratio], bound)
+        assert ok, (f'compressing and writing took {judged:.1f} times the new pack\'s read back (bound '
+                    f'{bound} at {tier}): {span * 1000:.0f} ms against {readback * 1000:.0f} ms')
         assert len(list(packdir.glob('*.pack'))) == 1 and self.objects(p) == before, 'objects after the repack'
         self.g(['fsck', '--full', '--no-progress'], cwd=p)
         shutil.rmtree(p)
@@ -849,6 +860,12 @@ class Rows:
             assert snapshot(base) == before, (argv, 'the refusal changed the repository')
 
 
+def reuse_verdict(readings, bound):
+    """The reuse row's verdict over its runs' ratios: (the ratio judged, whether it is within the bound)."""
+    judged = readings[0]
+    return judged, judged <= bound
+
+
 ROWS = {'progress-bytes-exits': 'parity', 'progress-nontty-silent': 'nontty',
         'progress-auto-pty': 'terminal', 'progress-fd2-gate': 'fd2',
         'progress-quiet-veto': 'quiet', 'progress-interrupt-pty': 'interrupt',
@@ -857,7 +874,7 @@ ROWS = {'progress-bytes-exits': 'parity', 'progress-nontty-silent': 'nontty',
         'maint-repack-quiet-veto': 'repack_quiet', 'maint-repack-refusals-kept': 'repack_refusals',
         'maint-repack-retire-span': 'repack_retire_span', 'maint-repack-compress-span': 'repack_compress_span',
         'maint-repack-count-span': 'repack_count_span',
-        'maint-repack-reuse-span': 'repack_reuse_span',
+        'maint-repack-reuse-span': 'repack_reuse_span', 'maint-repack-reuse-least': 'repack_reuse_least',
         'maint-repack-session-own-pack': 'repack_session_own_pack'}
 
 

@@ -31,7 +31,7 @@ for tier in $tiers; do
                 maint-repack-pipe-parity maint-repack-same-result maint-repack-auto-pty maint-repack-force-pipe \
                 maint-repack-quiet-veto maint-repack-refusals-kept maint-repack-retire-span \
                 maint-repack-compress-span maint-repack-count-span maint-repack-session-own-pack \
-                maint-repack-reuse-span; do
+                maint-repack-reuse-span maint-repack-reuse-least; do
             tools/env python3 -I tools/progress-test.py \
                 --den "$DEN_ROOT/target/$tier/den" \
                 --git "${DEN_GIT:-/usr/bin/git}" \
