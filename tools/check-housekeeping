@@ -15,6 +15,7 @@ for tier in native release; do
     "$WOLF" build $flag --deny-warnings probes/pack-client/main.lu -o "target/$tier/pack-client"
     tools/env python3 -I tools/housekeeping-test.py --tier "$tier"
     tools/env python3 -I tools/repack-identity-test.py --tier "$tier"
+    tools/env python3 -I tools/repack-reuse-test.py --tier "$tier"
     tools/env python3 -I tools/validator-test.py --tier "$tier"
     tools/env python3 -I tools/housekeeping-recovery-test.py --tier "$tier"
 done
