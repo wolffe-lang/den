@@ -1,8 +1,9 @@
 #!/bin/sh
 # Own code, scent b6f63a4 tools/in-container pattern. Call under host flock.
 # The image comes from tools/oracle-image: present under its recipe's tag and
-# held to ci/oracle-packages.lock, or built within its bounds (FETCH-FAILURE,
-# exit 75, when the package archive does not answer).
+# held to ci/oracle-packages.lock, or built with no network from the inputs
+# ci/oracle-inputs.lock names, within its bounds (FETCH-FAILURE, exit 75, when
+# no source gives an input or the base image).
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 engine=${DEN_ENGINE:-podman}
