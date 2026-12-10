@@ -409,7 +409,7 @@ pub fn repack_observed(
     // counted and read, before the new pack is built, announce the hold on
     // stderr and wait for one byte (or the end) on stdin.
     if fail == "hold-before-reuse" {
-        eprint("hold-before-reuse")
+        eprint(fail)
         hold_between_removals()?
     }
     observe.event(mut observer, observe.compressing(), 0, names.len, 0)
