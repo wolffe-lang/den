@@ -2,16 +2,23 @@
 """ci/oracle-image-test.py: the oracle image's own proof (python3 only).
 
 tools/oracle-image restores the image every Linux gate leaf runs in, or
-builds it from ci/oracle.Containerfile within bounds, and holds it to
-ci/oracle-packages.lock. These rows drive it against a stand-in engine, so
-nothing is built or fetched:
+fetches its inputs (tools/oracle-inputs) and builds it from
+ci/oracle.Containerfile with no network, within bounds, and holds it to
+ci/oracle-packages.lock. These rows drive it against a stand-in engine and
+inputs already in place, so nothing is built or fetched:
 
   recipe     the image's tag is its recipe, and the recipe changes with the
-             Containerfile, with a file it copies in, and with the builder;
-             a copied-in file that is missing is refused by name.
+             Containerfile, with a file it copies in, with the inputs lock
+             (which stands for the inputs it copies in) and with the builder;
+             a copied-in file that is missing is refused by name; inputs not
+             yet fetched are not.
+  inputs     a build fetches the inputs first and builds with no network; a
+             fetch that fails ends the step with exit 75 and no build; a
+             restored image fetches nothing.
   stall      a build that stops answering is ended at its per-try bound,
              tried again, and the last try ends in FETCH-FAILURE naming the
-             archive, exit 75, inside the sum of the bounds.
+             archive and the time the tries took, exit 75, inside the sum of
+             the bounds.
   fetch      a package fetch that fails (an HTTP 503) is retried, and named
              when every try fails; a fetch that recovers on the next try
              builds.
@@ -25,9 +32,11 @@ nothing is built or fetched:
              a missing lock is a failure, never a pass.
   wiring     the workflow's cache key is the recipe; the image step comes
              before every gate leaf, its timeout covers the sum of the
-             bounds and sits under the job's; the workflow sets no bound of
+             bounds (the inputs' fetch budget among them) and sits under the
+             job's; the workflow sets no bound of
              its own; tools/in-container builds nothing itself.
 """
+import hashlib
 import json
 import os
 import pathlib
@@ -42,6 +51,13 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 TOOL = ROOT / 'tools/oracle-image'
+FETCHER = ROOT / 'tools/oracle-inputs'
+INPUTS_CONTAINERFILE = ('FROM docker.io/library/ubuntu:24.04@sha256:' + '0' * 64 +
+                        '\nCOPY inputs/debs/ /pins/debs/\nRUN true\n')
+DEB = 'x_1.0-1_amd64.deb'
+DEB_BYTES = b'a stand-in package\n'
+# A source no row may reach: every fetch here is the cache or refused at once.
+NOWHERE = 'http://127.0.0.1:9/'
 
 STUB = r'''#!/usr/bin/env python3
 import json, os, pathlib, sys, time
@@ -117,6 +133,13 @@ class Rig:
             (self.root / 'ci/oracle-packages.lock').write_text('# a comment line\n' + lock)
         if TOOL.is_file():
             shutil.copy2(TOOL, self.root / 'tools/oracle-image')
+        if FETCHER.is_file():
+            shutil.copy2(FETCHER, self.root / 'tools/oracle-inputs')
+        uri = NOWHERE + 'ubuntu/20261201T000000Z/pool/main/x/x/' + DEB
+        (self.root / 'ci/oracle-inputs.lock').write_text('# a test lock\noracle %s %s %d SHA512:%s\n' % (
+            uri, DEB, len(DEB_BYTES), hashlib.sha512(DEB_BYTES).hexdigest()))
+        (self.root / 'ci/inputs/debs').mkdir(parents=True)
+        (self.root / 'ci/inputs/debs' / DEB).write_bytes(DEB_BYTES)
         self.state = self.dir / 'state'
         self.state.mkdir()
         self.engine = self.dir / 'engine'
@@ -128,12 +151,18 @@ class Rig:
     def run(self, *args, build='ok', seconds='2', pauses='0 0', attempts='3', timeout=120):
         env = dict(os.environ, DEN_ENGINE=str(self.engine), DEN_CPUS='0', STUB_STATE=str(self.state),
                    STUB_BUILD=build, STUB_PACKAGES=str(self.dir / 'packages'),
-                   DEN_ORACLE_ATTEMPTS=attempts, DEN_ORACLE_ATTEMPT_SECONDS=seconds, DEN_ORACLE_PAUSES=pauses)
+                   DEN_ORACLE_ATTEMPTS=attempts, DEN_ORACLE_ATTEMPT_SECONDS=seconds, DEN_ORACLE_PAUSES=pauses,
+                   ORACLE_INPUTS_LIBRARIAN=NOWHERE, ORACLE_INPUTS_ARCHIVE=NOWHERE, ORACLE_INPUTS_PAUSE='0',
+                   ORACLE_INPUTS_BUDGET='30')
         started = time.monotonic()
         p = subprocess.run([sys.executable, '-I', str(self.root / 'tools/oracle-image'), '--root', str(self.root)]
                            + list(args), env=env, capture_output=True, text=True, timeout=timeout)
         p.seconds = time.monotonic() - started
         return p
+
+    def build_calls(self):
+        calls = self.state / 'calls'
+        return [line for line in calls.read_text().splitlines() if line.startswith('build ')] if calls.is_file() else []
 
     def builds(self):
         calls = self.state / 'calls'
@@ -180,11 +209,39 @@ class OracleImage(unittest.TestCase):
             f.write('\n# a builder change\n')
         self.assertNotEqual(before, rig.tag(), 'recipe-builder')
 
+    def test_recipe_stands_the_inputs_lock_for_the_inputs(self):
+        rig = Rig(self, containerfile=INPUTS_CONTAINERFILE)
+        shutil.rmtree(rig.root / 'ci/inputs')
+        first = rig.run('--tag')
+        self.assertEqual(first.returncode, 0, 'recipe-inputs-not-yet-fetched\n' + first.stdout + first.stderr)
+        with open(rig.root / 'ci/oracle-inputs.lock', 'a') as f:
+            f.write('# another line\n')
+        self.assertNotEqual(first.stdout.strip(), rig.tag(), 'recipe-inputs-lock')
+
+    def test_build_fetches_its_inputs_first_with_no_network(self):
+        rig = Rig(self, containerfile=INPUTS_CONTAINERFILE)
+        p = rig.run()
+        self.assertEqual(p.returncode, 0, 'inputs-build\n' + p.stdout[-2000:] + p.stderr[-2000:])
+        self.assertIn('FETCH OK', p.stdout, 'inputs-fetched')
+        self.assertLess(p.stdout.index('FETCH OK'), p.stdout.index('building'), 'inputs-fetched-before-the-build')
+        calls = rig.build_calls()
+        self.assertEqual(len(calls), 1, 'inputs-one-build')
+        self.assertIn(' --network none ', calls[0] + ' ', 'inputs-build-has-no-network')
+
+    def test_inputs_fetch_failure_ends_before_a_build(self):
+        rig = Rig(self, containerfile=INPUTS_CONTAINERFILE)
+        (rig.root / 'ci/inputs/debs' / DEB).unlink()
+        p = rig.run()
+        self.assertEqual(p.returncode, 75, 'inputs-fetch-failure-exit-75\n' + p.stdout[-2000:] + p.stderr[-2000:])
+        self.assertIn('FETCH-FAILURE oracle-inputs: ' + DEB, p.stdout, 'inputs-fetch-failure-named')
+        self.assertEqual(rig.builds(), 0, 'inputs-fetch-failure-no-build')
+
     def test_stalled_build_ends_named_within_its_bounds(self):
         rig = Rig(self)
         p = rig.run(build='stall', seconds='2', attempts='3', pauses='1 1')
         self.assertEqual(p.returncode, 75, 'stall-exit-75\n' + p.stdout[-2000:])
         self.assertIn('FETCH-FAILURE snapshot.ubuntu.com', p.stdout, 'stall-named')
+        self.assertRegex(p.stdout, r'did not answer: 3 tries in \d+ s, each bounded at 2 s', 'stall-names-the-time')
         self.assertEqual(rig.builds(), 3, 'stall-three-tries')
         self.assertLess(p.seconds, 3 * 2 + 2 + 30, 'stall-within-bounds')
 
@@ -208,11 +265,12 @@ class OracleImage(unittest.TestCase):
         self.assertNotIn('FETCH-FAILURE', p.stdout, 'recipe-error-not-a-fetch')
 
     def test_restored_image_is_used_without_a_build(self):
-        rig = Rig(self)
+        rig = Rig(self, containerfile=INPUTS_CONTAINERFILE)
         rig.cached(rig.tag())
         p = rig.run('--cache', str(rig.cache), build='stall')
         self.assertEqual(p.returncode, 0, 'restored\n' + p.stdout[-2000:])
         self.assertEqual(rig.builds(), 0, 'restored-no-build')
+        self.assertNotIn('FETCH OK', p.stdout, 'restored-fetches-nothing')
         self.assertFalse((rig.cache / 'oracle-image.tar').exists(), 'restored-archive-dropped-after-load')
 
     def test_stale_cache_is_refused(self):
@@ -269,7 +327,12 @@ class OracleImage(unittest.TestCase):
             self.assertTrue(m, 'wiring-image-step-bounded ' + name)
             worst = int(re.search(r'worst=(\d+)', subprocess.run(
                 [sys.executable, '-I', str(TOOL), '--bounds'], capture_output=True, text=True,
-                env={k: v for k, v in os.environ.items() if not k.startswith('DEN_ORACLE_')}).stdout)[1])
+                env={k: v for k, v in os.environ.items()
+                     if not k.startswith(('DEN_ORACLE_', 'ORACLE_INPUTS_'))}).stdout)[1])
+            bounds = subprocess.run([sys.executable, '-I', str(TOOL), '--bounds'], capture_output=True, text=True,
+                                    env={k: v for k, v in os.environ.items()
+                                         if not k.startswith(('DEN_ORACLE_', 'ORACLE_INPUTS_'))}).stdout
+            self.assertRegex(bounds, r'\bfetch=1800\b', 'wiring-bounds-count-the-fetch ' + name)
             self.assertLess(worst + 300, int(m[1]) * 60, 'wiring-step-covers-the-bounds ' + name)
             self.assertLess(int(m[1]) + 120, job_minutes, 'wiring-step-under-the-job ' + name)
             self.assertIn('${{ steps.oracle-recipe.outputs.key }}', parts[restore[0]], 'wiring-key-is-the-recipe ' + name)
