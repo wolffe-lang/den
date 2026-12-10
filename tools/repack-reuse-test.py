@@ -73,20 +73,20 @@ def fx_whole():
     commit(s, 0, 'whole\n', False)
     for n in range(40):
         blob(s, f'b{n:02d}', b''.join(hashlib.sha256(f'whole {n}:{k}'.encode()).digest() for k in range(64)))
-    git(p, 'fast-import', '--quiet', data=bytes(s + b'\ndone\n'))
+    git(p, '-c', 'fastimport.unpackLimit=0', 'fast-import', '--quiet', data=bytes(s + b'\ndone\n'))
     return p
 
 
 def fx_ofs():
     p = init('ofs')
-    git(p, 'fast-import', '--quiet', data=bytes(text_history(60, 6)))
+    git(p, '-c', 'fastimport.unpackLimit=0', 'fast-import', '--quiet', data=bytes(text_history(60, 6)))
     git(p, 'repack', '-a', '-d', '-f', '-q')
     return p
 
 
 def fx_ref():
     p = init('ref')
-    git(p, 'fast-import', '--quiet', data=bytes(text_history(60, 6)))
+    git(p, '-c', 'fastimport.unpackLimit=0', 'fast-import', '--quiet', data=bytes(text_history(60, 6)))
     git(p, '-c', 'repack.useDeltaBaseOffset=false', 'repack', '-a', '-d', '-f', '-q')
     return p
 
@@ -98,7 +98,7 @@ def fx_chain60():
         lines[v] = f'edited in version {v:03d}\n'
         commit(s, v, f'v{v:02d}\n', v > 0)
         blob(s, 'f', ''.join(lines).encode())
-    git(p, 'fast-import', '--quiet', '--depth=60', data=bytes(s))
+    git(p, '-c', 'fastimport.unpackLimit=0', 'fast-import', '--quiet', '--depth=60', data=bytes(s))
     return p
 
 
@@ -111,12 +111,12 @@ def fx_base_unselected():
     s.extend(b'commit refs/heads/dropped\nmark :9\ncommitter ' + COMMITTER.encode() + b' 1700000001 +0000\ndata 4\nbig\n')
     s.extend(b'from :1\n')
     blob(s, 'f', big)
-    git(p, 'fast-import', '--quiet', data=bytes(s))
+    git(p, '-c', 'fastimport.unpackLimit=0', 'fast-import', '--quiet', data=bytes(s))
     names = git(p, 'cat-file', '--batch-all-objects', '--batch-check=%(objectname)')
     git(p, 'pack-objects', '-q', '--delta-base-offset', '.git/objects/pack/pack', data=names)
     git(p, 'update-ref', '-d', 'refs/heads/dropped')
-    packs = sorted((p/'.git/objects/pack').glob('*.pack'), key=lambda x: x.stat().st_mtime_ns)
-    for old in packs[:-1]:
+    made = sorted((p/'.git/objects/pack').glob('*.pack'), key=lambda x: x.stat().st_mtime_ns)
+    for old in made[:-1]:
         for ext in ('.pack', '.idx', '.rev'):
             if old.with_suffix(ext).exists():
                 old.with_suffix(ext).unlink()
