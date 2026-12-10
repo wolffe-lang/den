@@ -1,6 +1,6 @@
 # Changes
 
-## 0.1.0 — 2026-11-20
+## 0.1.0 — 2026-12-10
 
 - First 0.1.0 preview of Git-compatible objects, local history, worktree operations and experimental transports. This is not a complete replacement for Git.
 - Align the package and CLI release version. Release builds record the compiler observed at build time; local source builds report unrecorded provenance.
