@@ -7,7 +7,8 @@
   every pack it reads): on a one-pack repository every entry that qualifies (selected, not also held loose, depth at
   most 50) is copied: a whole entry or a REF delta byte for byte, an OFS delta with its type, size and compressed
   stream unchanged and its distance naming its base's new offset; no entry is deeper than 50. With two or more packs
-  no entry is copied.
+  no entry is copied. The ofs-moved fixture writes loose one entry that sits between a copied OFS delta and its base, so
+  the copied delta's distance must change.
 - repack-reuse-mixed-git: a one-pack repository of REF deltas with loose versions beside it: den's pack mixes REF
   (copied) and OFS (encoded) entries, and the pinned Git's verify-pack -v, fsck --full and a clone over file:// all
   accept it; the clone holds every object byte for byte.
@@ -153,6 +154,40 @@ def fx_two_packs():
     git(q, 'add', 'f00.txt')
     git(q, 'commit', '-q', '-m', 'one more')
     git(q, 'repack', '-d', '-q')
+    return q
+
+
+def fx_ofs_moved():
+    # The ofs pack with one entry that sits between a copied OFS delta and its base also written loose: that entry is
+    # encoded after the copied ones, so the delta's distance to its base changes in the new pack.
+    p = fx_ofs()
+    q = root/'fx-ofs-moved'
+    shutil.move(str(p), str(q))
+    (idx,) = packs(q)
+    e = entries(idx)
+    by_offset = sorted(e.items(), key=lambda kv: kv[1]['offset'])
+    pick = None
+    for name, d in by_offset:
+        if d['kind'] != 6:
+            continue
+        chain, x = set(), d
+        while x['kind'] in (6, 7):
+            chain.add(x['base_name'])
+            x = e[x['base_name']]
+        between = [n for n, y in by_offset if e[d['base_name']]['offset'] < y['offset'] < d['offset'] and n not in chain]
+        if between:
+            pick = (name, between[0])
+            break
+    assert pick, 'fixture: no OFS delta with another entry between it and its base'
+    delta, moved = pick
+    kind = git(q, 'cat-file', '-t', moved).strip()
+    body = git(q, 'cat-file', kind.decode(), moved)
+    raw = kind + b' ' + str(len(body)).encode() + b'\0' + body
+    assert hashlib.sha1(raw).hexdigest() == moved, 'fixture: the loose copy'
+    path = q/'.git/objects'/moved[:2]/moved[2:]
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(zlib.compress(raw))
+    print(f'READING repack-reuse-faithful ofs-moved delta={delta} moved={moved} base={e[delta]["base_name"]}', flush=True)
     return q
 
 
@@ -316,7 +351,7 @@ def mixed_git(source):
 
 FIXTURES = [('whole', fx_whole, FORMS), ('ofs', fx_ofs, FORMS), ('ref', fx_ref, FORMS), ('chain-60', fx_chain60, FORMS),
             ('base-unselected', fx_base_unselected, ['a-n', 'a-d-k-n']), ('mixed', fx_mixed, FORMS),
-            ('two-packs', fx_two_packs, FORMS), ('den-twice', fx_den_twice, FORMS)]
+            ('ofs-moved', fx_ofs_moved, FORMS), ('two-packs', fx_two_packs, FORMS), ('den-twice', fx_den_twice, FORMS)]
 for name, build, forms in FIXTURES:
     try:
         source = build()
