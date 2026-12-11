@@ -221,7 +221,7 @@ def seam_unreachable(fixture):
  calls=[]
  for f in sorted((R/'src').rglob('*.lu')):
   text=f.read_text()
-  for seam in ('hold-after-pack-removal','hold-before-reuse'):
+  for seam in ('hold-after-pack-removal','hold-before-reuse','hold-after-retirement'):
    if seam in text and (f!=R/'src/packcmd/housekeeping.lu' or text.count(seam)!=1):
     problems.append((str(f.relative_to(R)),'names the seam '+seam,text.count(seam)))
   for line in text.splitlines():
@@ -230,12 +230,48 @@ def seam_unreachable(fixture):
    arguments=[x.strip() for x in m.group(2).split(',')]
    calls.append((str(f.relative_to(R)),m.group(1),arguments[SEAM_POSITION[m.group(1)]]))
  hk=(R/'src/packcmd/housekeeping.lu').read_text()
- for seam in ('hold-after-pack-removal','hold-before-reuse'):
+ for seam in ('hold-after-pack-removal','hold-before-reuse','hold-after-retirement'):
   if hk.count(seam)!=1:problems.append(('housekeeping.lu names the seam '+seam,hk.count(seam)))
  if not calls or not all(x[2] in ('""','fail') for x in calls):problems.append(('a failure argument that is not "" or forwarded',calls))
  if ('src/packcmd/housekeeping.lu','repack_observed','""') not in calls:problems.append(('the CLI repack passes no seam',calls))
  assert not problems,problems
  print('PASS seam-unreachable the CLI retired with stdin open;',len(calls),'repack calls pass "" or forward fail',flush=True)
+# The pack session repack opens for counting holds each pack's index descriptor until it is released (a caller that
+# opened the session itself releases it). Held at the seam after retirement and prune-packed, before repack returns,
+# the client must hold no descriptor on a pack index file, retired or kept. Counted from outside the process: its
+# /proc fd links on Linux, lsof's names on macOS (both name a removed file by its old path).
+INDEX_NAME=re.compile(r'/objects/pack/pack-[0-9a-f]{40}\.idx( \(deleted\))?$')
+def index_descriptors(pid):
+ fds=pathlib.Path('/proc/%d/fd'%pid)
+ if fds.is_dir():
+  names=[]
+  for fd in fds.iterdir():
+   try:names.append(os.readlink(fd))
+   except OSError:pass
+ else:
+  q=subprocess.run(['lsof','-n','-P','-p',str(pid),'-Fn'],capture_output=True,text=True,timeout=60)
+  assert q.returncode==0,('lsof',q.returncode,q.stderr[-400:])
+  names=[l[1:] for l in q.stdout.splitlines() if l.startswith('n')]
+ return sorted(n for n in names if INDEX_NAME.search(n))
+def retire_index_descriptors(fixture,ids,expected):
+ p=root/'retire-index-descriptors';shutil.copytree(fixture,p);packdir=p/'.git/objects/pack'
+ old=sorted(x.name for x in packdir.glob('*.idx'));assert len(old)>=2,('fixture: two or more packs',old)
+ argv=[str(C),str(p/'.git'),'repack','hold-after-retirement']
+ held=subprocess.Popen(argv,cwd=p,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+ try:
+  line=held.stderr.readline()
+  assert line==b'hold-after-retirement\n',('the repack did not reach the seam after retirement',line,held.poll())
+  open_indexes=index_descriptors(held.pid)
+  out,err=held.communicate(b'',timeout=120)
+ finally:
+  if held.poll() is None:held.kill();held.wait()
+ rows.append(dict(args=argv,case='retire-index-descriptors',stdout=out.hex(),stderr=err.hex(),status=held.returncode,held=open_indexes))
+ print('READING retire-index-descriptors packs_before=%d held_index_descriptors=%d'%(len(old),len(open_indexes)),flush=True)
+ assert held.returncode==0,('the held repack did not finish',held.returncode,err[-400:])
+ assert len(list(packdir.glob('*.pack')))==1,('one pack left',sorted(packdir.iterdir()))
+ assert call(p,G,'cat-file','--batch',data=ids).stdout==expected
+ assert open_indexes==[],('index descriptors held after retirement',open_indexes)
+ print('PASS retire-index-descriptors no pack index descriptor held after retirement ('+str(len(old))+' packs retired)',flush=True)
 try:
  if not auto_work_proof():raise SystemExit(1)
  if args.proof_only:raise SystemExit(0)
@@ -301,6 +337,9 @@ try:
  try:seam_unreachable(guard)
  except (AssertionError,subprocess.SubprocessError) as exc:
   print('FAIL seam-unreachable',str(exc)[:2000],flush=True);failed.append('seam-unreachable')
+ try:retire_index_descriptors(guard,ids,expected)
+ except (AssertionError,subprocess.SubprocessError) as exc:
+  print('FAIL retire-index-descriptors',str(exc)[:2000],flush=True);failed.append('retire-index-descriptors')
  assert not failed,failed
 finally:
  (R/'target'/('recovery-'+args.tier+'-'+args.run+'.json')).write_text(json.dumps(dict(rows=rows,refusals=refusals,states=states,contents=contents)))

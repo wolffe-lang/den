@@ -497,6 +497,13 @@ pub fn repack_observed(
     // (pack.read_object), never through the session loaded before install:
     // only the new pack holds the objects that were loose.
     prune_packed(loaded, false)?
+    // A seam for the recovery rows only: after retirement and prune-packed,
+    // before repack returns, announce the hold on stderr and wait for one byte
+    // (or the end) on stdin, so the descriptors repack still holds can be read.
+    if fail == "hold-after-retirement" {
+        eprint(fail)
+        hold_between_removals()?
+    }
     true
 }
 
