@@ -351,7 +351,11 @@ pub fn repack_observed(
     // and loading each index again. The session never lists the pack this
     // repack installs and still lists the packs it retires; a read through
     // it that misses is answered afresh (pack.session_find).
-    let loaded = object.opened(repo)
+    // The session holds each pack's index descriptor until it is released: a
+    // session repack opened itself is released before the old packs are
+    // retired, and on every earlier return.
+    var loaded = object.opened(repo)
+    defer { if !repo.packs.loaded { object.release_opened(mut loaded) } }
     var names = reachable(loaded)?
     if keep {
         for name in items.packed { (mut names).push(copy name) }
@@ -492,6 +496,9 @@ pub fn repack_observed(
         }
     }
     if fail == "before-removal" { return io }
+    // Nothing reads through the session from here on: retirement and
+    // prune-packed read each index and packed copy afresh.
+    if !repo.packs.loaded { object.release_opened(mut loaded) }
     retire_packs(loaded, name, items.indexes, fail)?
     // prune-packed reads each loose object's packed copy afresh
     // (pack.read_object), never through the session loaded before install:
