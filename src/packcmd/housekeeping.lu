@@ -222,6 +222,7 @@ pub fn prune_present(
             let dir = "{repo.gitdir}/objects/{prefix}"
             if fs.entries(dir)?.len == 0 { fs.remove_dir(dir)? }
         }
+        fs.sync_dir("{repo.gitdir}/objects")?
     }
 }
 
