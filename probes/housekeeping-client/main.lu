@@ -1,3 +1,6 @@
+use std.fs
+use object
+use oid
 use packcmd
 use repository
 
@@ -28,7 +31,35 @@ fn main() -> int {
         let items = packcmd.inventory(repo) else |e| { eprint("{e}"); return 1 }
         var present = Map[str, bool]()
         present[args[2]] = true
-        packcmd.prune_present(repo, false, items, present) else |e| { eprint("{e}"); return 1 }
+        packcmd.prune_present(repo, false, items, present, "") else |e| { eprint("{e}"); return 1 }
+        return 0
+    }
+    // REPO prune-packed SEAM: prune-packed with one of prune_present's failure
+    // seams (tools/prune-seam-test.py's cut and kill rows).
+    if args[1] == "prune-packed" && args.len == 3 {
+        packcmd.prune_packed(repo, false, args[2]) else |e| { eprint("{e}"); return 1 }
+        return 0
+    }
+    // REPO read FILE: each name FILE lists, read as any command reads it (a
+    // loose copy first, then the packs), written as Git's cat-file --batch.
+    if args[1] == "read" && args.len == 3 {
+        let text = fs.read_text(args[2]) else |e| { eprint("{e}"); return 1 }
+        var reader = object.reader(repo)
+        var out = fs.stdout()
+        for name in text.split("\n") {
+            if name == "" { continue }
+            let id = oid.parse("sha1", name) else |e| { eprint("{name}: {e}"); return 1 }
+            let value = object.read_with(mut reader, id, 16777216) else |e| {
+                eprint("{name}: {e}")
+                return 1
+            }
+            fs.write(mut out, "{name} {value.kind} {value.data.len}\n") else |e| {
+                eprint("{e}")
+                return 1
+            }
+            fs.write_chunk(mut out, value.data) else |e| { eprint("{e}"); return 1 }
+            fs.write(mut out, "\n") else |e| { eprint("{e}"); return 1 }
+        }
         return 0
     }
     if args[1] != "repack" || args.len != 3 { return 2 }
