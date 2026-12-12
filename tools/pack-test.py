@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Independent pack/idx writer from gitformat-pack; no implementation oracle code."""
-import argparse, hashlib, json, pathlib, random, re, shutil, struct, subprocess, zlib
+import argparse, hashlib, json, os, pathlib, random, re, shutil, signal, struct, subprocess, time, zlib
 P = argparse.ArgumentParser(); P.add_argument('--tier', default='native'); A = P.parse_args()
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 OUT = ROOT / 'target' / ('pack-' + A.tier); OUT.mkdir(parents=True, exist_ok=True)
@@ -285,6 +285,52 @@ for k in range(20):
     (r_packs/'objects'/'pack'/f'pack-m{k:02d}.pack').write_bytes(pk); (r_packs/'objects'/'pack'/f'pack-m{k:02d}.idx').write_bytes(ik)
     packs_idx.append(len(ik))
 open_counts_row('open-counts-many-packs', r_packs, packs_idx, [50] * 20)
+# An index whose size changes while verify-pack inspects its pack is refused by name. The inspection reads names
+# through the one index descriptor it holds and checks the index's size once, at its end, so the change is made
+# inside it: verify-pack is stopped until it holds the pack open (the index is loaded by then), the index grows by 20
+# bytes, and it is continued. Descriptors are read from outside: /proc fd links on Linux, lsof's names on macOS.
+def open_names(pid):
+    fds = pathlib.Path(f'/proc/{pid}/fd')
+    if fds.is_dir():
+        names = []
+        for fd in fds.iterdir():
+            try: names.append(os.readlink(fd))
+            except OSError: pass
+        return names
+    q = subprocess.run(['lsof', '-n', '-P', '-p', str(pid), '-Fn'], capture_output=True, text=True, timeout=60)
+    return [line[1:] for line in q.stdout.splitlines() if line.startswith('n')]
+def index_changed_row(name, r):
+    idx_path = r/'objects'/'pack'/'pack-fixture.idx'; pack_path = idx_path.with_suffix('.pack')
+    den = ROOT/'target'/A.tier/'den'; out_path = OUT/(name + '.stdout'); err_path = OUT/(name + '.stderr')
+    with open(out_path, 'wb') as o, open(err_path, 'wb') as e:
+        pid = os.posix_spawn(str(den), [str(den), 'verify-pack', str(idx_path)], dict(os.environ), file_actions=[
+            (os.POSIX_SPAWN_OPEN, 0, os.devnull, os.O_RDONLY, 0), (os.POSIX_SPAWN_DUP2, o.fileno(), 1),
+            (os.POSIX_SPAWN_DUP2, e.fileno(), 2)])
+    held, stops, status = False, 0, None
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        os.kill(pid, signal.SIGSTOP)
+        _, status = os.waitpid(pid, os.WUNTRACED)
+        if not os.WIFSTOPPED(status): break
+        stops += 1
+        if str(pack_path.resolve()) in [os.path.realpath(n) for n in open_names(pid)]:
+            held = True; break
+        os.kill(pid, signal.SIGCONT); time.sleep(0.002)
+    else:
+        os.kill(pid, signal.SIGKILL); os.kill(pid, signal.SIGCONT); _, status = os.waitpid(pid, 0)
+    if held:
+        with open(idx_path, 'ab') as f: f.write(b'\0' * 20)
+        os.kill(pid, signal.SIGCONT)
+        _, status = os.waitpid(pid, 0)
+    code = os.waitstatus_to_exitcode(status) if status is not None and not os.WIFSTOPPED(status) else None
+    out, err = out_path.read_bytes(), err_path.read_bytes()
+    good = held and code not in (0, None) and b'pack index changed' in err and not out
+    rows.append(dict(name=name, ok=good, held=held, stops=stops, code=code, stdout_sha256=hashlib.sha256(out).hexdigest(),
+                     stderr=err.decode(errors='replace')))
+    print(f'READING {name} held_inside={held} stops={stops} exit={code} stderr={err.decode(errors="replace").strip()[:120]!r}',
+          flush=True)
+    if not good: print(name, held, stops, code, out[:200], err[:300], flush=True)
+index_changed_row('index-changed-during-inspection', repo('index-changed', pack_many, idx_many))
 (OUT/'results.json').write_text(json.dumps(rows,indent=2)+'\n')
 print(f'pack structural: {sum(x["ok"] for x in rows)}/{len(rows)}; zero skips',flush=True)
 raise SystemExit(not all(x['ok'] for x in rows))
