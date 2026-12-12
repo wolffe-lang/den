@@ -354,7 +354,7 @@ pub fn repack_observed(
     // The session holds each pack's index descriptor until it is released: a
     // session repack opened itself is released before the old packs are
     // retired, and on every earlier return.
-    var loaded = object.opened(repo)
+    var loaded = copy repo
     defer { if !repo.packs.loaded { object.release_opened(mut loaded) } }
     var names = reachable(loaded)?
     if keep {
