@@ -1,0 +1,156 @@
+// Reuse on one pack (den#265): which entries of a repository's one pack repack
+// copies instead of encoding, and the copy. A copied entry's bytes are the
+// pack's, checked against its index CRC as they are read; only an offset
+// delta's distance to its base is rewritten, for its new place.
+
+/// Entries copied from one pack into a new pack, ahead of the encoded ones:
+/// each one's name, offset in the new pack and CRC, and the copied objects'
+/// total length.
+pub struct Copied {
+    names: List[str],
+    offsets: List[int],
+    crcs: List[int],
+    length: int,
+}
+
+/// Nothing copied.
+pub fn no_copy() -> Copied {
+    Copied {
+        names: List[str](),
+        offsets: List[int](),
+        crcs: List[int](),
+        length: 0,
+    }
+}
+
+/// What repack copies from a repository's one pack: that pack's index, its
+/// rows (inspect's, in pack order) and the planned rows (reuse_plan's).
+pub struct Reuse {
+    idx: str,
+    rows: List[PackedEntry],
+    plan: List[int],
+}
+
+/// Nothing to copy.
+pub fn no_reuse() -> Reuse {
+    Reuse {
+        idx: "",
+        rows: List[PackedEntry](),
+        plan: List[int](),
+    }
+}
+
+/// The rows of a repository's one pack (inspect's, in pack order) that repack
+/// copies, as indexes into rows, in pack order: each selected and not also
+/// held loose, and stored whole, or a delta whose base is copied, at depth at
+/// most 50 (the writer's own limit). An entry whose base is not copied is
+/// encoded instead, and so are its deltas.
+pub fn reuse_plan(
+    rows: List[PackedEntry],
+    selected: Map[str, bool],
+    loose: Map[str, bool],
+) -> List[int] {
+    var at = Map[str, int](), ok = List[bool]()
+    for i in 0..rows.len {
+        at[rows[i].name] = i
+        (mut ok).push(false)
+    }
+    // By depth, so a base is settled before its deltas, wherever it sits.
+    for depth in 0..51 {
+        for i in 0..rows.len {
+            if rows[i].depth != depth { continue }
+            if !(selected[rows[i].name] else false) || (loose[rows[i].name] else false) {
+                continue
+            }
+            if depth == 0 {
+                ok[i] = true
+            } else {
+                let b = at[rows[i].base] else -1
+                if b >= 0 && ok[b] { ok[i] = true }
+            }
+        }
+    }
+    var out = List[int]()
+    for i in 0..rows.len {
+        if ok[i] { (mut out).push(i) }
+    }
+    out
+}
+
+/// Copy the planned rows of reuse's pack onto the end of out, the new pack's
+/// bytes so far, in pack order. out's capacity is grown once to hold every
+/// planned entry first, so the copy keeps nothing beside the pack it writes:
+/// an entry's distance to its base only shrinks when entries between them
+/// are not copied. Each entry is read in windows of at most 1 MiB; its CRC
+/// over the bytes read must be the index's, or the copy refuses (pack reuse
+/// entry CRC). An offset delta's distance is rewritten for its new offset;
+/// every other byte is the pack's.
+pub fn reuse_copy(mut out: List[byte], reuse: Reuse) -> Copied ! PackErrors {
+    let index = load_index(reuse.idx)?
+    let fd = open_pack("{reuse.idx[0..reuse.idx.len - 4]}.pack")?
+    defer fs_close(fd) else |_| {}
+    let end = structure(fd, index, true)? - 20
+    var spans = 0
+    for i in reuse.plan {
+        let offset = reuse.rows[i].offset
+        if slot_at(index, offset) < 0 { return Unsupported("pack reuse entry") }
+        spans += next_offset(index, offset, end) - offset
+    }
+    check_output(out.len, spans)?
+    (mut out).reserve(out.len + spans)
+    var copied = no_copy(), moved = Map[int, int]()
+    for i in reuse.plan {
+        let offset = reuse.rows[i].offset
+        let slot = slot_at(index, offset)
+        let span = next_offset(index, offset, end) - offset
+        let at = out.len
+        moved[offset] = at
+        check_output(at, span + 8)?
+        var source = 0, written = 0, pos = 0, missing_base = false, short_header = false
+        while pos < span {
+            region window {
+                let want = if span - pos > 1048576 then 1048576 else span - pos
+                let bytes = read_window(fd, offset + pos, want)?
+                source = crc_part(source, bytes, 0, bytes.len)
+                var from = 0
+                if pos == 0 {
+                    // The entry header: type and size, then an offset delta's
+                    // distance to its base, which moves with the copy.
+                    var p = 1, b = bytes[0] as int
+                    while b >= 128 && p < bytes.len {
+                        b = bytes[p] as int
+                        p += 1
+                    }
+                    if bytes[0] as int >> 4 & 7 == 6 {
+                        if p >= bytes.len { short_header = true; break }
+                        var c = bytes[p] as int, distance = c & 127, q = p + 1
+                        while c >= 128 && q < bytes.len {
+                            c = bytes[q] as int
+                            distance = (distance + 1) * 128 + (c & 127)
+                            q += 1
+                        }
+                        let base = moved[offset - distance] else -1
+                        if base < 0 { missing_base = true; break }
+                        var head = List[byte]()
+                        for k in 0..p { (mut head).push(bytes[k]) }
+                        for x in offset_bytes(at - base) { (mut head).push(x) }
+                        for x in head { (mut out).push(x) }
+                        written = crc_part(written, head, 0, head.len)
+                        from = q
+                    }
+                }
+                for k in from..bytes.len { (mut out).push(bytes[k]) }
+                written = crc_part(written, bytes, from, bytes.len)
+                pos += bytes.len
+            }
+        }
+        if short_header { return Unsupported("pack entry header") }
+        if missing_base { return Unsupported("pack reuse delta base") }
+        if source != slot_crc(index, slot)? { return Unsupported("pack reuse entry CRC") }
+        (mut copied.names).push(copy reuse.rows[i].name)
+        (mut copied.offsets).push(at)
+        (mut copied.crcs).push(written)
+        copied.length += reuse.rows[i].length
+    }
+    copied
+}

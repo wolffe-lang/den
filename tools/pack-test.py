@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Independent pack/idx writer from gitformat-pack; no implementation oracle code."""
-import argparse, hashlib, json, pathlib, random, re, shutil, struct, subprocess, zlib
+import argparse, hashlib, json, os, pathlib, random, re, shutil, signal, struct, subprocess, time, zlib
 P = argparse.ArgumentParser(); P.add_argument('--tier', default='native'); A = P.parse_args()
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 OUT = ROOT / 'target' / ('pack-' + A.tier); OUT.mkdir(parents=True, exist_ok=True)
@@ -257,13 +257,16 @@ def open_counts_row(name, r, idx_lens, objects):
     p = subprocess.run([str(CLIENT), '--open-counts', str(r)], capture_output=True, timeout=120)
     out = p.stdout.decode(errors='replace')
     m = re.fullmatch(r'loaded=true opens=(\d+) reads=(\d+) pushed=(\d+) sorted=(\d+)\n', out)
-    reads = sum(-(-n // 1048576) for n in idx_lens)
+    # Opening retains the fixed header/fanout and 20-byte pack checksum, not
+    # the whole index. Normal complete positional reads require no joining.
+    reads = 2 * len(idx_lens)
+    pushed = 0
     # Per index: two lists set up and copied out, then up to three passes of at
     # most 257 counters zeroed and summed and every key counted and moved.
     sort = sum(3 * n + 257 + 3 * (514 + 2 * n) for n in objects)
     good = (p.returncode == 0 and not p.stderr and m is not None and int(m.group(1)) == len(idx_lens)
-            and int(m.group(2)) <= reads and int(m.group(3)) == 0 and int(m.group(4)) <= sort)
-    bound = f'opens={len(idx_lens)} reads<={reads} pushed=0 sorted<={sort}'
+            and int(m.group(2)) <= reads and int(m.group(3)) <= pushed and int(m.group(4)) <= sort)
+    bound = f'opens={len(idx_lens)} reads<={reads} pushed<={pushed} sorted<={sort}'
     rows.append(dict(name=name, ok=good, code=p.returncode, stdout=out, bound=bound, stderr=p.stderr.decode(errors='replace')))
     if not good: print(name, p.returncode, out.strip(), 'bound', bound, p.stderr[:300], flush=True)
 open_counts_row('open-counts-small', repo('open-counts-small', pack, idx), [len(idx)], [3])
@@ -282,6 +285,100 @@ for k in range(20):
     (r_packs/'objects'/'pack'/f'pack-m{k:02d}.pack').write_bytes(pk); (r_packs/'objects'/'pack'/f'pack-m{k:02d}.idx').write_bytes(ik)
     packs_idx.append(len(ik))
 open_counts_row('open-counts-many-packs', r_packs, packs_idx, [50] * 20)
+# An index whose size changes while verify-pack inspects its pack is refused by name. The inspection reads names
+# through the one index descriptor it holds and checks the index's size once, at its end, so the change is made
+# inside it: verify-pack is stopped until it holds the pack open (the index is loaded by then), the index grows by 20
+# bytes, and it is continued. Descriptors are read from outside: /proc fd links on Linux, lsof's names on macOS.
+def open_names(pid):
+    fds = pathlib.Path(f'/proc/{pid}/fd')
+    if fds.is_dir():
+        names = []
+        for fd in fds.iterdir():
+            try: names.append(os.readlink(fd))
+            except OSError: pass
+        return names
+    q = subprocess.run(['lsof', '-n', '-P', '-p', str(pid), '-Fn'], capture_output=True, text=True, timeout=60)
+    return [line[1:] for line in q.stdout.splitlines() if line.startswith('n')]
+def index_changed_row(name, r):
+    idx_path = r/'objects'/'pack'/'pack-fixture.idx'; pack_path = idx_path.with_suffix('.pack')
+    den = ROOT/'target'/A.tier/'den'; out_path = OUT/(name + '.stdout'); err_path = OUT/(name + '.stderr')
+    with open(out_path, 'wb') as o, open(err_path, 'wb') as e:
+        pid = os.posix_spawn(str(den), [str(den), 'verify-pack', str(idx_path)], dict(os.environ), file_actions=[
+            (os.POSIX_SPAWN_OPEN, 0, os.devnull, os.O_RDONLY, 0), (os.POSIX_SPAWN_DUP2, o.fileno(), 1),
+            (os.POSIX_SPAWN_DUP2, e.fileno(), 2)])
+    held, stops, status = False, 0, None
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        os.kill(pid, signal.SIGSTOP)
+        _, status = os.waitpid(pid, os.WUNTRACED)
+        if not os.WIFSTOPPED(status): break
+        stops += 1
+        if str(pack_path.resolve()) in [os.path.realpath(n) for n in open_names(pid)]:
+            held = True; break
+        os.kill(pid, signal.SIGCONT); time.sleep(0.002)
+    else:
+        os.kill(pid, signal.SIGKILL); os.kill(pid, signal.SIGCONT); _, status = os.waitpid(pid, 0)
+    if held:
+        with open(idx_path, 'ab') as f: f.write(b'\0' * 20)
+        os.kill(pid, signal.SIGCONT)
+        _, status = os.waitpid(pid, 0)
+    code = os.waitstatus_to_exitcode(status) if status is not None and not os.WIFSTOPPED(status) else None
+    out, err = out_path.read_bytes(), err_path.read_bytes()
+    good = held and code not in (0, None) and b'pack index changed' in err and not out
+    rows.append(dict(name=name, ok=good, held=held, stops=stops, code=code, stdout_sha256=hashlib.sha256(out).hexdigest(),
+                     stderr=err.decode(errors='replace')))
+    print(f'READING {name} held_inside={held} stops={stops} exit={code} stderr={err.decode(errors="replace").strip()[:120]!r}',
+          flush=True)
+    if not good: print(name, held, stops, code, out[:200], err[:300], flush=True)
+index_changed_row('index-changed-during-inspection', repo('index-changed', pack_many, idx_many))
+# verify-pack's inspection takes each entry's type, size and base from the header its own read of that entry parsed a
+# moment earlier, at the same offset, instead of reading and parsing it again. Its answers for these headers are the
+# ones the inspection gave with its own parse: an object of 16,777,216 bytes is accepted and one byte more refused
+# (the inspection's object-size limit, applied again to a reused header), unknown types and a missing reference base
+# are refused, and delta chains are held to 64 links. A header with redundant continuation bytes is accepted, as a
+# read accepts it.
+def padded_pack(entries):
+    """entries: (type, body, raw, reference, pad), pad redundant zero continuation bytes after the size."""
+    data = bytearray(b'PACK' + u32(2) + u32(len(entries))); records = []; offsets = []
+    for t, body, raw, reference, pad in entries:
+        pos = len(data); offsets.append(pos)
+        if t == 6: reference = ofs(pos - offsets[reference])
+        head = bytearray(header(t, len(raw)))
+        for _ in range(pad): head[-1] |= 128; head.append(0)
+        encoded = bytes(head) + reference + zlib.compress(raw)
+        data.extend(encoded); records.append((oid('blob', body), zlib.crc32(encoded), pos))
+    packed = bytes(data) + sha(data)
+    records.sort(); fan = b''.join(u32(sum(x[0][0] <= n for x in records)) for n in range(256))
+    index = (b'\xfftOc' + u32(2) + fan + b''.join(x[0] for x in records) + b''.join(u32(x[1]) for x in records)
+             + b''.join(u32(x[2]) for x in records) + packed[-20:])
+    return packed, index + sha(index)
+def verify_ok(name, r):
+    p = subprocess.run([str(ROOT/'target'/A.tier/'den'), 'verify-pack', str(r/'objects'/'pack'/'pack-fixture.idx')], capture_output=True, timeout=120)
+    good = p.returncode == 0 and not p.stdout and not p.stderr
+    rows.append(dict(name=name, ok=good, code=p.returncode, stdout_sha256=hashlib.sha256(p.stdout).hexdigest(), stderr=p.stderr.decode(errors='replace')))
+    if not good: print(name, p.returncode, p.stdout[:200], p.stderr, flush=True)
+tiny = b'tiny\n'; wide = b'abcdef' * 200; edited = wide[:500] + b'NEW' + wide[503:]
+chains = {}
+for depth in (64, 65):
+    chains[depth] = [(3, b'0', b'0', b'', 0)] + [(6, str(n).encode(), insert(str(n - 1).encode(), str(n).encode()), n - 1, 0)
+                                                for n in range(1, depth + 1)]
+for name, entries, expected in [
+        ('header-pad3', [(3, tiny, tiny, b'', 3)], None),
+        ('header-pad4', [(3, tiny, tiny, b'', 4)], None),
+        ('header-delta-pad3', [(3, wide, wide, b'', 0), (6, edited, insert(wide, edited), 0, 3)], None),
+        ('header-base-pad3', [(3, wide, wide, b'', 3), (6, edited, insert(wide, edited), 0, 0)], None),
+        ('header-size-16777216', [(3, bytes(16777216), bytes(16777216), b'', 0)], None),
+        ('header-size-16777217', [(3, bytes(16777217), bytes(16777217), b'', 0)],
+         'limit: a pack object larger than 16777216 bytes'),
+        ('header-type-0', [(0, tiny, tiny, b'', 0)], 'pack object type'),
+        ('header-type-5', [(5, tiny, tiny, b'', 0)], 'pack object type'),
+        ('header-ref-thin', [(7, edited, insert(wide, edited), oid('blob', wide), 0)], 'thin pack REF_DELTA base'),
+        ('header-chain-64', chains[64], None),
+        ('header-chain-65', chains[65], 'limit: a delta chain deeper than 64')]:
+    rr = repo(name, *padded_pack(entries))
+    if expected is None: verify_ok(name, rr)
+    else: verify(name, rr, expected)
+    shutil.rmtree(rr)
 (OUT/'results.json').write_text(json.dumps(rows,indent=2)+'\n')
 print(f'pack structural: {sum(x["ok"] for x in rows)}/{len(rows)}; zero skips',flush=True)
 raise SystemExit(not all(x['ok'] for x in rows))

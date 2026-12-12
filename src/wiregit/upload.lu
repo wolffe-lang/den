@@ -122,7 +122,8 @@ fn fetch(repo: repository.Repo, args: List[str], c: transport.Channel) -> () ! o
     var wants = List[str](), haves = List[str](), done = false, ofs = false, include_tag = false
     let references = advertised(repo)?
     // den#73: one reader for every have's presence check.
-    let reader = object.reader_batch(repo)
+    var reader = object.reader_batch(repo)
+    defer object.release(mut reader)
     var allowed = Map[str, bool]()
     for record in references { if record.id != "unborn" { allowed[record.id] = true } }
     for arg in args {

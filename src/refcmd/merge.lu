@@ -191,7 +191,8 @@ fn read_changed_trees(
     head: oid.Oid,
     root: oid.Oid,
 ) -> () ! commit.CommitErrors {
-    let reader = object.reader_batch(ctx.repo)
+    var reader = object.reader_batch(ctx.repo)
+    defer object.release(mut reader)
     let stored = object.read_loaded(reader, head, 1000000000)?
     var head_tree = List[oid.Oid]()
     for field in object.parse_commit(stored.data, "sha1")?.fields {
@@ -299,20 +300,21 @@ fn tree_objects(
     var value = index.empty(2)?
     // One reader answers which objects are stored already (most trees of a
     // merged tree are): each pack index is parsed once.
-    let reader = object.reader_batch(ctx.repo)
+    var reader = object.reader_batch(ctx.repo)
+    defer object.release(mut reader)
     for file in files {
         // A gitlink names its submodule's commit; no blob is written (den#77).
         // compared() deliberately omits unchanged bodies. Their ids already
         // name stored blobs; only supplied canonical bodies need publishing.
         if file.mode != 0o160000 && oid.equal(file.id, object.identify("blob", file.data)?) {
-            let _ = object.write_loaded(reader, "blob", file.data)?
+            let _ = object.write_loaded(mut reader, "blob", file.data)?
         }
         var entry = index.conflict_entry(file.path, file.mode, file.id, 1)?
         entry.flags -= 4096
         (mut value.entries).push(entry)
     }
     let tree = index.build_trees(value)?
-    for obj in tree.objects { let _ = object.write_loaded(reader, "tree", obj.data)? }
+    for obj in tree.objects { let _ = object.write_loaded(mut reader, "tree", obj.data)? }
     tree
 }
 

@@ -23,13 +23,18 @@ root.mkdir(parents=True)
 COMMITTER = 'Den Tester <den@example.invalid>'
 
 # Recorded with --record from den at 1bacbecf (native, macOS arm64), before the encoder kept its tables:
-# (fixture, form) -> (pack name, sha256 of the .idx).
+# (fixture, form) -> (pack name, sha256 of the .idx). SOURCE: a one-pack repository whose every object is selected
+# and nothing loose keeps its own pack, so the repack's result is the fixture's source pack and index.
+SOURCE = ('source', 'source')
+# PARTIAL: a one-pack repository whose deepest links are encoded (past depth 50) and the rest copied: the copied
+# bytes are the ones the fixture's own Git wrote, so no name is recorded; repack-reuse-test.py holds what is copied.
+PARTIAL = ('partial', 'partial')
 TABLE = {
-    ('s454', 'repack'): ('e6cc2922958318ee96aabbeb137fbe60add55202', '1f12365ee168dbd806fc753efd5ba610b1b9dddad6bed0d92a0122dc29c43748'),
+    ('s454', 'repack'): SOURCE,
     ('s7k', 'repack'): ('5c1264f97ba9ff130142c378df9836df0e35810e', 'c051149d20629a1acbe9ce8b5561a7a65a3aa7da601fec2a3ddf10a3746e19a7'),
-    ('large', 'repack'): ('da8e53ecc3debbb3aab64c48da2e7bb87701abd1', '6a8313cb66675cad9a0e872ab7b166e5a2b0b7f074ba9a76a0594dbd01d63fbc'),
-    ('tiny', 'repack'): ('d684a63ac8a76759be3e982a3d487eb2f9c37642', 'cd4d67011ff21216211127be1edd73ed63d643ff82f36bab6c2a4cf77bd7c2c7'),
-    ('chain-60', 'repack'): ('bfb0e72e3656f09916a2603e5787497469e463e9', 'cad2b7bc93d8f299fdb34778aca3b2c35ad851cdf5c7c51655ade94701eba681'),
+    ('large', 'repack'): SOURCE,
+    ('tiny', 'repack'): SOURCE,
+    ('chain-60', 'repack'): PARTIAL,
     ('chain-60', 'pack-objects-ref'): ('a4fa30633d2d9cec790a7cc8ffe96faa7aea5fdc', 'a34c1117accf5e55e95e33b4a9662e0653afa64dc0f921768d52d75a6f43b6d0'),
     ('chain-60', 'pack-objects-ofs'): ('bfb0e72e3656f09916a2603e5787497469e463e9', 'cad2b7bc93d8f299fdb34778aca3b2c35ad851cdf5c7c51655ade94701eba681'),
     ('chain-60', 'pack-objects-none'): ('74629d6d142b54c113c3dbad62e827bf25596c1b', '7efada786008652678c226ee6dfadbf8a49c033a2b6ca64ce451a5751c24c49d'),
@@ -179,6 +184,8 @@ for name, build in (('s454', s454), ('s7k', s7k), ('large', large), ('tiny', tin
                     ('thin-fixed', thin_fixed)):
     source = build()
     before = objects(source)
+    own = sorted((source/'.git/objects/pack').glob('*.pack'))
+    own = (own[0].name[len('pack-'):-len('.pack')], idx_digest(source, own[0].name[len('pack-'):-len('.pack')])) if len(own) == 1 else None
     forms = [('repack', ['repack', '-a', '-d', '-n', '-q'])]
     if name in ('chain-60', 'thin-fixed'):
         forms += [('pack-objects-ref', ['pack-objects', '-q', '.git/objects/pack/pack']),
@@ -208,7 +215,9 @@ for name, build in (('s454', s454), ('s7k', s7k), ('large', large), ('tiny', tin
             print(f'IDENTITY {name} {form} pack={pack} idx_sha256={digest[:16]} objects={len(before.splitlines())}', flush=True)
             recorded.append(f"    ({name!r}, {form!r}): ({pack!r}, {digest!r}),")
             if not args.record:
-                assert TABLE.get((name, form)) == (pack, digest), ('not the recorded pack', TABLE.get((name, form)))
+                want = own if TABLE.get((name, form)) == SOURCE else TABLE.get((name, form))
+                if want != PARTIAL:
+                    assert want == (pack, digest), ('not the expected pack', want)
         except AssertionError as exc:
             print('FAIL repack-pack-identity', name, form, str(exc)[:1500], flush=True)
             failed.append((name, form))

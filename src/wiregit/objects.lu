@@ -94,6 +94,7 @@ pub fn walk_plan_observed(
     mut observer: observe.Observer,
 ) -> Plan ! object.StoreErrors {
     var reader = object.reader_batch(repo)
+    defer object.release(mut reader)
     var w = Walk {
         queue: List[byte](),
         queued: pack.nameset(),
@@ -297,6 +298,7 @@ pub fn write_plan_observed(
     var finished = false
     defer { if !finished { pack.writer_discard(mut w) } }
     var reader = object.reader_batch(repo)
+    defer object.release(mut reader)
     // A diagnostic built in a scratch region below is copied out of it (raised:
     // 1 Unsupported, 2 Pathspec, 3 Fatal, 4 Failure) and raised once the region
     // is freed.
@@ -470,7 +472,8 @@ pub fn receive_import(
 pub fn ancestor(repo: repository.Repo, older: str, newer: str) -> bool ! object.StoreErrors {
     if older == newer { return true }
     // den#73: one reader and a hashed seen set; no count bound.
-    let reader = object.reader_batch(repo)
+    var reader = object.reader_batch(repo)
+    defer object.release(mut reader)
     var pending = [newer], seen = pack.nameset(), pos = 0
     let _ = pack.names_add(mut seen, newer, "")
     // A diagnostic built in a scratch region below is copied out of it (raised:
@@ -641,7 +644,9 @@ pub fn publish_received_observed(
     }
     // Each write first asks whether the object is stored already: through
     // packs opened once here, where each asked parsed every pack index again.
-    let stored = object.opened(repo)
+    // Opened here, they are released here; a caller's opened packs are its own.
+    var stored = object.opened(repo)
+    defer { if !repo.packs.loaded { object.release_opened(mut stored) } }
     // An object's diagnostic is built in its scratch region: it is copied out and
     // raised once the region is freed.
     var error_payload = "", failed = false
@@ -716,6 +721,7 @@ pub fn closure_received_observed(
     // The reader's packs load here, once, before the walk's regions: typing a
     // held object (object.kind_cached) inside a step never loads them.
     var reader = object.reader_open(repo)?
+    defer object.release(mut reader)
     let count = pack.received_count(ix)
     var seen = List[bool]()
     (mut seen).reserve(count)

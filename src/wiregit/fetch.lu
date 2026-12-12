@@ -136,7 +136,8 @@ fn fetch_selected(
     var wants = List[str](), haves = List[str](), wanted = Map[str, bool](), had = Map[str, bool]()
     // One reader for every ref: its pack indexes are parsed once, where a
     // read per ref parsed every pack's index for every ref.
-    let reader = object.reader_batch(repo)
+    var reader = object.reader_batch(repo)
+    defer object.release(mut reader)
     for reference in refs.list(repo, "refs/")? {
         let name = oid.hex(reference.id)?
         let body = object.read_loaded(reader, reference.id, 16777216)?
@@ -365,7 +366,8 @@ fn clone_into(
     var selected = wire.Ref { name: "HEAD", id: "unborn", target: "", peeled: "" }
     for reference in advertised { if reference.name == "HEAD" { selected = copy reference } }
     var packed = List[refs.Packed]()
-    let reader = object.reader_batch(repo)
+    var reader = object.reader_batch(repo)
+    defer object.release(mut reader)
     for reference in advertised {
         if reference.name == "HEAD" || reference.id == "unborn" { continue }
         var name = copy reference.name

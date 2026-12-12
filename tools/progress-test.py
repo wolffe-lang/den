@@ -42,22 +42,76 @@ RETIRE_PACKS = 24
 RETIRE_FILES = 125
 RETIRE_BOUND = 8
 VERIFIED = re.compile(rb'den: \S+ Verifying objects (\d+)/\1 \(100%\)( \d+s)?')
+TIERS = ('native', 'release')
+# The compressing, counting and reuse rows hold a span of den's repack to the pinned Git's repack of a copy of the
+# same fixture: den's span (between two of its progress records) must take at most K[tier] times the least CPU, user
+# and system, of GIT_TAKES runs of Git's repack (the form named for the row), each on its own copy made before den's
+# repack, from a small parent that reports wait4's usage. Git runs with the fixture's own configuration (two pack
+# threads). Each row once divided by another phase of the same den repack (a verification or a read back), and a
+# change that made that phase faster raised the ratio with no change to the span; Git's time is not moved by den.
+# Each K is at least twice the highest reading of its row and tier on Linux, checked against macOS and the hosted
+# runner.
+GIT_TAKES = 3
+GIT_PARENT = """import os, sys
+pid = os.fork()
+if pid == 0:
+    os.chdir(sys.argv[1])
+    fd = os.open(os.devnull, os.O_RDWR)
+    for k in (0, 1, 2):
+        os.dup2(fd, k)
+    os.execv(sys.argv[2], sys.argv[2:])
+_, status, ru = os.wait4(pid, 0)
+print(os.waitstatus_to_exitcode(status), ru.ru_utime + ru.ru_stime)
+"""
 # Compressing many small objects: TINY_FILES unique 32-byte blobs in one pack, so the encoder's fixed cost per
 # deflate call is most of its work. The compressing span (the Compressing objects N/N record minus the record before
-# it, a Counting objects record) must take at most COMPRESS_BOUND[tier] times the existing pack's verification (the
-# child's start to the first record, Verifying objects). The release build shortens that verification about 3.5
-# times and compressing only about 2 times, so the same encoder reads about 1.7 times higher at release; each tier
-# has its own bound, about twice what that tier reads with the tables kept and about half what it read without.
+# it, a Counting objects record) must take at most COMPRESS_K[tier] times Git's CPU for `repack -a -d -n -F` of the
+# same repository, which deflates every object again with a delta search, as den's encoder does here.
 TINY_FILES = 9000
-COMPRESS_BOUND = {'native': 11, 'release': 20}
+COMPRESS_GIT = ['repack', '-a', '-d', '-n', '-F', '-q']
+COMPRESS_K = {'native': 32, 'release': 16}
+# macOS has its own K at native. Its Git takes 520-605 ms of CPU for -F on this fixture, five to six times Linux's
+# 99.9 ms, while den's span is about the same on both, so the row reads 2.6-3.4 there against Linux's 14.8-15.1, and
+# Linux's K would pass both compress plants on macOS (9.65 and 13.99). 7 is at least twice the highest macOS reading.
+# macOS has no reading at release: that tier keeps Linux's K.
+COMPRESS_K_PLATFORM = {'darwin': {'native': 7}}
 COMPRESSED = re.compile(rb'den: \S+ Compressing objects (\d+)/\1 \(100%\)( \d+s)?')
 # Counting through many packs: MANY_PACKS fast-imports of MANY_FILES files of 32 hex lines, each kept as a pack of
 # its own. The counting span (from the record before the first Counting objects record, the existing packs'
-# verification, to the last Counting objects record) must take at most COUNT_BOUND times the new pack's read back
-# (the last Verifying objects N/N record minus the record before it).
+# verification, to the last Counting objects record) must take at most COUNT_K[tier] times Git's CPU for the whole
+# `repack -a -d -n` of the same repository.
 MANY_PACKS = 48
 MANY_FILES = 64
-COUNT_BOUND = 5
+COUNT_GIT = ['repack', '-a', '-d', '-n', '-q']
+COUNT_K = {'native': 5, 'release': 3}
+# Reuse on one pack: the large shape (1,517 objects in one pack). The span from the last Counting objects record to
+# the Writing objects N/N record (compressing and writing: copying under 100 ms draws no Compressing record of its
+# own) must take at most REUSE_K[tier] times Git's CPU for the whole `repack -a -d -n` of the same repository, which
+# reuses its entries as den now copies them. One untimed verify-pack of the same pack runs first, so a newly built
+# den's start-up stays out of the reading. The tier is the den binary's directory under target/.
+REUSE_GIT = ['repack', '-a', '-d', '-n', '-q']
+REUSE_K = {'native': 35, 'release': 22}
+# The row repacks the same repository three times and judges the least ratio: noise only ever adds time.
+REUSE_RUNS = 3
+# Reuse's peak memory: den's repack of the large shape in one pack (its entries copied) may peak above den's repack of
+# the same objects in two packs (nothing copied: every object encoded, as before reuse) by at most REUSE_PEAK_SHARE of
+# the pack's size: the copy must not hold more than it writes. Each repack runs on a fresh copy, measured from a small
+# parent (a child forked from this test would keep the test's own peak through exec on Linux), the least of two takes
+# each; the floor is `true` measured alike.
+REUSE_PEAK_SHARE = 0.25
+PEAK_PARENT = """import os, sys
+pid = os.fork()
+if pid == 0:
+    os.chdir(sys.argv[2])
+    fd = os.open(os.devnull, os.O_RDWR)
+    for k in (0, 1, 2):
+        os.dup2(fd, k)
+    os.execv(sys.argv[3], sys.argv[3:])
+_, status, ru = os.wait4(pid, 0)
+peak = ru.ru_maxrss // 1024 if sys.platform == 'darwin' else ru.ru_maxrss
+print(os.waitstatus_to_exitcode(status), peak)
+"""
+WRITTEN = re.compile(rb'den: \S+ Writing objects (\d+)/\1 \(100%\)( \d+s)?')
 # The repack's own pack: OWN_FILES files in one pack, then a commit of OWN_LOOSE files that fast-import leaves loose
 # (fewer objects than its default unpack limit of 100), and a loose copy of one packed blob. The read back must count
 # every object, and prune-packed must find every loose one in the pack the same repack installed.
@@ -475,6 +529,25 @@ class Rows:
                 stream.extend(data + b'\n')
             stream.extend(b'\ndone\n')
             self.g(['fast-import', '--quiet'], cwd=p, data=bytes(stream))
+            # Every object also written loose, in the loose object format: repack copies a one-pack repository's
+            # entries instead of encoding them, but never an object also held loose, so all of them stay the
+            # encoder's. A copied commit or tree would put the copy inside the compressing span.
+            names = self.g(['cat-file', '--batch-all-objects', '--batch-check=%(objectname)'], cwd=p).split()
+            batch = self.g(['cat-file', '--batch'], cwd=p, data=b''.join(n + b'\n' for n in names))
+            at = 0
+            for name in names:
+                end = batch.index(b'\n', at)
+                got, kind, size = batch[at:end].split()
+                assert got == name, ('cat-file --batch order', got, name)
+                data = batch[end + 1:end + 1 + int(size)]
+                at = end + 1 + int(size) + 1
+                raw = kind + b' ' + size + b'\0' + data
+                assert hashlib.sha1(raw).hexdigest().encode() == name, ('loose copy', name)
+                path = p / '.git/objects' / name[:2].decode() / name[2:].decode()
+                path.parent.mkdir(exist_ok=True)
+                path.write_bytes(zlib.compress(raw))
+                path.chmod(0o444)
+            assert at == len(batch) and len(names) == TINY_FILES + TINY_FILES // 100 + 2, ('tiny objects', len(names))
             return p
         if shape == 'own-pack':
             for k, (prefix, count) in enumerate((('d', OWN_FILES), ('later', OWN_LOOSE))):
@@ -588,6 +661,27 @@ class Rows:
             end_ms=round((end - started) * 1000, 1))) + '\n')
         return rc, bytes(out), lines, partial, end
 
+    def git_least(self, base, argv):
+        """The least CPU in seconds of GIT_TAKES runs of the pinned Git's argv, each on a fresh copy of base."""
+        cpus = []
+        for take in range(GIT_TAKES):
+            work = self.root / f'{base.name}-git-{take}'
+            shutil.copytree(base, work, symlinks=True)
+            p = subprocess.run([sys.executable, '-I', '-S', '-c', GIT_PARENT, str(work), self.git, *argv],
+                               env=self.genv, stdin=subprocess.DEVNULL, capture_output=True, timeout=600)
+            assert p.returncode == 0, ('the measuring parent failed', p.returncode, p.stderr[-300:])
+            code, cpu = p.stdout.split()
+            assert int(code) == 0, ('the pinned Git\'s repack failed', argv, int(code))
+            assert len(list((work / '.git/objects/pack').glob('*.pack'))) == 1, ('Git left more than one pack', argv)
+            shutil.rmtree(work)
+            cpus.append(float(cpu))
+        return min(cpus)
+
+    def bound_k(self, table, tier):
+        k = table[tier]
+        assert k is not None, f'no K for the {tier} tier'
+        return k
+
     def repack_retire_span(self):
         p = self.maint('retire-packs', 'packs')
         packdir = p / '.git/objects/pack'
@@ -619,10 +713,9 @@ class Rows:
         p = self.maint('compress-tiny', 'tiny')
         packdir = p / '.git/objects/pack'
         before = self.objects(p)
-        # The denominator starts at the child's start, so it carries den's own start-up. The first run of a newly
-        # built den took about 230 ms longer to its first record on macOS (353 ms became 583-589 ms), enough to pass
-        # a red encoder. One untimed verify-pack of the same pack first keeps that out of the reading, wherever the
-        # row runs in its leaf.
+        git_cpu = self.git_least(p, COMPRESS_GIT)
+        # The first run of a newly built den took about 230 ms longer to its first record on macOS. One untimed
+        # verify-pack of the same pack first keeps that out of verifying_ms, which is printed as a reading.
         warm = self.call(['verify-pack', str(next(packdir.glob('*.idx')))], p)
         assert warm == (0, b'', b''), ('the untimed verify-pack', warm)
         rc, out, lines, rest, end = self.timed(['repack', '--progress', '-a', '-d', '-n'], p)
@@ -640,14 +733,16 @@ class Rows:
         assert total == len(before.splitlines()), ('the record does not count every object', total)
         verifying = lines[0][0] - self.timed_start
         span = lines[last][0] - lines[last - 1][0]
-        ratio = span / verifying
-        bound = COMPRESS_BOUND[self.args.tier]
+        ratio = span / git_cpu
+        table = dict(COMPRESS_K, **COMPRESS_K_PLATFORM.get(sys.platform, {}))
+        bound = table[self.args.tier]
         print(f'READING maint-repack-compress-span tier={self.args.tier} objects={total} '
-              f'verifying_ms={verifying * 1000:.0f} compressing_ms={span * 1000:.0f} ratio={ratio:.2f} '
-              f'bound={bound}', flush=True)
-        assert ratio <= bound, (f'compressing took {ratio:.1f} times the existing pack\'s verification '
-                                f'(bound {bound} at {self.args.tier}): {span * 1000:.0f} ms against '
-                                f'{verifying * 1000:.0f} ms')
+              f'compressing_ms={span * 1000:.0f} git_cpu_ms={git_cpu * 1000:.1f} ratio={ratio:.2f} bound={bound} '
+              f'verifying_ms={verifying * 1000:.0f}', flush=True)
+        bound = self.bound_k(table, self.args.tier)
+        assert ratio <= bound, (f'compressing took {ratio:.1f} times Git\'s CPU for repack -F of the same '
+                                f'repository (bound {bound} at {self.args.tier}): {span * 1000:.0f} ms against '
+                                f'{git_cpu * 1000:.1f} ms')
         assert len(list(packdir.glob('*.pack'))) == 1 and self.objects(p) == before, 'objects after the repack'
         self.g(['fsck', '--full', '--no-progress'], cwd=p)
 
@@ -656,6 +751,7 @@ class Rows:
         packdir = p / '.git/objects/pack'
         assert len(list(packdir.glob('*.pack'))) == MANY_PACKS, ('fixture packs', sorted(packdir.iterdir()))
         before = self.objects(p)
+        git_cpu = self.git_least(p, COUNT_GIT)
         rc, out, lines, rest, end = self.timed(['repack', '--progress', '-a', '-d', '-n'], p)
         assert rc == 0 and out == b'' and rest == b'', (rc, out, rest, lines[-4:])
         counting = [i for i, (_, line) in enumerate(lines) if b' Counting objects ' in line]
@@ -671,13 +767,112 @@ class Rows:
         assert total == len(before.splitlines()), ('the record does not count every object', total)
         span = lines[counting[-1]][0] - lines[counting[0] - 1][0]
         readback = lines[last][0] - lines[last - 1][0]
-        ratio = span / readback
-        print(f'READING maint-repack-count-span packs={MANY_PACKS} objects={total} counting_ms={span * 1000:.0f} '
-              f'readback_ms={readback * 1000:.0f} ratio={ratio:.2f} bound={COUNT_BOUND}', flush=True)
-        assert ratio <= COUNT_BOUND, (f'counting took {ratio:.1f} times the new pack\'s read back (bound '
-                                      f'{COUNT_BOUND}): {span * 1000:.0f} ms against {readback * 1000:.0f} ms')
+        ratio = span / git_cpu
+        bound = COUNT_K[self.args.tier]
+        print(f'READING maint-repack-count-span tier={self.args.tier} packs={MANY_PACKS} objects={total} '
+              f'counting_ms={span * 1000:.0f} git_cpu_ms={git_cpu * 1000:.1f} ratio={ratio:.2f} bound={bound} '
+              f'readback_ms={readback * 1000:.0f}', flush=True)
+        bound = self.bound_k(COUNT_K, self.args.tier)
+        assert ratio <= bound, (f'counting took {ratio:.1f} times Git\'s CPU for repack of the same repository '
+                                f'(bound {bound} at {self.args.tier}): {span * 1000:.0f} ms against '
+                                f'{git_cpu * 1000:.1f} ms')
         assert len(list(packdir.glob('*.pack'))) == 1 and self.objects(p) == before, 'objects after the repack'
         self.g(['fsck', '--full', '--no-progress'], cwd=p)
+
+    def peak(self, argv, cwd):
+        p = subprocess.run([sys.executable, '-I', '-S', '-c', PEAK_PARENT, 'peak', str(cwd), *map(str, argv)],
+                           env=self.env, stdin=subprocess.DEVNULL, capture_output=True, timeout=600)
+        code, kib = p.stdout.split()
+        return int(code), int(kib)
+
+    def repack_reuse_peak(self):
+        one = self.maint('peak-one', 'large')
+        two = self.maint('peak-two', 'large')
+        # One more commit, packed on its own by the fixture Git: the same objects and one more in two packs.
+        stream = (b'commit refs/heads/main\ncommitter Progress Fixture <progress@example.invalid> 1700000001 +0000\n'
+                  b'data 5\nmore\nfrom refs/heads/main^0\nM 100644 inline more\ndata 5\nmore\n\ndone\n')
+        self.g(['fast-import', '--quiet'], cwd=two, data=stream)
+        self.g(['repack', '-d', '-q'], cwd=two)
+        for repo, want in ((one, 1), (two, 2)):
+            got = sorted((repo / '.git/objects/pack').glob('*.pack'))
+            assert len(got) == want and not any((repo / '.git/objects').glob('[0-9a-f][0-9a-f]/*')), (
+                'fixture packs', repo.name, len(got))
+        pack_kib = sum(x.stat().st_size for x in (one / '.git/objects/pack').glob('*.pack')) // 1024
+        peaks = {}
+        for name, repo in (('one_pack', one), ('two_packs', two)):
+            takes = []
+            for k in range(2):
+                work = self.root / f'{repo.name}-{k}'
+                shutil.copytree(repo, work, symlinks=True)
+                code, kib = self.peak([self.den, 'repack', '-a', '-d', '-n', '-q'], work)
+                assert code == 0, (name, k, code)
+                assert len(list((work / '.git/objects/pack').glob('*.pack'))) == 1, (name, k, 'packs after')
+                shutil.rmtree(work)
+                takes.append(kib)
+            peaks[name] = min(takes)
+        floor = self.peak(['/usr/bin/true'], self.root)[1]
+        excess = peaks['one_pack'] - peaks['two_packs']
+        print(f'READING maint-repack-reuse-peak one_pack_kib={peaks["one_pack"]} two_packs_kib={peaks["two_packs"]} '
+              f'excess_kib={excess} pack_kib={pack_kib} share={excess / pack_kib:.2f} bound={REUSE_PEAK_SHARE} '
+              f'floor_kib={floor}', flush=True)
+        assert excess <= REUSE_PEAK_SHARE * pack_kib, (
+            f'repacking one pack peaked {excess} KiB above repacking the same objects in two packs, '
+            f'{excess / pack_kib:.2f} of the {pack_kib} KiB pack (bound {REUSE_PEAK_SHARE})')
+        shutil.rmtree(one)
+        shutil.rmtree(two)
+
+    def repack_reuse_least(self):
+        # The reuse row judges the least of its three runs' ratios: noise only ever adds time. One outlier over the
+        # bound, even the first run, must not fail it; three runs over the bound must.
+        least, ok = reuse_verdict([9.00, 2.80, 2.90], 6)
+        assert (least, ok) == (2.80, True), ('one outlier of three failed the row', least, ok)
+        least, ok = reuse_verdict([7.00, 6.50, 8.00], 6)
+        assert (least, ok) == (6.50, False), ('three runs over the bound passed the row', least, ok)
+        print('READING maint-repack-reuse-least outlier=9.00,2.80,2.90->2.80 pass; over=7.00,6.50,8.00->6.50 fail',
+              flush=True)
+
+    def repack_reuse_span(self):
+        tier = pathlib.Path(self.den).parent.name
+        assert tier in TIERS, ('no tier: the den binary is not under target/native or target/release', self.den)
+        p = self.maint('reuse-large', 'large')
+        packdir = p / '.git/objects/pack'
+        old = sorted(packdir.glob('*.pack'))
+        assert len(old) == 1, ('fixture packs', old)
+        before = self.objects(p)
+        git_cpu = self.git_least(p, REUSE_GIT)
+        warm = self.call(['verify-pack', str(old[0].with_suffix('.idx'))], p)
+        assert warm == (0, b'', b''), ('the untimed verify-pack', warm)
+        runs = []
+        for run in range(REUSE_RUNS):
+            rc, out, lines, rest, end = self.timed(['repack', '--progress', '-a', '-d', '-n'], p)
+            assert rc == 0 and out == b'' and rest == b'', (run, rc, out, rest, lines[-4:])
+            counting = [i for i, (_, line) in enumerate(lines) if b' Counting objects ' in line]
+            written = [i for i, (_, line) in enumerate(lines) if WRITTEN.fullmatch(line)]
+            verified = [i for i, (_, line) in enumerate(lines) if VERIFIED.fullmatch(line)]
+            assert counting and written and verified and counting[-1] < written[-1] < verified[-1], (
+                'the Counting, Writing N/N and Verifying N/N records are not all there, in that order', run,
+                [x for _, x in lines[-8:]])
+            total = int(VERIFIED.fullmatch(lines[verified[-1]][1]).group(1))
+            assert total == len(before.splitlines()), ('the record does not count every object', run, total)
+            span = lines[written[-1]][0] - lines[counting[-1]][0]
+            readback = lines[verified[-1]][0] - lines[written[-1]][0]
+            print(f'READING maint-repack-reuse-span-run run={run} tier={tier} span_ms={span * 1000:.0f} '
+                  f'git_cpu_ms={git_cpu * 1000:.1f} ratio={span / git_cpu:.2f} readback_ms={readback * 1000:.0f}',
+                  flush=True)
+            runs.append((span / git_cpu, span, readback))
+            assert len(list(packdir.glob('*.pack'))) == 1 and self.objects(p) == before, ('objects after the repack', run)
+        ratio, span, readback = min(runs)
+        bound = REUSE_K[tier]
+        print(f'READING maint-repack-reuse-span tier={tier} objects={total} span_ms={span * 1000:.0f} '
+              f'git_cpu_ms={git_cpu * 1000:.1f} ratio={ratio:.2f} bound={bound} readback_ms={readback * 1000:.0f}',
+              flush=True)
+        bound = self.bound_k(REUSE_K, tier)
+        judged, ok = reuse_verdict([r for r, _, _ in runs], bound)
+        assert ok, (f'compressing and writing took {judged:.1f} times Git\'s CPU for repack of the same repository '
+                    f'(bound {bound} at {tier}): {span * 1000:.0f} ms against {git_cpu * 1000:.1f} ms')
+        assert len(list(packdir.glob('*.pack'))) == 1 and self.objects(p) == before, 'objects after the repack'
+        self.g(['fsck', '--full', '--no-progress'], cwd=p)
+        shutil.rmtree(p)
 
     def loose_names(self, p):
         return sorted(d.name + f.name for d in (p / '.git/objects').iterdir()
@@ -791,6 +986,12 @@ class Rows:
             assert snapshot(base) == before, (argv, 'the refusal changed the repository')
 
 
+def reuse_verdict(readings, bound):
+    """The reuse row's verdict over its runs' ratios: (the ratio judged, whether it is within the bound)."""
+    judged = min(readings)
+    return judged, judged <= bound
+
+
 ROWS = {'progress-bytes-exits': 'parity', 'progress-nontty-silent': 'nontty',
         'progress-auto-pty': 'terminal', 'progress-fd2-gate': 'fd2',
         'progress-quiet-veto': 'quiet', 'progress-interrupt-pty': 'interrupt',
@@ -799,6 +1000,8 @@ ROWS = {'progress-bytes-exits': 'parity', 'progress-nontty-silent': 'nontty',
         'maint-repack-quiet-veto': 'repack_quiet', 'maint-repack-refusals-kept': 'repack_refusals',
         'maint-repack-retire-span': 'repack_retire_span', 'maint-repack-compress-span': 'repack_compress_span',
         'maint-repack-count-span': 'repack_count_span',
+        'maint-repack-reuse-span': 'repack_reuse_span', 'maint-repack-reuse-least': 'repack_reuse_least',
+        'maint-repack-reuse-peak': 'repack_reuse_peak',
         'maint-repack-session-own-pack': 'repack_session_own_pack'}
 
 
@@ -808,7 +1011,7 @@ def main():
     p.add_argument('--git', default='/usr/bin/git')
     p.add_argument('--root', required=True)
     p.add_argument('--row', choices=list(ROWS), required=True)
-    p.add_argument('--tier', choices=list(COMPRESS_BOUND), required=True)
+    p.add_argument('--tier', choices=list(TIERS), required=True)
     args = p.parse_args()
     try:
         rows = Rows(args)

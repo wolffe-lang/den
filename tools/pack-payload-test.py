@@ -35,6 +35,10 @@ EXPECTED = {
     'session-cached-zlib': ZLIB,
     'session-find-zlib': ZLIB,
     'session-read-zlib': ZLIB,
+    'session-held': '1',
+    'session-release-copy': '1',
+    'session-released': '0',
+    'session-read-released-zlib': ZLIB,
     'inspect-zlib': ZLIB,
 }
 

@@ -34,6 +34,11 @@ pack bytes read for the entries, and reserved, the output bytes reserved for the
   read-counts-delta      nor does an offset delta's read: its base's slot is the one its rebuilt identity names
   gap-after-first|last   seven junk bytes after an entry: every read answers as Git's, and fsck and verify-pack
                          fail as Git's do
+  padded-header-listing  the delta pack (whole entries and offset deltas) written again with every entry's
+  padded-header-reads    type-and-size header in five bytes, the bytes past the size's own carrying nothing:
+                         verify-pack -v prints Git's listing byte for byte, and fsck --full and every object
+                         read answer as Git's (headers of six to nine bytes, which Git also reads, den refuses
+                         in every command by its object-size limit; these rows do not cover them)
   unused-bit             a bit the stream never reads, flipped, the CRC as it was: den refuses it as `pack entry
                          CRC` (its CRC is checked over the bytes the stream used); Git reads it
   false-claim-counts     a declared size of 400 MiB in a pack running on past 8 MiB: refused, having read no more
@@ -184,6 +189,45 @@ class Pack:
         idx[-40:-20] = pack[-20:]
         idx = bytes(idx[:-20]) + hashlib.sha1(bytes(idx[:-20])).digest()
         return pack, idx
+
+    def padded(self, width):
+        """(pack, idx) with every entry's type-and-size header written in width bytes (never fewer than it needs),
+        the bytes past the size's own carrying nothing: offset-delta distances encoded again for the moved
+        entries, every offset and CRC in the idx rebuilt, both trailers re-signed."""
+        body = bytearray(self.pack[:12])
+        moved, offsets, crcs = {}, [0] * self.count, [0] * self.count
+        for slot in self.order:
+            o = self.offsets[slot]
+            kind, size, hend, eend = self.span(slot)
+            assert kind != 7, 'a reference delta in a pack Git wrote'
+            head = bytearray(entry_header(kind, size))
+            while len(head) < width:
+                head[-1] |= 128
+                head.append(0)
+            pos = o + 1
+            while self.pack[pos - 1] & 128:
+                pos += 1
+            moved[o] = len(body)
+            if kind == 6:
+                b = self.pack[pos]
+                distance, pos = b & 127, pos + 1
+                while b & 128:
+                    b = self.pack[pos]
+                    distance, pos = ((distance + 1) << 7) | (b & 127), pos + 1
+                n = len(body) - moved[o - distance]
+                code = [n & 127]
+                while n >> 7:
+                    n = (n >> 7) - 1
+                    code.append(128 | (n & 127))
+                head += bytes(reversed(code))
+            assert pos == hend
+            entry = bytes(head) + self.pack[hend:eend]
+            offsets[slot], crcs[slot] = len(body), zlib.crc32(entry) & 0xffffffff
+            body += entry
+        pack = bytes(body) + hashlib.sha1(bytes(body)).digest()
+        idx = (self.idx[:self.crc_table] + b''.join(u32(c) for c in crcs) + b''.join(u32(x) for x in offsets) +
+               self.idx[self.off_table + 4 * self.count:-40] + pack[-20:])
+        return pack, idx + hashlib.sha1(idx).digest()
 
 
 def main():
@@ -381,6 +425,34 @@ def main():
             if (g.returncode == 0) != (d.returncode == 0):
                 bad.append(f'{args[0]}: git {g.returncode} den {d.returncode}')
         row(f'entry-{name}-reads', not bad, '; '.join(bad[:4]))
+
+    # Entry headers with redundant continuation bytes: the delta pack written again with every entry's header in
+    # five bytes (its sizes need one to three). Git verifies and reads it; den answers as Git does. (Headers of six
+    # to nine bytes, which Git also reads, den refuses in every command by its object-size limit; from ten bytes
+    # Git refuses them too.)
+    pack, idx = delta.padded(5)
+    assert len(pack) > len(delta.pack), 'no header was padded'
+    repo = install(delta_repo, delta_idx, 'case-padded-headers', pack, idx)
+    packdir = repo / '.git/objects/pack'
+    for stale in packdir.glob('*.rev'):  # Git's reverse index of the pack as it was written
+        stale.unlink()
+    assert sorted(x.suffix for x in packdir.iterdir()) == ['.idx', '.pack'], sorted(packdir.iterdir())
+    target = str(packdir / delta_idx.name)
+    g = subprocess.run([git, 'verify-pack', '-v', target], cwd=repo, capture_output=True, env=env, timeout=TIMEOUT)
+    d = subprocess.run([den, 'verify-pack', '-v', target], cwd=repo, capture_output=True, env=env, timeout=TIMEOUT)
+    deltas = sum(1 for x in g.stdout.splitlines() if len(x.split()) == 7)
+    row('entry-padded-header-listing', g.returncode == 0 and deltas > 0 and
+        (d.returncode, d.stdout, d.stderr) == (g.returncode, g.stdout, g.stderr),
+        f'git {g.returncode} ({deltas} deltas) den {d.returncode} {d.stderr[-160:]!r} '
+        f'same stdout {d.stdout == g.stdout}')
+    bad = []
+    for args in [['fsck', '--full']] + [['cat-file', '-p', x] for x in delta.names]:
+        g = subprocess.run([git, *args], cwd=repo, capture_output=True, env=env, timeout=TIMEOUT)
+        d = subprocess.run([den, *args], cwd=repo, capture_output=True, env=env, timeout=TIMEOUT)
+        if g.returncode != 0 or (d.returncode, d.stdout, d.stderr) != (g.returncode, g.stdout, g.stderr):
+            bad.append(f'{" ".join(args[:2])} {args[2][:12] if len(args) > 2 else ""}: git {g.returncode} den '
+                       f'{d.returncode} {d.stderr[-120:]!r}')
+    row('entry-padded-header-reads', not bad, '; '.join(bad[:4]))
 
     # A bit the stream never reads: its output is the same, so only the CRC sees it. den refuses it (the
     # CRC checked after the inflate, over the bytes the stream used); Git's read does not check the CRC.

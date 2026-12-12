@@ -8,6 +8,12 @@ last stderr line `fatal: limit: <the bound and its value>`, no bare
 The pinned Git is run on the same fixture and its exit status recorded beside
 each row: these are bounds den keeps, not parity rows.
 
+A dropped bound keeps its fixture as an unbounded row: Git must
+succeed on it, and den must too, with no `limit:` or `not yet implemented`
+line, the same stdout, and the same HEAD, refs, status and merge state as
+Git's own copy, as the pinned Git reads them. The 257-pack fetch, pull,
+checkout and merge rows are such rows since the 256-pack refusal went.
+
 Every pinned-Git command here runs with MAINTENANCE: a commit, fetch, pull or
 merge starts `git maintenance run --auto`, which takes the object database's
 lock (maintenance.lock) and, by default, detaches and goes on in the
@@ -186,20 +192,50 @@ def main():
                          stderr=p.stderr.decode(errors='replace'), git_exit=oracle.returncode))
         shutil.rmtree(mirror)
 
+    def state(w):
+        """What a command left, as the pinned Git reads it: HEAD, every ref,
+        the index and work tree, and whether a merge is in progress."""
+        return (head(w), run([git, 'for-each-ref', '--format=%(objectname) %(refname)'], w),
+                run([git, 'status', '--porcelain=v1', '--untracked-files=all'], w),
+                (w / '.git' / 'MERGE_HEAD').exists())
+
+    def unbounded(name, setup, argv, packs=None):
+        """A bound den no longer keeps: Git succeeds on its fixture, and den
+        must too, with no limit line, Git's stdout and Git's resulting state."""
+        if a.filter not in name:
+            return
+        work = setup(name)
+        count = len(list((work / '.git/objects/pack').glob('*.idx')))
+        mirror = out / (name + '-git')
+        shutil.copytree(work.parent, mirror, symlinks=True)
+        oracle = subprocess.run([git, *MAINTENANCE, *argv], cwd=mirror / 'work', capture_output=True)
+        p = subprocess.run([den, *argv], cwd=work, capture_output=True)
+        lines = p.stderr.decode(errors='replace').splitlines()
+        same = oracle.returncode == 0 and p.returncode == 0 and state(work) == state(mirror / 'work')
+        ok = ((packs is None or count >= packs) and same and p.stdout == oracle.stdout and
+              not any('limit:' in x or 'not yet implemented' in x for x in lines))
+        print(('PASS ' if ok else 'FAIL ') + f'limit-{name}' +
+              ('' if ok else f' den exit {p.returncode} stderr tail {lines[-2:]!r}; packs {count}; '
+               f'stdout same {p.stdout == oracle.stdout}; state same {same}') +
+              f' (Git exit {oracle.returncode})', flush=True)
+        rows.append(dict(row=name, passed=ok, argv=argv, expected='as Git', exit=p.returncode,
+                         stderr=p.stderr.decode(errors='replace'), git_exit=oracle.returncode, packs=count))
+        shutil.rmtree(mirror)
+
     # A merge and a pull of a changed 17 MB file stopped at the object
     # readers' 16 MiB bound; tools/large-blob-test.py holds those pulls, and
     # the other everyday commands over such a blob, to Git's output (den#145).
-    packs_bound = lambda w, _: 'limit: more than 256 packs in objects/pack'
     # A line diff's script keeps a budget of 2,000 differing lines (Git's has
     # none): a patch and a three-way file merge past it name it.
     row('diff-patch-lines', lambda n: appended(n, False), ['diff'],
         lambda w, _: 'limit: a file whose line diff passes 2000 differing lines in a patch')
     row('pull-merge-lines', lambda n: appended(n, True), ['pull', '--no-rebase', 'origin', 'main'],
         lambda w, _: 'limit: a file whose line diff passes 2000 differing lines in a three-way file merge')
-    row('fetch-pack-count', many_packs, ['fetch', 'origin'], packs_bound)
-    row('pull-pack-count', many_packs, ['pull', 'origin', 'main'], packs_bound)
-    row('checkout-pack-count', many_packs, ['checkout', '-q', 'origin/other'], packs_bound)
-    row('merge-pack-count', many_packs, ['merge', 'origin/other'], packs_bound)
+    # The 256-pack refusal is gone: 257 packs are read as Git reads them.
+    unbounded('fetch-pack-count', many_packs, ['fetch', 'origin'], packs=257)
+    unbounded('pull-pack-count', many_packs, ['pull', 'origin', 'main'], packs=257)
+    unbounded('checkout-pack-count', many_packs, ['checkout', '-q', 'origin/other'], packs=257)
+    unbounded('merge-pack-count', many_packs, ['merge', 'origin/other'], packs=257)
     row('fetch-packed-refs', many_refs, ['fetch', 'origin'],
         lambda w, _: 'limit: packed-refs larger than 16777216 bytes')
 

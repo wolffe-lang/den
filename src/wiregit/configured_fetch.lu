@@ -69,7 +69,8 @@ fn named_fetch(
     if selection != "" && advertised.len == 0 { return not_found }
     var available = Map[str, bool](), roots = List[str]()
     // One reader for every advertised ref: each pack's index parsed once.
-    let reader = object.reader_batch(repo)
+    var reader = object.reader_batch(repo)
+    defer object.release(mut reader)
     for reference in advertised {
         if reference.id == "unborn" { continue }
         if object.read_loaded(reader, oid.parse("sha1", reference.id)?, 16777216)?.kind !=

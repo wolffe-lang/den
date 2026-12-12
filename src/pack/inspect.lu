@@ -2,6 +2,7 @@
 use oid
 
 /// Physical entry metadata; size is delta instruction bytes for a delta.
+/// length is the object's own length, its delta chain applied.
 pub struct PackedEntry {
     name: str,
     kind: str,
@@ -10,65 +11,99 @@ pub struct PackedEntry {
     offset: int,
     depth: int,
     base: str,
+    length: int,
 }
 
-/// Owned physical rows and the complete pack's logical byte count.
-pub struct Inspection { objects: List[PackedEntry], bytes: int }
+/// Owned physical rows and the complete pack's logical byte count. Entry work
+/// counts reconstruction reads/reservations, not index/checksum I/O or RSS.
+/// Cumulative counters saturate at the native integer maximum.
+pub struct Inspection {
+    objects: List[PackedEntry],
+    bytes: int,
+    entry_read: int,
+    entry_reserved: int,
+    entry_window: int,
+}
 
-fn entry_meta(fd: int, end: int, index: Index, slot: int, depth: int) -> (
-    int,
-    int,
-    str,
-    int,
-) ! PackErrors {
+fn inspection_sum(total: int, count: int) -> int {
+    if count < 0 || count > 9223372036854775807 - total { return 9223372036854775807 }
+    total + count
+}
+
+fn entry_meta(
+    fd: int,
+    end: int,
+    index: Index,
+    slot: int,
+    mut depths: List[int],
+    cache: Cache,
+    depth: int,
+) -> (int, int, str, int) ! PackErrors {
     if depth > 64 { return Unsupported("limit: a delta chain deeper than 64") }
     let offset = slot_offset(index, slot, end)?
     let next = next_offset(index, offset, end)
-    let bytes = range_bytes(fd, offset, if next - offset > 40 then 40 else next - offset)?
-    var b = bytes[0] as int, pos = 1, size = b & 15, scale = 16
-    let kind = b >> 4 & 7
-    while b >= 128 {
-        if pos >= bytes.len { return Unsupported("pack entry header") }
-        b = bytes[pos] as int
-        pos += 1
-        if b & 127 > (16777216 - size) / scale {
-            return Unsupported("limit: a pack object larger than 16777216 bytes")
-        }
-        size += (b & 127) * scale
-        if b >= 128 {
-            if scale > 16777216 / 128 {
-                return Unsupported("limit: a pack object larger than 16777216 bytes")
-            }
-            scale *= 128
-        }
-    }
-    var base = -1
-    if kind == 6 {
-        if pos >= bytes.len { return Unsupported("pack OFS_DELTA offset") }
-        b = bytes[pos] as int
-        pos += 1
-        var distance = b & 127
+    var size = 0, kind = 0, base = -1
+    if cache.header_pack == 0 && cache.header_at == offset {
+        size = cache.header_size
+        kind = cache.header_kind
+        base = cache.header_base
+        // This existing object-size boundary belongs to the later streaming
+        // object work; reusing a header must not silently change it here.
+        if size > 16777216 { return Unsupported("limit: a pack object larger than 16777216 bytes") }
+    } else {
+        let bytes = range_bytes(fd, offset, if next - offset > 40 then 40 else next - offset)?
+        var b = bytes[0] as int, pos = 1, scale = 16
+        size = b & 15
+        kind = b >> 4 & 7
         while b >= 128 {
-            if pos >= bytes.len || distance >= offset / 128 {
-                return Unsupported("pack OFS_DELTA offset")
-            }
+            if pos >= bytes.len { return Unsupported("pack entry header") }
             b = bytes[pos] as int
             pos += 1
-            distance = (distance + 1) * 128 + (b & 127)
+            if b & 127 > (16777216 - size) / scale {
+                return Unsupported("limit: a pack object larger than 16777216 bytes")
+            }
+            size += (b & 127) * scale
+            if b >= 128 {
+                if scale > 16777216 / 128 {
+                    return Unsupported("limit: a pack object larger than 16777216 bytes")
+                }
+                scale *= 128
+            }
         }
-        base = slot_at(index, offset - distance)
-    } else if kind == 7 {
-        if bytes.len - pos < 20 { return Unsupported("pack REF_DELTA name") }
-        let id = oid.from_bytes("sha1", bytes[pos..pos + 20]) else |_| {
-            return Unsupported("pack REF_DELTA name")
+        if kind == 6 {
+            if pos >= bytes.len { return Unsupported("pack OFS_DELTA offset") }
+            b = bytes[pos] as int
+            pos += 1
+            var distance = b & 127
+            while b >= 128 {
+                if pos >= bytes.len || distance >= offset / 128 {
+                    return Unsupported("pack OFS_DELTA offset")
+                }
+                b = bytes[pos] as int
+                pos += 1
+                distance = (distance + 1) * 128 + (b & 127)
+            }
+            base = slot_at(index, offset - distance)
+        } else if kind == 7 {
+            if bytes.len - pos < 20 { return Unsupported("pack REF_DELTA name") }
+            let id = oid.from_bytes("sha1", bytes[pos..pos + 20]) else |_| {
+                return Unsupported("pack REF_DELTA name")
+            }
+            base = slot_named(index, oid.hex(id) else "")?
         }
-        base = slot_named(index, oid.hex(id) else "")
     }
     if kind == 6 || kind == 7 {
         if base < 0 { return Unsupported("thin pack REF_DELTA base") }
-        let (_, _, _, links) = entry_meta(fd, end, index, base, depth + 1)?
-        return (size, next - offset, name_hex(index, base), links + 1)
+        var links = depths[base]
+        if links < 0 {
+            let (_, _, _, found) = entry_meta(fd, end, index, base, mut depths, cache, depth + 1)?
+            links = found
+        }
+        if links >= 64 - depth { return Unsupported("limit: a delta chain deeper than 64") }
+        depths[slot] = links + 1
+        return (size, next - offset, name_hex(index, base)?, links + 1)
     }
+    depths[slot] = 0
     (size, next - offset, "", 0)
 }
 
@@ -76,33 +111,35 @@ fn entry_meta(fd: int, end: int, index: Index, slot: int, depth: int) -> (
 /// exist. Returned rows are in physical pack order, not object-name order.
 /// verify-pack's and fsck's: every index entry is checked first (load_index).
 pub fn inspect(path: str) -> Inspection ! PackErrors {
-    let index = load_index(path)?
+    let index_fd = fs_open(path)?
+    defer fs_close(index_fd) else |_| {}
+    let index = load_index_at(path, index_fd)?
     if !path.ends_with(".idx") { return Unsupported("pack index pathname") }
     let fd = open_pack("{path[0..path.len - 4]}.pack")?
     defer fs_close(fd) else |_| {}
     let end = verify(fd, index)?
-    var objects = List[PackedEntry]()
+    var objects = List[PackedEntry](), cache = inspection_cache(), depths = List[int]()
+    (mut objects).reserve(index.count)
+    (mut depths).reserve(index.count)
+    for _ in 0..index.count { (mut depths).push(-1) }
     // An object's diagnostic is built in object_check: it is copied out and
     // raised once the region is freed.
     var error_payload = "", failed = false
-    for slot in 0..index.count {
+    var entry_read = 0, entry_reserved = 0, entry_window = 0
+    for slot in index.by_offset {
         var row = PackedEntry {
-            name: name_hex(index, slot),
+            name: name_hex(index, slot)?,
             kind: "",
             size: 0,
             stored: 0,
             offset: index.offsets[slot],
             depth: 0,
             base: "",
+            length: 0,
         }
+        var read_n = 0, reserved_n = 0, window_n = 0
         region object_check {
-            var seen = Map[int, bool](),
-                total = 0,
-                none = no_cache(),
-                read_n = 0,
-                reserved_n = 0,
-                window_n = 0,
-                span_n = 0
+            var seen = Map[int, bool](), total = 0, span_n = 0
             let body = unpack(
                 fd,
                 end,
@@ -115,7 +152,7 @@ pub fn inspect(path: str) -> Inspection ! PackErrors {
                 mut window_n,
                 mut span_n,
                 0,
-                mut none,
+                mut cache,
                 0,
                 0,
             ) else |e| match e {
@@ -136,24 +173,45 @@ pub fn inspect(path: str) -> Inspection ! PackErrors {
                 failed = true
                 break
             }
-            let (size, stored, base, depth) = entry_meta(fd, end, index, slot, 0)?
+            let (size, stored, base, depth) = entry_meta(
+                fd,
+                end,
+                index,
+                slot,
+                mut depths,
+                cache,
+                0,
+            ) else |e| match e {
+                Unsupported(message) => {
+                    error_payload = copy message
+                    failed = true
+                    break
+                },
+                not_found => { return not_found },
+                denied => { return denied },
+                io => { return io },
+            }
             row.kind = copy body.kind
             row.size = size
             row.stored = stored
             row.base = copy base
             row.depth = depth
+            row.length = body.data.len
         }
-        (mut objects).push(row)
-        var j = objects.len - 1
-        while j > 0 && objects[j].offset < objects[j - 1].offset {
-            let saved = copy objects[j]
-            objects[j] = copy objects[j - 1]
-            objects[j - 1] = saved
-            j -= 1
-        }
+        entry_read = inspection_sum(entry_read, read_n)
+        entry_reserved = inspection_sum(entry_reserved, reserved_n)
+        if window_n > entry_window { entry_window = window_n }
+        (mut objects).push(take row)
     }
     if failed { return Unsupported(error_payload) }
-    Inspection { objects: objects, bytes: end + 20 }
+    if file_size(index_fd)? != index.size { return Unsupported("pack index changed") }
+    Inspection {
+        objects: objects,
+        bytes: end + 20,
+        entry_read: entry_read,
+        entry_reserved: entry_reserved,
+        entry_window: entry_window,
+    }
 }
 
 /// Validated pack-index paths. No partial or unsupported pack metadata is hidden.
@@ -168,7 +226,7 @@ pub fn retirement_names(path: str, expected: str) -> List[str] ! PackErrors {
     }
     if (oid.hex(id) else "") != expected { return Unsupported("retirement pack binding") }
     var names = List[str]()
-    for slot in 0..index.count { (mut names).push(name_hex(index, slot)) }
+    for slot in 0..index.count { (mut names).push(name_hex(index, slot)?) }
     names
 }
 
@@ -180,6 +238,30 @@ pub fn names(path: str) -> List[str] ! PackErrors {
     defer fs_close(fd) else |_| {}
     let _ = verify(fd, index)?
     var out = List[str]()
-    for slot in 0..index.count { (mut out).push(name_hex(index, slot)) }
+    for slot in 0..index.count { (mut out).push(name_hex(index, slot)?) }
     out
+}
+
+fn index_count_work(path: str) -> int ! PackErrors { load_read_index(path)?.count }
+
+/// Object count after the ordinary structural index checks, without reading
+/// names or hashing the index/pack. Counting storage is not verification.
+/// I/O failures and named malformed-index diagnostics are returned, never
+/// converted to zero. Scratch is reclaimed before an owned diagnostic is returned.
+pub fn index_count(path: str) -> int ! PackErrors {
+    var count: int = 0, payload = "", failed = false
+    region header {
+        count = index_count_work(path) else |e| match e {
+            Unsupported(message) => {
+                payload = message
+                failed = true
+                0
+            },
+            not_found => { return not_found },
+            denied => { return denied },
+            io => { return io },
+        }
+    }
+    if failed { return Unsupported(payload) }
+    count
 }

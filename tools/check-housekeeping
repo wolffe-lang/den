@@ -10,14 +10,19 @@ for tier in native release; do
     [ "$tier" != release ] || flag=--release
     "$WOLF" build $flag --deny-warnings src/housekeeping_test.lu -o "target/$tier/housekeeping-test"
     "target/$tier/housekeeping-test"
+    "$WOLF" build $flag --deny-warnings src/pack_reuse_test.lu -o "target/$tier/pack-reuse-test"
+    "target/$tier/pack-reuse-test"
     "$WOLF" build $flag --deny-warnings probes/housekeeping-client/main.lu -o "target/$tier/housekeeping-client"
     "$WOLF" build $flag --deny-warnings probes/pack-write-client/main.lu -o "target/$tier/pack-write-client"
     "$WOLF" build $flag --deny-warnings probes/pack-client/main.lu -o "target/$tier/pack-client"
     tools/env python3 -I tools/housekeeping-test.py --tier "$tier"
     tools/env python3 -I tools/repack-identity-test.py --tier "$tier"
+    tools/env python3 -I tools/repack-reuse-test.py --tier "$tier"
     tools/env python3 -I tools/validator-test.py --tier "$tier"
     tools/env python3 -I tools/housekeeping-recovery-test.py --tier "$tier"
 done
+"$WOLF" conform-run src/pack_reuse_test.lu --checked --json > target/pack-reuse-checked.json
+python3 -I -c 'import json; rows=[json.loads(x) for x in open("target/pack-reuse-checked.json") if x.startswith("{")]; assert len(rows)==1 and rows[0]["verdict"]=="exit(0)",rows'
 "$WOLF" conform-run src/housekeeping_test.lu --checked --json > target/housekeeping-checked.json
 cat target/housekeeping-checked.json
 python3 -I -c 'import json; rows=[json.loads(x) for x in open("target/housekeeping-checked.json") if x.startswith("{")]; assert len(rows)==1 and rows[0]["verdict"]=="exit(0)",rows'

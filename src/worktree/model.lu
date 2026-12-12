@@ -504,6 +504,7 @@ fn tree_id(repo: repository.Repo, id: oid.Oid) -> oid.Oid ! WorkErrors {
     region walk {
         var current = copy id
         var reader = object.reader(repo)
+        defer object.release(mut reader)
         for _ in 0..64 {
             let stored = object.read_with(mut reader, current, 1000000000) else |e| match e {
                 invalid => { return invalid },
@@ -577,6 +578,7 @@ pub fn flatten_tree(repo: repository.Repo, id: oid.Oid) -> List[FlatEntry] ! Wor
             PendingTree { path: List[byte](), id: copy root, ancestors: List[oid.Oid]() },
         ]
         var reader = object.reader(repo)
+        defer object.release(mut reader)
         var entries = List[FlatEntry]()
         while pending.len > 0 {
             let next = (mut pending).pop() else |_| { return invalid_tree }

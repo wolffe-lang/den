@@ -7,6 +7,14 @@ cd "$DEN_ROOT"
 . tools/lib-toolchain.sh
 mkdir -p target/runs/vc09-evidence
 trap 'status=$?; python3 -I tools/collect-pack-evidence.py; exit "$status"' EXIT
+wiring=$(mktemp -d "$DEN_ROOT/target/runs/index-window-wiring.XXXXXX")
+# mktemp -d makes it 0700; the rows' runs are evidence another user must read.
+chmod 755 "$wiring"
+python3 -I tools/index-window-gate-test.py --out "$wiring/rows"
+scale_skips=0
+if [ "$(uname -s)" = Linux ]; then
+    cc -O2 tools/minimal-parent.c -o target/index-window-parent
+fi
 for tier in native release; do
     flag=
     [ "$tier" != release ] || flag=--release
@@ -14,6 +22,16 @@ for tier in native release; do
     "target/$tier/pack-test"
     "$WOLF" build $flag --deny-warnings probes/pack-client/main.lu -o "target/$tier/pack-client"
     tools/env python3 -I tools/pack-test.py --tier "$tier"
+    if [ "$(uname -s)" = Linux ]; then
+        take=$(mktemp -d "$DEN_ROOT/target/runs/index-window-$tier.XXXXXX")
+        chmod 755 "$take"
+        tools/env python3 -I tools/index-window-test.py \
+            --den "$DEN_ROOT/target/$tier/den" --git "$DEN_GIT" \
+            --parent "$DEN_ROOT/target/index-window-parent" --out "$take/rows"
+    else
+        echo "SKIP index-window-$tier reason=needs-Linux-address-space-limit; not measured"
+        scale_skips=$((scale_skips + 1))
+    fi
     tools/env python3 -I tools/pack-interop.py --tier "$tier"
     tools/env python3 -I tools/pack-idx-sum-test.py --tier "$tier"
     tools/env python3 -I tools/pack-idx-entries-test.py --tier "$tier"
@@ -30,4 +48,8 @@ python3 -I -c 'import json; rows=[json.loads(x) for x in open("target/pack-check
 # Malformed packs through every reader: each diagnostic after its scratch region.
 python3 -I tools/checked-exceptions-test.py
 python3 -I tools/pack-payload-test.py
-echo 'pack: native/release interop, corruption, packed history/refs/merge/replay and actual checked; zero skips'
+if [ "$scale_skips" = 0 ]; then
+    echo 'pack: native/release interop, corruption, packed history/refs/merge/replay and actual checked; zero skips'
+else
+    echo "pack: inherited checks complete; $scale_skips index-window scale skips (not measured)"
+fi

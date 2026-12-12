@@ -1,0 +1,98 @@
+// Bounded positional windows for pack-index fields. A budget selects what is
+// cached, never which indexes are accepted. Two buffers of span bytes are
+// reused; a miss's input buffer lives only in fill's region. A scan reads
+// 64-KiB windows; a name lookup compares a few names of one fanout bucket in
+// each index it tries, so its windows are small: a probe reads and copies
+// about what it compares, not 64 KiB per index.
+struct IndexWindows {
+    files: List[int],
+    starts: List[int],
+    data: List[List[byte]],
+    allocated: List[int],
+    next: int,
+    reads: int,
+    bytes_read: int,
+    reserved: int,
+    span: int,
+}
+
+fn index_windows() -> IndexWindows { sized_windows(65536) }
+
+fn lookup_windows() -> IndexWindows { sized_windows(1024) }
+
+fn sized_windows(span: int) -> IndexWindows {
+    var data = List[List[byte]]()
+    for _ in 0..2 {
+        let bytes = List[byte]()
+        (mut data).push(take bytes)
+    }
+    IndexWindows {
+        files: [-1, -1],
+        starts: [-1, -1],
+        data: data,
+        allocated: [0, 0],
+        next: 0,
+        reads: 0,
+        bytes_read: 0,
+        reserved: 0,
+        span: span,
+    }
+}
+
+// file is a command-local index identity, not an fd (the OS can reuse an fd).
+// A caller that changes the identity's file must discard its windows first.
+fn index_byte(
+    fd: int,
+    size: int,
+    file: int,
+    mut windows: IndexWindows,
+    pos: int,
+) -> int ! PackErrors {
+    if pos < 0 || pos >= size { return Unsupported("pack index truncated") }
+    let start = pos - pos % windows.span
+    var slot = -1
+    for i in 0..2 {
+        if windows.files[i] == file && windows.starts[i] == start { slot = i; break }
+    }
+    if slot < 0 {
+        slot = windows.next
+        // Invalidate before overwriting: a short/failed read must not leave an
+        // old key naming a partially overwritten buffer.
+        windows.files[slot] = -1
+        (mut windows.data[slot]).clear()
+        if windows.allocated[slot] == 0 {
+            (mut windows.data[slot]).reserve(windows.span)
+            windows.allocated[slot] = windows.span
+            windows.reserved += windows.span
+        }
+        let wanted = if size - start > windows.span then windows.span else size - start
+        while windows.data[slot].len < wanted {
+            region fill {
+                let bytes = read_window(
+                    fd,
+                    start + windows.data[slot].len,
+                    wanted - windows.data[slot].len,
+                )?
+                windows.reads += 1
+                windows.bytes_read += bytes.len
+                for b in bytes { (mut windows.data[slot]).push(b) }
+            }
+        }
+        windows.starts[slot] = start
+        windows.files[slot] = file
+    }
+    windows.next = 1 - slot
+    windows.data[slot][pos - start] as int
+}
+
+fn index_word(
+    fd: int,
+    size: int,
+    file: int,
+    mut windows: IndexWindows,
+    pos: int,
+) -> int ! PackErrors {
+    var value: int = 0
+    for i in 0..4 { value = value * 256 + index_byte(fd, size, file, mut windows, pos + i)? }
+    value
+}

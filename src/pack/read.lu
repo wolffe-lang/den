@@ -22,16 +22,17 @@ fn range_bytes(fd: int, start: int, count: int) -> List[byte] ! PackErrors {
     if start < 0 || count < 0 || start > 9223372036854775807 - count {
         return Unsupported("pack offset range")
     }
-    // One buffer of the range's size: growing it a byte at a time kept every
-    // smaller buffer it outgrew (an 11 MB index cost 32 MB).
-    var out = List[byte](), pos: int = 0
+    if count == 0 { return List[byte]() }
+    // Most metadata/entry headers fit in one read. Keep that owned buffer
+    // instead of copying every byte into a second allocation.
+    var out = read_window(fd, start, if count > 65536 then 65536 else count)?
+    if out.len == count { return out }
     (mut out).reserve(count)
-    while pos < count {
+    while out.len < count {
         region window {
-            let want = if count - pos > 65536 then 65536 else count - pos
-            let bytes = read_window(fd, start + pos, want)?
+            let want = if count - out.len > 65536 then 65536 else count - out.len
+            let bytes = read_window(fd, start + out.len, want)?
             for b in bytes { (mut out).push(b) }
-            pos += bytes.len
         }
     }
     out
@@ -54,41 +55,36 @@ fn open_pack(path: str) -> int ! PackErrors {
 /// A pack index for verify-pack, fsck, installation and housekeeping: its own
 /// checksum included, and every entry checked (validate_entries).
 fn load_index(path: str) -> Index ! PackErrors {
-    var index = load_index_summed(path, true)?
-    order(mut index)
+    let fd = fs_open(path)?
+    defer fs_close(fd) else |_| {}
+    var index = load_index_at(path, fd)?
+    index.fd = -1
+    index
+}
+
+// fd belongs to the caller and must outlive this descriptor. Only scoped
+// verification uses this path; it never stores the descriptor in a session.
+fn load_index_at(path: str, fd: int) -> Index ! PackErrors {
+    var index = read_index_at(path, fd, true)?
+    index.fd = fd
+    order(mut index)?
     validate_entries(index)?
     index
 }
 
-/// A pack index for object reads and lookups: its own checksum is not read, as
-/// the pinned Git reads one (parse_index).
+/// An ordinary lookup opens fixed metadata without checking the whole checksum.
 fn load_read_index(path: str) -> Index ! PackErrors { load_index_summed(path, false)? }
 
 fn load_index_summed(path: str, summed: bool) -> Index ! PackErrors {
     let fd = fs_open(path)?
     defer fs_close(fd) else |_| {}
+    read_index_at(path, fd, summed)?
+}
+
+fn read_index_at(path: str, fd: int, summed: bool) -> Index ! PackErrors {
     let size = file_size(fd)?
-    if size > 16777216 { return Unsupported("limit: a pack index larger than 16777216 bytes") }
-    // A MiB a read, each kept as the list the read made (index.lu's Index):
-    // the file is copied a byte at a time only to finish a short read.
-    var chunks = List[List[byte]](), pos: int = 0, reads: int = 0, pushed: int = 0
-    while pos < size {
-        let want = if size - pos > 1048576 then 1048576 else size - pos
-        var chunk = read_window(fd, pos, want)?
-        reads += 1
-        while chunk.len < want {
-            let more = read_window(fd, pos + chunk.len, want - chunk.len)?
-            reads += 1
-            pushed += more.len
-            for b in more { (mut chunk).push(b) }
-        }
-        (mut chunks).push(take chunk)
-        pos += want
-    }
+    let index = parse_index(path, fd, size, summed)?
     if file_size(fd)? != size { return Unsupported("pack index changed") }
-    var index = parse_index(take chunks, size, summed)?
-    index.reads = reads
-    index.pushed = pushed
     index
 }
 
@@ -245,13 +241,15 @@ fn unpack(
     seen[offset] = true
     // The entry's end is found from its own stream, as Git finds it, so no
     // read needs the entries in offset order. The header comes in a first
-    // read of 4 KiB at most (a small entry whole); the stream in a window of
-    // the least of the bytes left, the size hint (the declared size, a
+    // read of the cache's header_peek at most (4 KiB for a read, a small
+    // entry whole; 128 bytes for strict inspection); the stream in a window
+    // of the least of the bytes left, the size hint (the declared size, a
     // sixteenth more and 64 bytes) and a MiB, read once, extended once to the
     // hint only when the stream runs past it. The CRC is checked after the
     // inflate, over the bytes the stream used (the owner's ruling).
     let avail = end - offset
-    var bytes = read_window(fd, offset, if avail > 4096 then 4096 else avail)?
+    let peek = cache.header_peek
+    var bytes = read_window(fd, offset, if avail > peek then peek else avail)?
     if bytes.len > window { window = bytes.len }
     read_bytes += bytes.len
     if bytes.len == 0 { return Unsupported("pack entry header") }
@@ -305,9 +303,9 @@ fn unpack(
             return Unsupported("pack REF_DELTA name")
         }
         let name = oid.hex(id) else |_| { return Unsupported("pack REF_DELTA name") }
-        base_slot = slot_named(index, name)
+        base_slot = slot_named(index, name)?
         if base_slot < 0 { return Unsupported("thin pack REF_DELTA base") }
-        base_at = slot_pack_offset(index, base_slot)
+        base_at = slot_pack_offset(index, base_slot)?
         has_base = true
         pos += 20
     } else if kind < 1 || kind > 4 {
@@ -418,7 +416,7 @@ fn unpack(
     let used = pos + consumed
     span = used
     charge(mut total, used)?
-    if slot >= 0 && crc != slot_crc(index, slot) { return Unsupported("pack entry CRC") }
+    if slot >= 0 && crc != slot_crc(index, slot)? { return Unsupported("pack entry CRC") }
     var result = Body { kind: "", data: List[byte]() }
     let hit = if has_base then cache_find(cache, pack_no, base_at) else -1
     if hit >= 0 {
@@ -504,14 +502,23 @@ fn unpack(
         // one its rebuilt identity names, at that offset, and its CRC is that
         // slot's. An entry no slot names at its offset is refused, as before.
         let hex = oid.hex(id) else |_| { return Unsupported("pack object identity") }
-        named = slot_named(index, hex)
-        if named < 0 || slot_pack_offset(index, named) != offset {
+        named = slot_named(index, hex)?
+        if named < 0 || slot_pack_offset(index, named)? != offset {
             return Unsupported("pack OFS_DELTA base boundary")
         }
-        if crc != slot_crc(index, named) { return Unsupported("pack entry CRC") }
+        if crc != slot_crc(index, named)? { return Unsupported("pack entry CRC") }
     }
-    if name_cmp(index, named, id.bytes) != 0 { return Unsupported("pack object identity") }
+    if name_cmp(index, named, id.bytes)? != 0 { return Unsupported("pack object identity") }
     cache_keep(mut cache, pack_no, offset, result)
+    if depth == 0 {
+        // A fixed-size hint for the entry just verified. Inspection need not
+        // read and parse its header a second time; no payload is retained.
+        cache.header_pack = pack_no
+        cache.header_at = offset
+        cache.header_size = size
+        cache.header_kind = kind
+        cache.header_base = base_slot
+    }
     result
 }
 
@@ -561,7 +568,7 @@ fn unpack_ordered(
     }
     if !again { return first }
     let sorted_before = index.sorted, resolved_before = index.resolved
-    order(mut index)
+    order(mut index)?
     sorted += index.sorted - sorted_before
     resolved += index.resolved - resolved_before
     seen = Map[int, bool]()
@@ -654,7 +661,7 @@ fn entry_kind(
             return Unsupported("pack REF_DELTA name")
         }
         let name = oid.hex(id) else |_| { return Unsupported("pack REF_DELTA name") }
-        let base_slot = slot_named(index, name)
+        let base_slot = slot_named(index, name)?
         if base_slot < 0 { return Unsupported("thin pack REF_DELTA base") }
         return entry_kind(fd, end, index, base_slot, mut seen, depth + 1, 0)?
     }
@@ -668,12 +675,29 @@ fn entry_kind(
 /// Git's form of the idea). Direct-mapped slots, each holding an object of
 /// at most cache_object_limit() bytes, each as its rebuild from the pack gave
 /// it (only the object a read returns has its identity checked). Without
-/// slots (no_cache) nothing is kept.
+/// slots (no_cache) no bodies are kept. The five header fields are only a
+/// scalar hint for the most recently verified root entry, not another body.
+/// header_peek is the most an entry's first read takes (unpack).
 pub struct Cache {
     keys: List[int],
     kinds: List[int],
     data: List[List[byte]],
+    header_pack: int,
+    header_at: int,
+    header_size: int,
+    header_kind: int,
+    header_base: int,
+    header_peek: int,
 }
+
+/// An ordinary read's first read of an entry: 4 KiB, a small entry whole.
+fn read_peek() -> int { 4096 }
+
+/// Strict inspection's first read of an entry. It walks every entry in pack
+/// order, most of them small, so a 4 KiB first read would read each byte of a
+/// pack of small entries many times over. 128 bytes holds the longest entry
+/// header (a size, then an offset or a 20-byte base name) with room to spare.
+fn inspection_peek() -> int { 128 }
 
 /// 256 slots of at most 16 KiB: the slots never hold more than 4 MiB.
 pub fn base_cache() -> Cache {
@@ -684,10 +708,39 @@ pub fn base_cache() -> Cache {
         let slot = List[byte]()
         (mut data).push(take slot)
     }
-    Cache { keys: keys, kinds: kinds, data: data }
+    Cache {
+        keys: keys,
+        kinds: kinds,
+        data: data,
+        header_pack: -1,
+        header_at: -1,
+        header_size: 0,
+        header_kind: 0,
+        header_base: -1,
+        header_peek: read_peek(),
+    }
 }
 
-fn no_cache() -> Cache { Cache { keys: List[int](), kinds: List[int](), data: List[List[byte]]() } }
+/// base_cache for strict inspection: the same slots, a smaller first read.
+fn inspection_cache() -> Cache {
+    var c = base_cache()
+    c.header_peek = inspection_peek()
+    c
+}
+
+fn no_cache() -> Cache {
+    Cache {
+        keys: List[int](),
+        kinds: List[int](),
+        data: List[List[byte]](),
+        header_pack: -1,
+        header_at: -1,
+        header_size: 0,
+        header_kind: 0,
+        header_base: -1,
+        header_peek: read_peek(),
+    }
+}
 
 fn cache_object_limit() -> int { 16384 }
 
@@ -731,14 +784,14 @@ fn cache_keep(mut c: Cache, pack_no: int, offset: int, body: Body) {
     for b in body.data { (mut c.data[slot]).push(b) }
 }
 
-fn indexes(gitdir: str) -> List[str] ! PackErrors {
-    let dir = "{gitdir}/objects/pack"
+fn index_paths(dir: str, mut out: List[str]) -> () ! PackErrors {
     let entries = fs.entries(dir) else |e| match e {
-        not_found => { return List[str]() },
+        not_found => { return },
         denied => { return denied },
         io => { return io },
     }
-    var out = List[str]()
+    // fs.entries still materializes the directory. This separate guard stays
+    // until the standard library provides a bounded directory iterator.
     if entries.len > 8192 { return Unsupported("limit: more than 8192 entries in objects/pack") }
     for entry in entries {
         let name = str_from_utf8(entry.name) else |_| { return Unsupported("non-UTF-8 pack path") }
@@ -753,10 +806,22 @@ fn indexes(gitdir: str) -> List[str] ! PackErrors {
         }
         if name.starts_with("pack-") && name.ends_with(".idx") {
             if entry.kind != 0 { return Unsupported("pack index file type") }
-            if out.len >= 256 { return Unsupported("limit: more than 256 packs in objects/pack") }
-            (mut out).push("{dir}/{name}")
+            (mut out).push(copy "{dir}/{name}")
         }
     }
+}
+
+fn indexes(gitdir: str) -> List[str] ! PackErrors {
+    var out = List[str](), payload = "", failed = false
+    region listing {
+        index_paths("{gitdir}/objects/pack", mut out) else |e| match e {
+            Unsupported(message) => { payload = message; failed = true },
+            not_found => { return not_found },
+            denied => { return denied },
+            io => { return io },
+        }
+    }
+    if failed { return Unsupported(payload) }
     out
 }
 
@@ -773,7 +838,7 @@ pub fn read_object(gitdir: str, name: str, cap: int) -> Body ! PackErrors {
             let fd = open_pack("{path[0..path.len - 4]}.pack")?
             defer fs_close(fd) else |_| {}
             let end = bounds(fd, index)?
-            let slot = slot_named(index, name)
+            let slot = slot_named(index, name)?
             if slot >= 0 {
                 var seen = Map[int, bool](),
                     total: int = 0,
@@ -867,18 +932,18 @@ pub fn prefix_counted(gitdir: str, prefix: str) -> Prefixed ! PackErrors {
             let _ = bounds(fd, index)?
             if key.len == 20 && out.len < 2 {
                 let first = key[0] as int
-                var lo = if first == 0 then 0 else word(index.data, 8 + 4 * (first - 1))
-                var hi = word(index.data, 8 + 4 * first)
+                var lo = if first == 0 then 0 else index_fanout(index, first - 1)
+                var hi = index_fanout(index, first)
                 var exact = -1
                 while lo < hi && exact < 0 {
                     let mid = lo + (hi - lo) / 2
                     examined += 1
-                    let cmp = name_cmp(index, mid, key)
+                    let cmp = name_cmp(index, mid, key)?
                     if cmp == 0 { exact = mid } else if cmp > 0 { hi = mid } else { lo = mid + 1 }
                 }
                 var slot = if exact >= 0 then exact else lo
                 while slot < index.count && out.len < 2 {
-                    let name = name_hex(index, slot)
+                    let name = name_hex(index, slot)?
                     examined += 1
                     if !name.starts_with(prefix) { break }
                     var duplicate = false
@@ -928,6 +993,14 @@ pub struct Session {
     ends: List[int],
     loaded: bool,
     cache: Cache,
+    windows: IndexWindows,
+    // The packs in the order batch reads try them (session_cached,
+    // session_read): the one that answered last first.
+    order: List[int],
+    // Per index, whether this value opened the descriptor it holds, and how
+    // many it holds (hold_index); with_cache's copy owns none of s's.
+    mine: List[bool],
+    held: int,
     opens: int,
     reads: int,
     pushed: int,
@@ -947,6 +1020,10 @@ pub fn session(gitdir: str) -> Session {
         ends: List[int](),
         loaded: false,
         cache: base_cache(),
+        windows: lookup_windows(),
+        order: List[int](),
+        mine: List[bool](),
+        held: 0,
         opens: 0,
         reads: 0,
         pushed: 0,
@@ -958,9 +1035,31 @@ pub fn session(gitdir: str) -> Session {
     }
 }
 
+/// A session's batch reads (session_cached, session_read) keep open the index
+/// descriptors of the packs they try, so a later lookup there, and an entry's
+/// offset, CRC and name reads, need no open of their own: at most this many
+/// per session, well below the 256 descriptors macOS starts a process with,
+/// until session_release closes them. Any other index is opened per read.
+fn held_index_cap() -> int { 64 }
+
+fn hold_index(mut s: Session, i: int) -> () ! PackErrors {
+    if s.indexes[i].fd >= 0 || s.held >= held_index_cap() { return }
+    // A descriptor that cannot be opened now is left to the read's own open.
+    let fd = fs_open(s.paths[i]) else |_| { return }
+    let size = file_size(fd) else |_| -1
+    if size != s.indexes[i].size {
+        fs_close(fd) else |_| {}
+        return Unsupported("pack index changed")
+    }
+    s.indexes[i].fd = fd
+    s.mine[i] = true
+    s.held += 1
+}
+
 fn load_session(mut s: Session) -> () ! PackErrors {
     for path in indexes(s.gitdir)? {
-        let index = load_read_index(path)?
+        var index = load_read_index(path)?
+        index.number = s.indexes.len + 1
         let fd = open_pack("{path[0..path.len - 4]}.pack")?
         defer fs_close(fd) else |_| {}
         let end = bounds(fd, index)?
@@ -973,6 +1072,8 @@ fn load_session(mut s: Session) -> () ! PackErrors {
         // The index moves into the session: a plain push would copy it whole.
         (mut s.indexes).push(take index)
         (mut s.ends).push(end)
+        (mut s.order).push(s.indexes.len - 1)
+        (mut s.mine).push(false)
     }
     s.loaded = true
 }
@@ -982,6 +1083,10 @@ fn load_session(mut s: Session) -> () ! PackErrors {
 pub fn session_open(gitdir: str) -> Session ! PackErrors {
     var s = session(gitdir)
     load_session(mut s)?
+    // Opened outside any region, it holds its index descriptors now (at most
+    // held_index_cap), so its reads and its copies' (with_cache), immutable
+    // ones included, open no index per read until session_release.
+    for i in 0..s.indexes.len { hold_index(mut s, i)? }
     s
 }
 
@@ -993,7 +1098,7 @@ pub fn session_peek(s: Session, name: str, cap: int) -> Body ! PackErrors {
     // once the region is freed.
     var error_payload = "", failed = false
     for i in 0..s.paths.len {
-        let slot = slot_named(s.indexes[i], name)
+        let slot = slot_named(s.indexes[i], name)?
         if slot < 0 { continue }
         var result = Body { kind: "", data: List[byte]() }
         region candidate {
@@ -1048,13 +1153,19 @@ pub fn session_peek(s: Session, name: str, cap: int) -> Body ! PackErrors {
 /// delta chain, as a pack writer or a closure walk does, rebuilds each base
 /// once. The cache changes only bytes and ints, so a caller may read inside
 /// its own region. Bases the cache serves are not read from the pack again.
+/// Packs are tried most recently answering first (Session.order), so a name
+/// stored in several packs may be answered by any of its copies.
 pub fn session_cached(mut s: Session, name: str, cap: int) -> Body ! PackErrors {
     if !s.loaded { return read_object(s.gitdir, name, cap)? }
     // A read's diagnostic is built in candidate: it is copied out and raised
     // once the region is freed.
     var error_payload = "", failed = false
-    for i in 0..s.paths.len {
-        let slot = slot_named(s.indexes[i], name)
+    // Most recently answering pack first, as Git tries its packs: a walk or a
+    // batch reads runs of objects from a few packs.
+    for k in 0..s.order.len {
+        let i = s.order[k]
+        hold_index(mut s, i)?
+        let slot = slot_named_cached(s.indexes[i], name, mut s.windows)?
         if slot < 0 { continue }
         var result = Body { kind: "", data: List[byte]() }
         region candidate {
@@ -1091,6 +1202,12 @@ pub fn session_cached(mut s: Session, name: str, cap: int) -> Body ! PackErrors 
         if result.data.len > cap {
             return Unsupported(capped(cap))
         }
+        var j = k
+        while j > 0 {
+            s.order[j] = s.order[j - 1]
+            j -= 1
+        }
+        s.order[0] = i
         return result
     }
     if failed { return Unsupported(error_payload) }
@@ -1108,7 +1225,7 @@ pub fn session_cached(mut s: Session, name: str, cap: int) -> Body ! PackErrors 
 pub fn session_kind(s: Session, name: str) -> str ! PackErrors {
     if !s.loaded { return read_object(s.gitdir, name, object_limit())?.kind }
     for i in 0..s.paths.len {
-        let slot = slot_named(s.indexes[i], name)
+        let slot = slot_named(s.indexes[i], name)?
         if slot < 0 { continue }
         var code = 0
         region candidate {
@@ -1125,10 +1242,31 @@ pub fn session_kind(s: Session, name: str) -> str ! PackErrors {
 
 /// Whether a loaded session's indexes name the object: a lookup in the parsed
 /// indexes, never a read of the pack. An unloaded session names nothing here.
-pub fn session_holds(s: Session, name: str) -> bool {
+pub fn session_holds(s: Session, name: str) -> bool ! PackErrors {
     if !s.loaded { return false }
     for index in s.indexes {
-        if slot_named(index, name) >= 0 { return true }
+        if slot_named(index, name)? >= 0 { return true }
+    }
+    false
+}
+
+/// Presence in a loaded session, sharing the command's bounded index windows,
+/// held index descriptors and pack order (hold_index, Session.order). No index
+/// is loaded here, so callers may use this inside a region.
+pub fn session_contains(mut s: Session, name: str) -> bool ! PackErrors {
+    if !s.loaded { return false }
+    for k in 0..s.order.len {
+        let i = s.order[k]
+        hold_index(mut s, i)?
+        if slot_named_cached(s.indexes[i], name, mut s.windows)? >= 0 {
+            var j = k
+            while j > 0 {
+                s.order[j] = s.order[j - 1]
+                j -= 1
+            }
+            s.order[0] = i
+            return true
+        }
     }
     false
 }
@@ -1144,6 +1282,10 @@ pub fn unloaded(gitdir: str) -> Session {
         ends: List[int](),
         loaded: false,
         cache: no_cache(),
+        windows: lookup_windows(),
+        order: List[int](),
+        mine: List[bool](),
+        held: 0,
         opens: 0,
         reads: 0,
         pushed: 0,
@@ -1160,7 +1302,26 @@ pub fn unloaded(gitdir: str) -> Session {
 pub fn with_cache(s: Session) -> Session {
     var out = copy s
     out.cache = base_cache()
+    // The copy shares s's index descriptors; s alone releases them.
+    out.mine = List[bool]()
+    for _ in 0..s.mine.len { (mut out.mine).push(false) }
+    out.held = 0
     out
+}
+
+/// Close the index descriptors s's batch reads opened (hold_index). Its
+/// indexes are opened per read again until a batch read holds them anew; a
+/// copy (with_cache) closes only its own, and must not outlive its source's
+/// release.
+pub fn session_release(mut s: Session) {
+    for i in 0..s.mine.len {
+        if s.mine[i] {
+            fs_close(s.indexes[i].fd) else |_| {}
+            s.indexes[i].fd = -1
+            s.mine[i] = false
+        }
+    }
+    s.held = 0
 }
 
 /// One loaded pack's object at slot, its pack reopened and its header and
@@ -1225,7 +1386,9 @@ fn read_slot(s: Session, i: int, slot: int) -> Body ! PackErrors {
 pub fn session_find(s: Session, name: str, cap: int) -> Body ! PackErrors {
     if !s.loaded { return read_object(s.gitdir, name, cap)? }
     for i in 0..s.paths.len {
-        let slot = slot_named(s.indexes[i], name)
+        let slot = slot_named(s.indexes[i], name) else |_| {
+            return read_object(s.gitdir, name, cap)?
+        }
         if slot < 0 { continue }
         let body = read_slot(s, i, slot) else |_| { return read_object(s.gitdir, name, cap)? }
         if body.data.len > cap { return Unsupported(capped(cap)) }
@@ -1254,10 +1417,10 @@ pub fn session_prefix(s: Session, prefix_text: str) -> List[str] ! PackErrors {
         var lo = 0, hi = index.count
         while lo < hi {
             let mid = (lo + hi) / 2
-            if name_hex(index, mid) < prefix_text { lo = mid + 1 } else { hi = mid }
+            if name_hex(index, mid)? < prefix_text { lo = mid + 1 } else { hi = mid }
         }
-        while lo < index.count && name_hex(index, lo).starts_with(prefix_text) {
-            let name = name_hex(index, lo)
+        while lo < index.count && name_hex(index, lo)?.starts_with(prefix_text) {
+            let name = name_hex(index, lo)?
             var duplicate = false
             for seen in out { if seen == name { duplicate = true } }
             if !duplicate && out.len < 2 { (mut out).push(copy name) }
@@ -1268,14 +1431,20 @@ pub fn session_prefix(s: Session, prefix_text: str) -> List[str] ! PackErrors {
     out
 }
 
-/// read_object's answer through the session's parsed indexes.
+/// read_object's answer through the session's parsed indexes, the packs tried
+/// most recently answering first (Session.order): a name stored in several
+/// packs may be answered by any of its copies.
 pub fn session_read(mut s: Session, name: str, cap: int) -> Body ! PackErrors {
     if !s.loaded { load_session(mut s)? }
     // A read's diagnostic is built in candidate: it is copied out and raised
     // once the region is freed.
     var error_payload = "", failed = false
-    for i in 0..s.paths.len {
-        let slot = slot_named(s.indexes[i], name)
+    // Most recently answering pack first, as Git tries its packs: a walk or a
+    // batch reads runs of objects from a few packs.
+    for k in 0..s.order.len {
+        let i = s.order[k]
+        hold_index(mut s, i)?
+        let slot = slot_named_cached(s.indexes[i], name, mut s.windows)?
         if slot < 0 { continue }
         var result = Body { kind: "", data: List[byte]() }
         region candidate {
@@ -1312,6 +1481,12 @@ pub fn session_read(mut s: Session, name: str, cap: int) -> Body ! PackErrors {
         if result.data.len > cap {
             return Unsupported(capped(cap))
         }
+        var j = k
+        while j > 0 {
+            s.order[j] = s.order[j - 1]
+            j -= 1
+        }
+        s.order[0] = i
         return result
     }
     if failed { return Unsupported(error_payload) }
