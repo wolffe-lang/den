@@ -151,26 +151,30 @@ fn sorted_names(values: List[str]) -> List[str] {
 
 /// Prove pack copies before removing any loose duplicate. Foreign temporary
 /// files and unsupported pack sidecars are rejected by the shared inventory.
-pub fn prune_packed(repo: repository.Repo, dry: bool) -> () ! object.StoreErrors {
+/// fail is prune_present's seam; the command passes "".
+pub fn prune_packed(repo: repository.Repo, dry: bool, fail: str) -> () ! object.StoreErrors {
     let items = inventory(repo)?
     var present = Map[str, bool]()
     for path in items.indexes {
         let checked = pack.inspect(path)?
         for row in checked.objects { present[row.name] = true }
     }
-    prune_present(repo, dry, items, present)?
+    prune_present(repo, dry, items, present, fail)?
 }
 
 /// Remove each loose object that present names as packed, each only after a
 /// fresh packed read of it (pack.read_object): its CRC, both checksums and its
 /// identity, immediately before removal. present comes from a full inspection
 /// of every pack (prune_packed), or from repack's read back of the pack it just
-/// verified and installed.
+/// verified and installed. Failure seams, explicit and probe-only:
+/// "hold-between-removals" waits on stdin after the first removal, and
+/// "cut-after-fanout" fails after the first fanout directory's removals.
 pub fn prune_present(
     repo: repository.Repo,
     dry: bool,
     items: Inventory,
     present: Map[str, bool],
+    fail: str,
 ) -> () ! object.StoreErrors {
     // The measured dry-run walks fanout directories numerically and preserves
     // each directory's raw entry order; it is not a lexicographic OID listing.
@@ -184,18 +188,28 @@ pub fn prune_present(
             j -= 1
         }
     }
-    for name in loose {
-        if !(present[name] else false) { continue }
-        let path = "{repo.gitdir}/objects/{name[0..2]}/{name[2..]}"
-        if dry {
-            print("rm -f {gitdir_display(repo)}/objects/{name[0..2]}/{name[2..]}")
-        } else {
-            // A fresh packed read bypasses loose precedence and rechecks CRC,
-            // both checksums and canonical identity immediately before removal.
-            let _ = pack.read_object(repo.gitdir, name, 16777216)?
-            fs.remove(path)?
-            fs.sync_dir("{repo.gitdir}/objects/{name[0..2]}")?
+    var at = 0, removed = 0
+    while at < loose.len {
+        let prefix = copy loose[at][0..2]
+        var end = at
+        while end < loose.len && loose[end][0..2] == prefix { end += 1 }
+        for name in loose[at..end] {
+            if !(present[name] else false) { continue }
+            let path = "{repo.gitdir}/objects/{prefix}/{name[2..]}"
+            if dry {
+                print("rm -f {gitdir_display(repo)}/objects/{prefix}/{name[2..]}")
+            } else {
+                // A fresh packed read bypasses loose precedence and rechecks CRC,
+                // both checksums and canonical identity immediately before removal.
+                let _ = pack.read_object(repo.gitdir, name, 16777216)?
+                fs.remove(path)?
+                fs.sync_dir("{repo.gitdir}/objects/{prefix}")?
+                removed += 1
+                if fail == "hold-between-removals" && removed == 1 { hold_between_removals()? }
+            }
         }
+        if fail == "cut-after-fanout" && removed > 0 { return io }
+        at = end
     }
     if !dry {
         var prefixes = Map[str, bool]()
@@ -519,7 +533,7 @@ pub fn repack_observed(
     // inspecting the pack again. Each removal still reads its packed copy
     // afresh (pack.read_object), never through the session loaded before
     // install: only the new pack holds the objects that were loose.
-    prune_present(loaded, false, inventory(loaded)?, verified)?
+    prune_present(loaded, false, inventory(loaded)?, verified, "")?
     // A seam for the recovery rows only: after retirement and prune-packed,
     // before repack returns, announce the hold on stderr and wait for one byte
     // (or the end) on stdin, so the descriptors repack still holds can be read.
@@ -570,7 +584,7 @@ fn housekeeping(args: List[str], mut observer: observe.Observer) -> int ! object
                 return Unsupported("prune-packed {arg}")
             }
         }
-        prune_packed(repo, dry)?
+        prune_packed(repo, dry, "")?
         return 0
     }
     var all = false, remove = false, keep = false, no_info = false, quiet = false
