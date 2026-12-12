@@ -498,7 +498,6 @@ pub fn repack_observed(
     if fail == "before-removal" { return io }
     // Nothing reads through the session from here on: retirement and
     // prune-packed read each index and packed copy afresh.
-    if !repo.packs.loaded { object.release_opened(mut loaded) }
     retire_packs(loaded, name, items.indexes, fail)?
     // prune-packed reads each loose object's packed copy afresh
     // (pack.read_object), never through the session loaded before install:
