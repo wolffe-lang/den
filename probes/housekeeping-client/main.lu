@@ -1,6 +1,7 @@
 use std.fs
 use object
 use oid
+use pack
 use packcmd
 use repository
 
@@ -38,6 +39,22 @@ fn main() -> int {
     // seams (tools/prune-seam-test.py's cut and kill rows).
     if args[1] == "prune-packed" && args.len == 3 {
         packcmd.prune_packed(repo, false, args[2]) else |e| { eprint("{e}"); return 1 }
+        return 0
+    }
+    // REPO fresh-read FILE: prune's fresh packed read (pack.read_object) of
+    // each name FILE lists, and nothing else, so its cost can be read alone.
+    if args[1] == "fresh-read" && args.len == 3 {
+        let text = fs.read_text(args[2]) else |e| { eprint("{e}"); return 1 }
+        var count = 0
+        for name in text.split("\n") {
+            if name == "" { continue }
+            let _ = pack.read_object(repo.gitdir, name, 16777216) else |e| {
+                eprint("{name}: {e}")
+                return 1
+            }
+            count += 1
+        }
+        print("fresh-read {count}")
         return 0
     }
     // REPO read FILE: each name FILE lists, read as any command reads it (a
