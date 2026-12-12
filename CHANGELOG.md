@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### verify-pack and fsck accept entry headers with redundant size bytes
+
+- A pack entry's header may run to more bytes than its size needs, the
+  extra bytes adding nothing to the size. `verify-pack` and `fsck --full`
+  refused a header of five bytes as "a pack object larger than 16777216
+  bytes"; they now accept it, as reading the object always did and as Git
+  does, and `verify-pack -v` lists such a pack as Git does. Headers of six
+  to nine bytes, which Git also reads, are still refused by every command.
+
 ### repack copies a one-pack repository's entries
 
 - When the repository holds one pack, loose objects beside it allowed,
