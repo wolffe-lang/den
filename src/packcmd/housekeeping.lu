@@ -188,6 +188,11 @@ pub fn prune_present(
             j -= 1
         }
     }
+    // No directory sync after a removal, as Git's prune-packed makes none. The
+    // new pack was synced, installed and read back before the first removal,
+    // and each removal follows a fresh read of its packed copy, so a crash can
+    // only leave a removed file still present, with its bytes unchanged, beside
+    // that packed copy; the next prune-packed removes it.
     var at = 0, removed = 0
     while at < loose.len {
         let prefix = copy loose[at][0..2]
@@ -203,7 +208,6 @@ pub fn prune_present(
                 // both checksums and canonical identity immediately before removal.
                 let _ = pack.read_object(repo.gitdir, name, 16777216)?
                 fs.remove(path)?
-                fs.sync_dir("{repo.gitdir}/objects/{prefix}")?
                 removed += 1
                 if fail == "hold-between-removals" && removed == 1 { hold_between_removals()? }
             }
@@ -218,7 +222,6 @@ pub fn prune_present(
             let dir = "{repo.gitdir}/objects/{prefix}"
             if fs.entries(dir)?.len == 0 { fs.remove_dir(dir)? }
         }
-        fs.sync_dir("{repo.gitdir}/objects")?
     }
 }
 
