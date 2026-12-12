@@ -43,7 +43,7 @@ fn entry_meta(
     let offset = slot_offset(index, slot, end)?
     let next = next_offset(index, offset, end)
     var size = 0, kind = 0, base = -1
-    if cache.header_pack == 0 && cache.header_at == offset {
+    if cache.header_pack == 0 && cache.header_at == offset && depth < 0 {
         size = cache.header_size
         kind = cache.header_kind
         base = cache.header_base
