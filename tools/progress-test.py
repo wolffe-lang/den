@@ -70,6 +70,11 @@ print(os.waitstatus_to_exitcode(status), ru.ru_utime + ru.ru_stime)
 TINY_FILES = 9000
 COMPRESS_GIT = ['repack', '-a', '-d', '-n', '-F', '-q']
 COMPRESS_K = {'native': 32, 'release': 16}
+# macOS has its own K at native. Its Git takes 520-605 ms of CPU for -F on this fixture, five to six times Linux's
+# 99.9 ms, while den's span is about the same on both, so the row reads 2.6-3.4 there against Linux's 14.8-15.1, and
+# Linux's K would pass both compress plants on macOS (9.65 and 13.99). 7 is at least twice the highest macOS reading.
+# macOS has no reading at release: that tier keeps Linux's K.
+COMPRESS_K_PLATFORM = {'darwin': {'native': 7}}
 COMPRESSED = re.compile(rb'den: \S+ Compressing objects (\d+)/\1 \(100%\)( \d+s)?')
 # Counting through many packs: MANY_PACKS fast-imports of MANY_FILES files of 32 hex lines, each kept as a pack of
 # its own. The counting span (from the record before the first Counting objects record, the existing packs'
@@ -729,11 +734,12 @@ class Rows:
         verifying = lines[0][0] - self.timed_start
         span = lines[last][0] - lines[last - 1][0]
         ratio = span / git_cpu
-        bound = COMPRESS_K[self.args.tier]
+        table = dict(COMPRESS_K, **COMPRESS_K_PLATFORM.get(sys.platform, {}))
+        bound = table[self.args.tier]
         print(f'READING maint-repack-compress-span tier={self.args.tier} objects={total} '
               f'compressing_ms={span * 1000:.0f} git_cpu_ms={git_cpu * 1000:.1f} ratio={ratio:.2f} bound={bound} '
               f'verifying_ms={verifying * 1000:.0f}', flush=True)
-        bound = self.bound_k(COMPRESS_K, self.args.tier)
+        bound = self.bound_k(table, self.args.tier)
         assert ratio <= bound, (f'compressing took {ratio:.1f} times Git\'s CPU for repack -F of the same '
                                 f'repository (bound {bound} at {self.args.tier}): {span * 1000:.0f} ms against '
                                 f'{git_cpu * 1000:.1f} ms')
