@@ -199,14 +199,15 @@ pub fn prune_present(
         var end = at
         while end < loose.len && loose[end][0..2] == prefix { end += 1 }
         for name in loose[at..end] {
-            if !(present[name] else false) { continue }
             let path = "{repo.gitdir}/objects/{prefix}/{name[2..]}"
             if dry {
                 print("rm -f {gitdir_display(repo)}/objects/{prefix}/{name[2..]}")
             } else {
                 // A fresh packed read bypasses loose precedence and rechecks CRC,
                 // both checksums and canonical identity immediately before removal.
-                let _ = pack.read_object(repo.gitdir, name, 16777216)?
+                if present[name] else false {
+                    let _ = pack.read_object(repo.gitdir, name, 16777216)?
+                }
                 fs.remove(path)?
                 removed += 1
                 if fail == "hold-between-removals" && removed == 1 { hold_between_removals()? }
