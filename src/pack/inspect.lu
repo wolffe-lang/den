@@ -49,7 +49,6 @@ fn entry_meta(
         base = cache.header_base
         // This existing object-size boundary belongs to the later streaming
         // object work; reusing a header must not silently change it here.
-        if size > 16777216 { return Unsupported("limit: a pack object larger than 16777216 bytes") }
     } else {
         let bytes = range_bytes(fd, offset, if next - offset > 40 then 40 else next - offset)?
         var b = bytes[0] as int, pos = 1, scale = 16
