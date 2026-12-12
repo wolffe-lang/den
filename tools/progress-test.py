@@ -70,11 +70,13 @@ print(os.waitstatus_to_exitcode(status), ru.ru_utime + ru.ru_stime)
 TINY_FILES = 9000
 COMPRESS_GIT = ['repack', '-a', '-d', '-n', '-F', '-q']
 COMPRESS_K = {'native': 32, 'release': 16}
-# macOS has its own K at native. Its Git takes 520-605 ms of CPU for -F on this fixture, five to six times Linux's
-# 99.9 ms, while den's span is about the same on both, so the row reads 2.6-3.4 there against Linux's 14.8-15.1, and
-# Linux's K would pass both compress plants on macOS (9.65 and 13.99). 7 is at least twice the highest macOS reading.
-# macOS has no reading at release: that tier keeps Linux's K.
-COMPRESS_K_PLATFORM = {'darwin': {'native': 7}}
+# macOS has its own K at native. Its Git takes 405-605 ms of CPU for -F on this fixture on a quiet host, against
+# 100-255 ms on Linux, while den's span is about the same on both, so the row reads 2.6-5.7 on macOS against 7.4-15.7
+# on Linux, and Linux's K would pass both compress plants on macOS (10.66-10.78 and 12.81-13.98). 9 is 1.58 times the
+# highest hosted macOS reading, 5.68. On a quiet Mac both plants read over it, the match-tables plant by only 1.18 to
+# 1.20 times; on a loaded one Git's CPU rose to 720-900 ms and both passed (7.17 and 8.97). Linux, where they read
+# 51.04 and 65.18 against 32, is their strong witness. macOS has no reading at release: that tier keeps Linux's K.
+COMPRESS_K_PLATFORM = {'darwin': {'native': 9}}
 COMPRESSED = re.compile(rb'den: \S+ Compressing objects (\d+)/\1 \(100%\)( \d+s)?')
 # Counting through many packs: MANY_PACKS fast-imports of MANY_FILES files of 32 hex lines, each kept as a pack of
 # its own. The counting span (from the record before the first Counting objects record, the existing packs'

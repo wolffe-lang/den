@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### repack's compressing, counting and copying held to Git's repack
+
+- `tools/check-progress` times three phases of `repack` from its progress
+  records and holds each to K times the pinned Git's CPU for its whole
+  repack of the same fixture: compressing 9,092 small objects against
+  `repack -a -d -n -F` (K 32 at native, 16 at release), and counting
+  through 48 packs (5 and 3) and copying a one-pack repository's entries
+  (35 and 22) against `repack -a -d -n`. These are den's present distance
+  from Git on these fixtures, not targets.
+- On macOS the compressing span's K at native is 9. Git's `-F` takes 1.6 to
+  6 times its Linux CPU there while den's span is about the same, so the
+  row reads 2.6 to 5.7 there, and Linux's 32 would pass the encoder
+  regressions it exists to catch (10.8 and 13.7 times Git's CPU on macOS).
+  The macOS release tier keeps 16.
+
 ### verify-pack and fsck accept entry headers with redundant size bytes
 
 - A pack entry's header may run to more bytes than its size needs, the
