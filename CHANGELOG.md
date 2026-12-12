@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### prune-packed makes no sync after removing loose objects
+
+- `prune-packed`, and `repack -d` through it, synced a loose object's fan-out
+  directory after removing it, and `objects/` once at the end: one directory
+  sync for every file removed. As Git's `prune-packed`, they now make no sync
+  after removing loose objects that a pack holds. What the removals rely on
+  still comes first: the new pack is written, synced, installed and read back
+  in full, and each removal reads its packed copy afresh. A removal lost to a
+  power cut leaves the same file, with the same bytes, beside its packed copy,
+  and the next `prune-packed` removes it. On macOS, where each directory sync
+  flushes the drive, `prune-packed` of 9,092 packed loose objects goes from
+  over 36 seconds to about 1.8 (Git: 0.46), and `repack -a -d` of the same
+  repository from over 39 seconds to about 5.1.
+
 ### full verification rebuilds each object once
 
 - `verify-pack`, `fsck --full` and the validation every installed pack gets
