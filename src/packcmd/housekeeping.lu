@@ -158,6 +158,20 @@ pub fn prune_packed(repo: repository.Repo, dry: bool) -> () ! object.StoreErrors
         let checked = pack.inspect(path)?
         for row in checked.objects { present[row.name] = true }
     }
+    prune_present(repo, dry, items, present)?
+}
+
+/// Remove each loose object that present names as packed, each only after a
+/// fresh packed read of it (pack.read_object): its CRC, both checksums and its
+/// identity, immediately before removal. present comes from a full inspection
+/// of every pack (prune_packed), or from repack's read back of the pack it just
+/// verified and installed.
+pub fn prune_present(
+    repo: repository.Repo,
+    dry: bool,
+    items: Inventory,
+    present: Map[str, bool],
+) -> () ! object.StoreErrors {
     // The measured dry-run walks fanout directories numerically and preserves
     // each directory's raw entry order; it is not a lexicographic OID listing.
     var loose = copy items.loose
@@ -500,10 +514,12 @@ pub fn repack_observed(
     // prune-packed read each index and packed copy afresh.
     if !repo.packs.loaded { object.release_opened(mut loaded) }
     retire_packs(loaded, name, items.indexes, fail)?
-    // prune-packed reads each loose object's packed copy afresh
-    // (pack.read_object), never through the session loaded before install:
-    // only the new pack holds the objects that were loose.
-    prune_packed(loaded, false)?
+    // The read back has just verified every object of the one pack left that
+    // holds them all, so prune-packed takes its names from it rather than
+    // inspecting the pack again. Each removal still reads its packed copy
+    // afresh (pack.read_object), never through the session loaded before
+    // install: only the new pack holds the objects that were loose.
+    prune_present(loaded, false, inventory(loaded)?, verified)?
     // A seam for the recovery rows only: after retirement and prune-packed,
     // before repack returns, announce the hold on stderr and wait for one byte
     // (or the end) on stdin, so the descriptors repack still holds can be read.

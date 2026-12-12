@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### full verification rebuilds each object once
+
+- `verify-pack`, `fsck --full` and the validation every installed pack gets
+  rebuilt a delta's whole chain from its root whenever a base on it was over
+  the 16 KiB a cache slot held, and installation kept no cache at all. They now
+  walk each pack from its roots to its deltas, building every object once from
+  a base that has already passed its own checks; no unchecked body is ever used.
+  Every check, limit and error name is unchanged, and a refused pack names the
+  same first fault as before. On a generated pack of edited 150 KB files
+  verify-pack goes from 49.9 to about 6.7 seconds of CPU on macOS arm64, and on
+  curl's pack from 164 to about 34 seconds, with its peak from 86 to 112 MB
+  (Git's is 459 MB).
+- `repack -a -d` no longer inspects its new pack a third time to learn which
+  loose objects it may remove: prune-packed takes the names the read back has
+  just verified. Each removal still reads its packed copy afresh, and
+  `prune-packed` on its own still inspects every pack first.
+
 ### verify-pack and fsck accept entry headers with redundant size bytes
 
 - A pack entry's header may run to more bytes than its size needs, the
