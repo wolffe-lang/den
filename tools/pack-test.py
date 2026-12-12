@@ -331,6 +331,54 @@ def index_changed_row(name, r):
           flush=True)
     if not good: print(name, held, stops, code, out[:200], err[:300], flush=True)
 index_changed_row('index-changed-during-inspection', repo('index-changed', pack_many, idx_many))
+# verify-pack's inspection takes each entry's type, size and base from the header its own read of that entry parsed a
+# moment earlier, at the same offset, instead of reading and parsing it again. Its answers for these headers are the
+# ones the inspection gave with its own parse: an object of 16,777,216 bytes is accepted and one byte more refused
+# (the inspection's object-size limit, applied again to a reused header), unknown types and a missing reference base
+# are refused, and delta chains are held to 64 links. A header with redundant continuation bytes is accepted, as a
+# read accepts it.
+def padded_pack(entries):
+    """entries: (type, body, raw, reference, pad), pad redundant zero continuation bytes after the size."""
+    data = bytearray(b'PACK' + u32(2) + u32(len(entries))); records = []; offsets = []
+    for t, body, raw, reference, pad in entries:
+        pos = len(data); offsets.append(pos)
+        if t == 6: reference = ofs(pos - offsets[reference])
+        head = bytearray(header(t, len(raw)))
+        for _ in range(pad): head[-1] |= 128; head.append(0)
+        encoded = bytes(head) + reference + zlib.compress(raw)
+        data.extend(encoded); records.append((oid('blob', body), zlib.crc32(encoded), pos))
+    packed = bytes(data) + sha(data)
+    records.sort(); fan = b''.join(u32(sum(x[0][0] <= n for x in records)) for n in range(256))
+    index = (b'\xfftOc' + u32(2) + fan + b''.join(x[0] for x in records) + b''.join(u32(x[1]) for x in records)
+             + b''.join(u32(x[2]) for x in records) + packed[-20:])
+    return packed, index + sha(index)
+def verify_ok(name, r):
+    p = subprocess.run([str(ROOT/'target'/A.tier/'den'), 'verify-pack', str(r/'objects'/'pack'/'pack-fixture.idx')], capture_output=True, timeout=120)
+    good = p.returncode == 0 and not p.stdout and not p.stderr
+    rows.append(dict(name=name, ok=good, code=p.returncode, stdout_sha256=hashlib.sha256(p.stdout).hexdigest(), stderr=p.stderr.decode(errors='replace')))
+    if not good: print(name, p.returncode, p.stdout[:200], p.stderr, flush=True)
+tiny = b'tiny\n'; wide = b'abcdef' * 200; edited = wide[:500] + b'NEW' + wide[503:]
+chains = {}
+for depth in (64, 65):
+    chains[depth] = [(3, b'0', b'0', b'', 0)] + [(6, str(n).encode(), insert(str(n - 1).encode(), str(n).encode()), n - 1, 0)
+                                                for n in range(1, depth + 1)]
+for name, entries, expected in [
+        ('header-pad3', [(3, tiny, tiny, b'', 3)], None),
+        ('header-pad4', [(3, tiny, tiny, b'', 4)], None),
+        ('header-delta-pad3', [(3, wide, wide, b'', 0), (6, edited, insert(wide, edited), 0, 3)], None),
+        ('header-base-pad3', [(3, wide, wide, b'', 3), (6, edited, insert(wide, edited), 0, 0)], None),
+        ('header-size-16777216', [(3, bytes(16777216), bytes(16777216), b'', 0)], None),
+        ('header-size-16777217', [(3, bytes(16777217), bytes(16777217), b'', 0)],
+         'limit: a pack object larger than 16777216 bytes'),
+        ('header-type-0', [(0, tiny, tiny, b'', 0)], 'pack object type'),
+        ('header-type-5', [(5, tiny, tiny, b'', 0)], 'pack object type'),
+        ('header-ref-thin', [(7, edited, insert(wide, edited), oid('blob', wide), 0)], 'thin pack REF_DELTA base'),
+        ('header-chain-64', chains[64], None),
+        ('header-chain-65', chains[65], 'limit: a delta chain deeper than 64')]:
+    rr = repo(name, *padded_pack(entries))
+    if expected is None: verify_ok(name, rr)
+    else: verify(name, rr, expected)
+    shutil.rmtree(rr)
 (OUT/'results.json').write_text(json.dumps(rows,indent=2)+'\n')
 print(f'pack structural: {sum(x["ok"] for x in rows)}/{len(rows)}; zero skips',flush=True)
 raise SystemExit(not all(x['ok'] for x in rows))
