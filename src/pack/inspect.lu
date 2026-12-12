@@ -204,7 +204,6 @@ pub fn inspect(path: str) -> Inspection ! PackErrors {
         (mut objects).push(take row)
     }
     if failed { return Unsupported(error_payload) }
-    if file_size(index_fd)? != index.size { return Unsupported("pack index changed") }
     Inspection {
         objects: objects,
         bytes: end + 20,
