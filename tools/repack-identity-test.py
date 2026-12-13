@@ -1,7 +1,6 @@
 """Pack identity: the packs repack -a -d -n -q and pack-objects write are exactly the files recorded, on fixtures
-the oracle builds deterministically with fast-import. The pack den writes depends only on the object set (the
-encoder orders by type, size and name, and deflates each entry the same way every time), so a recorded pack name
-and index digest hold across Git versions and hosts. A change that must not move a byte, such as the encoder
+the oracle builds deterministically with fast-import. For encoded entries a recorded pack name and index digest hold across hosts. For reused
+entries compare with the fixture Git actually wrote. A change that must not move a byte, such as the encoder
 keeping its zlib match tables between calls, is held to this table. A change that moves bytes on purpose records a
 new table with --record and says so.
 """
@@ -29,16 +28,17 @@ SOURCE = ('source', 'source')
 # PARTIAL: a one-pack repository whose deepest links are encoded (past depth 50) and the rest copied: the copied
 # bytes are the ones the fixture's own Git wrote, so no name is recorded; repack-reuse-test.py holds what is copied.
 PARTIAL = ('partial', 'partial')
+MERGED = ('merged', 'merged')
 TABLE = {
     ('s454', 'repack'): SOURCE,
-    ('s7k', 'repack'): ('5c1264f97ba9ff130142c378df9836df0e35810e', 'c051149d20629a1acbe9ce8b5561a7a65a3aa7da601fec2a3ddf10a3746e19a7'),
+    ('s7k', 'repack'): MERGED,
     ('large', 'repack'): SOURCE,
     ('tiny', 'repack'): SOURCE,
     ('chain-60', 'repack'): PARTIAL,
     ('chain-60', 'pack-objects-ref'): ('a4fa30633d2d9cec790a7cc8ffe96faa7aea5fdc', 'a34c1117accf5e55e95e33b4a9662e0653afa64dc0f921768d52d75a6f43b6d0'),
     ('chain-60', 'pack-objects-ofs'): ('bfb0e72e3656f09916a2603e5787497469e463e9', 'cad2b7bc93d8f299fdb34778aca3b2c35ad851cdf5c7c51655ade94701eba681'),
     ('chain-60', 'pack-objects-none'): ('74629d6d142b54c113c3dbad62e827bf25596c1b', '7efada786008652678c226ee6dfadbf8a49c033a2b6ca64ce451a5751c24c49d'),
-    ('thin-fixed', 'repack'): ('9484c685d6dba4b564ad7384b902cc8dce56d638', '6e6aefe014f7f2d067f7fa6e9c88338a2eebab974e25b86033737caf605ecf8b'),
+    ('thin-fixed', 'repack'): MERGED,
     ('thin-fixed', 'pack-objects-ref'): ('d4452aaef116b8b0af28f96932114bff12de6d7e', '2d03e6a6b3b38e8ca0ab4a1e6bbc8263f2cc83972962830587a292edca95f87a'),
     ('thin-fixed', 'pack-objects-ofs'): ('9484c685d6dba4b564ad7384b902cc8dce56d638', '6e6aefe014f7f2d067f7fa6e9c88338a2eebab974e25b86033737caf605ecf8b'),
     ('thin-fixed', 'pack-objects-none'): ('92213236ebc1fb6f686b8540fe26b20970b5068d', '087154a6ddf6f2ebe174e19560b8acede39b60bc4e4bf9da579ecb9742640845'),
@@ -179,12 +179,63 @@ def idx_digest(p, name):
     return hashlib.sha256((p/'.git/objects/pack'/('pack-'+name+'.idx')).read_bytes()).hexdigest()
 
 
+def merged(source, parts):
+    # Construct the expected pack from Git's physical listings. The disjoint
+    # packs concatenate; in thin-fixed choose each name once, shortest chain
+    # first. Only the OFS base distance may change. Git builds the expected idx.
+    rows = []
+    for part in parts:
+        data = part.read_bytes()
+        for line in git(source, 'verify-pack', '-v', part).decode().splitlines():
+            f = line.split()
+            if len(f) < 5 or len(f[0]) != 40:
+                continue
+            at, size = int(f[4]), int(f[3])
+            rows.append((f[0], f[6] if len(f) > 5 else None, data[at:at + size]))
+    names = {n for n, _, _ in rows}
+    if len(names) < len(rows):
+        chosen = {}
+        for depth in range(51):
+            prior = set(chosen)
+            for n, base, entry in rows:
+                if base is None or base in prior:
+                    chosen.setdefault(n, (n, base, entry))
+            if len(chosen) == len(names):
+                break
+        rows = list(chosen.values())
+    assert len(rows) == len(names), 'fixture: not all entries can be copied'
+    out = bytearray(b'PACK\0\0\0\2' + len(rows).to_bytes(4, 'big'))
+    offsets = {}
+    for n, base, entry in rows:
+        offsets[n] = len(out)
+        if entry[0] >> 4 & 7 == 6:
+            pos = 1
+            while entry[pos-1] & 128:
+                pos += 1
+            end = pos + 1
+            while entry[end-1] & 128:
+                end += 1
+            distance = len(out) - offsets[base]
+            encoded = [distance & 127]
+            while distance >= 128:
+                distance = (distance >> 7) - 1
+                encoded.insert(0, 128 | (distance & 127))
+            entry = entry[:pos] + bytes(encoded) + entry[end:]
+        out.extend(entry)
+    digest = hashlib.sha1(out).digest()
+    expected = root/(source.name+'-expected.pack')
+    expected.write_bytes(out + digest)
+    git(source, 'index-pack', '--index-version=2', expected)
+    return digest.hex(), hashlib.sha256(expected.with_suffix('.idx').read_bytes()).hexdigest()
+
+
 failed, recorded, seen = [], [], 0
 for name, build in (('s454', s454), ('s7k', s7k), ('large', large), ('tiny', tiny), ('chain-60', chain60),
                     ('thin-fixed', thin_fixed)):
     source = build()
     before = objects(source)
     own = sorted((source/'.git/objects/pack').glob('*.pack'))
+    combined = merged(source, own) if TABLE[name, 'repack'] == MERGED else None
     own = (own[0].name[len('pack-'):-len('.pack')], idx_digest(source, own[0].name[len('pack-'):-len('.pack')])) if len(own) == 1 else None
     forms = [('repack', ['repack', '-a', '-d', '-n', '-q'])]
     if name in ('chain-60', 'thin-fixed'):
@@ -216,6 +267,8 @@ for name, build in (('s454', s454), ('s7k', s7k), ('large', large), ('tiny', tin
             recorded.append(f"    ({name!r}, {form!r}): ({pack!r}, {digest!r}),")
             if not args.record:
                 want = own if TABLE.get((name, form)) == SOURCE else TABLE.get((name, form))
+                if want == MERGED:
+                    want = combined
                 if want != PARTIAL:
                     assert want == (pack, digest), ('not the expected pack', want)
         except AssertionError as exc:
