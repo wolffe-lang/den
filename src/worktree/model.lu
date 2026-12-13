@@ -565,15 +565,39 @@ struct PendingTree { path: List[byte], id: oid.Oid, ancestors: List[oid.Oid] }
 /// Detect cycles and reject .git entries before any consumer can reach disk.
 /// One pack session serves every tree of the walk; one stable sort orders it.
 pub fn flatten_tree(repo: repository.Repo, id: oid.Oid) -> List[FlatEntry] ! WorkErrors {
-    var reads = 0
-    flatten_tree_counted(repo, id, mut reads)?
+    var reads = 0, roots = List[FlatEntry]()
+    flatten_walk(repo, id, mut reads, false, mut roots, List[FlatEntry]())?
 }
 
-/// As flatten_tree, adding the number of directory object reads to reads.
-pub fn flatten_tree_counted(
+/// Flatten a comparison's endpoints, counting directory object reads. For a
+/// pair, remember the first tree's top-level directory names and ids. Only
+/// after that walk validates the entire tree may the second reuse its leaves.
+pub fn flatten_compared(
+    repo: repository.Repo,
+    ids: List[oid.Oid],
+    mut reads: int,
+) -> List[List[FlatEntry]] ! WorkErrors {
+    var roots = List[FlatEntry](), trees = List[List[FlatEntry]]()
+    if ids.len == 2 {
+        let first = flatten_walk(repo, ids[0], mut reads, true, mut roots, List[FlatEntry]())?
+        let second = flatten_walk(repo, ids[1], mut reads, false, mut roots, first)?
+        (mut trees).push(take first)
+        (mut trees).push(take second)
+    } else {
+        for id in ids {
+            (mut trees).push(flatten_walk(repo, id, mut reads, false, mut roots, List[FlatEntry]())?)
+        }
+    }
+    trees
+}
+
+fn flatten_walk(
     repo: repository.Repo,
     id: oid.Oid,
     mut reads: int,
+    remember: bool,
+    mut roots: List[FlatEntry],
+    prior: List[FlatEntry],
 ) -> List[FlatEntry] ! WorkErrors {
     let root = tree_id(repo, id)?
     var result = List[FlatEntry](), too_deep = false
@@ -589,7 +613,7 @@ pub fn flatten_tree_counted(
         ]
         var reader = object.reader(repo)
         defer object.release(mut reader)
-        var entries = List[FlatEntry]()
+        var entries = List[FlatEntry](), cursor = 0
         while pending.len > 0 {
             let next = (mut pending).pop() else |_| { return invalid_tree }
             for ancestor in next.ancestors {
@@ -636,6 +660,30 @@ pub fn flatten_tree_counted(
                 if path.len > 0 { (mut path).push(47 as byte) }
                 bytes_add(mut path, child.name)
                 if child.mode == 0o40000 {
+                    // parse_tree orders directories as if their names ended
+                    // in '/'. Use that key both for the lookup and for the
+                    // monotone cursor into the first tree's sorted paths:
+                    // a.b comes before a/, and ab comes after it.
+                    if next.path.len == 0 && (remember || roots.len > 0) {
+                        var key = copy path
+                        (mut key).push(47 as byte)
+                        if remember {
+                            let dir = FlatEntry { path: key, mode: child.mode, id: copy child.id }
+                            (mut roots).push(copy dir)
+                        } else {
+                            let at = flat_at(roots, key)
+                            if at >= 0 && oid.equal(roots[at].id, child.id) {
+                                while cursor < prior.len && compare(prior[cursor].path, key) < 0 {
+                                    cursor += 1
+                                }
+                                while cursor < prior.len && under(prior[cursor].path, path) {
+                                    (mut entries).push(copy prior[cursor])
+                                    cursor += 1
+                                }
+                                continue
+                            }
+                        }
+                    }
                     (mut pending).push(PendingTree {
                         path: path,
                         id: copy child.id,

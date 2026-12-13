@@ -121,8 +121,7 @@ pub fn compared_counted(
     bodies: bool,
     mut reads: int,
 ) -> List[List[diff.File]] ! worktree.WorkErrors {
-    var trees = List[List[worktree.FlatEntry]]()
-    for id in ids { (mut trees).push(worktree.flatten_tree_counted(repo, id, mut reads)?) }
+    let trees = worktree.flatten_compared(repo, ids, mut reads)?
     var reader = object.reader_batch(repo)
     defer object.release(mut reader)
     var result = List[List[diff.File]]()
