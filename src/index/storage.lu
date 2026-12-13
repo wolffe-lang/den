@@ -305,6 +305,16 @@ pub struct WrittenTree { root: oid.Oid, missing: str }
 /// here; its first reader does. One batch reader answers every check and
 /// writes every tree, where each write reopened the repository.
 pub fn write_tree_checked(repo: repository.Repo, cap: int) -> WrittenTree ! IndexErrors {
+    var work = object.PresenceWork { checks: 0, loose: 0, reads: 0, reserved: 0 }
+    write_tree_counted(repo, cap, mut work)?
+}
+
+/// write_tree_checked, reporting successful writes' blob and tree lookup work.
+pub fn write_tree_counted(
+    repo: repository.Repo,
+    cap: int,
+    mut work: object.PresenceWork,
+) -> WrittenTree ! IndexErrors {
     var tx = begin(repo, cap, 0)?
     defer abort(mut tx)
     let assembled = build_trees(tx.value)?
@@ -321,6 +331,7 @@ pub fn write_tree_checked(repo: repository.Repo, cap: int) -> WrittenTree ! Inde
         let stored = object.write_loaded(mut reader, "tree", tree.data)?
         if !oid.equal(stored, tree.id) { return bad_oid }
     }
+    work = object.presence_work(reader)
     tx.value = with_cache(tx.value, assembled.cache)
     commit(mut tx)?
     WrittenTree { root: copy assembled.root, missing: "" }

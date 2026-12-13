@@ -125,7 +125,20 @@ fn read_object_whole(repo: repository.Repo, id: oid.Oid, max_output: int) -> Obj
 
 /// A batch reader with read_object's precedence: loose first, then packs
 /// through one session, so a tree walk parses each pack index once.
-pub struct Reader { repo: repository.Repo, packs: pack.Session }
+pub struct Reader { repo: repository.Repo, packs: pack.Session, checks: int, loose: int }
+
+/// Work done by contains on an opened reader dedicated to presence checks.
+/// Index reads and space are the actual window fills and retained capacity.
+pub struct PresenceWork { checks: int, loose: int, reads: int, reserved: int }
+
+pub fn presence_work(r: Reader) -> PresenceWork {
+    PresenceWork {
+        checks: r.checks,
+        loose: r.loose,
+        reads: r.packs.windows.reads,
+        reserved: r.packs.windows.reserved,
+    }
+}
 
 /// repo's own value for a reader: its packs travel in the reader's session.
 fn reader_repo(repo: repository.Repo) -> repository.Repo {
@@ -136,9 +149,9 @@ fn reader_repo(repo: repository.Repo) -> repository.Repo {
 /// are repo's own when repo's packs are opened (opened), not parsed again.
 pub fn reader(repo: repository.Repo) -> Reader {
     if repo.packs.loaded {
-        return Reader { repo: reader_repo(repo), packs: pack.with_cache(repo.packs) }
+        return Reader { repo: reader_repo(repo), packs: pack.with_cache(repo.packs), checks: 0, loose: 0 }
     }
-    Reader { repo: copy repo, packs: pack.session(repo.gitdir) }
+    Reader { repo: copy repo, packs: pack.session(repo.gitdir), checks: 0, loose: 0 }
 }
 
 /// read_object's answer and errors, packed reads served by the session.
@@ -170,9 +183,9 @@ pub fn read_with(mut r: Reader, id: oid.Oid, max_output: int) -> Object ! StoreE
 /// A reader whose pack indexes are loaded now (den#67), for read_loaded.
 pub fn reader_open(repo: repository.Repo) -> Reader ! StoreErrors {
     if repo.packs.loaded {
-        return Reader { repo: reader_repo(repo), packs: pack.with_cache(repo.packs) }
+        return Reader { repo: reader_repo(repo), packs: pack.with_cache(repo.packs), checks: 0, loose: 0 }
     }
-    Reader { repo: copy repo, packs: pack.session_open(repo.gitdir)? }
+    Reader { repo: copy repo, packs: pack.session_open(repo.gitdir)?, checks: 0, loose: 0 }
 }
 
 /// Close the index descriptors a repo's packs hold, for a caller that opened
@@ -294,6 +307,8 @@ pub fn kind_cached(mut r: Reader, id: oid.Oid) -> str ! StoreErrors {
 /// (pack.session_contains), so checking many objects opens no index per check.
 pub fn contains(mut r: Reader, id: oid.Oid) -> bool ! StoreErrors {
     if !r.packs.loaded { return has_loaded(r, id)? }
+    r.checks += 1
+    r.loose += 1
     if fs.exists(path(r.repo, id)?) { return true }
     pack.session_contains(mut r.packs, oid.hex(id)?)?
 }
