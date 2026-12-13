@@ -108,7 +108,7 @@ pub fn encode(bodies: List[Body], mode: str) -> Encoded ! PackErrors {
     encoded
 }
 
-/// encode, after the entries reuse plans to copy from one pack: reuse_copy
+/// encode, after the entries reuse plans to copy from all packs: reuse_copy
 /// writes them first, unchanged but for offset distances, straight into the
 /// new pack, and the limits count them with the encoded objects. Also
 /// returns how many entries passed through compression.
