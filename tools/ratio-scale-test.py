@@ -229,7 +229,7 @@ def refresh_checkouts(st, git_run):
         # independent; a bad setup must still fail, never retry a measurement.
         path = st / c / '.git/index'
         if c != 'cold' and path.stat().st_mtime < newest[c] + 1:
-            os.utime(path, None)
+            pass
 
 
 def self_check():
