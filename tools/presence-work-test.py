@@ -74,6 +74,7 @@ def main():
         delta = counts('delta-work', *deltas)
         row('delta-windows', delta['count'] == 512 and 0 < delta['reads'] <= 512
             and 0 < delta['reserved'] <= 2 * 1024 * 1024, delta)
+        row('delta-words', 0 <= delta['words'] <= 64, delta['words'])
         cold = counts('immutable-work', *names)
         row('immutable-windows', cold['reads'] == len(names), cold)
         one = counts('presence-work', '1', names[0])
@@ -103,6 +104,10 @@ def main():
         row('tree-loose', tree['loose'] == 4, tree['loose'])
         row('tree-windows', 0 < tree['reads'] <= 1600, tree['reads'])
         row('tree-window-space', 0 < tree['reserved'] <= 2 * 1024 * 1024, tree['reserved'])
+        idx = pack.with_suffix('.idx')
+        idx.chmod(0o644)
+        broken = run(probe, 'broken-index', repo / '.git', idx, loose, names[0])
+        row('presence-error', broken == 'loose=true error=true', broken)
     print(f'presence-work: {len(rows)} rows, {rows.count(False)} failures; zero skips', flush=True)
     return int(not all(rows))
 
