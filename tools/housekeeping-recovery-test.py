@@ -147,12 +147,13 @@ def after_last(fixture,ids,expected):
 # renamed over it. Each must refuse by name with no new pack, no record and the old pack kept; restored, the
 # repack then succeeds.
 REUSE_REFUSAL='pack reuse source changed'
-def reuse_source_changed(fixture,ids,expected):
+def reuse_source_changed(fixture,ids,expected,multi=False):
+ label='reuse-multi-source-changed' if multi else 'reuse-source-changed'
  for case in ('in-place','renamed'):
-  p=root/('reuse-source-'+case);shutil.copytree(fixture,p);packdir=p/'.git/objects/pack'
+  p=root/(label+'-'+case);shutil.copytree(fixture,p);packdir=p/'.git/objects/pack'
   journal=p/'.git/objects/info/den-repack-retire'
-  old=sorted(packdir.iterdir());assert len(list(packdir.glob('*.pack')))==1,(case,'fixture: one pack',old)
-  target=next(packdir.glob('*.pack'));saved=root/('reuse-source-'+case+'.saved');shutil.copy2(target,saved)
+  old=sorted(packdir.iterdir());assert len(list(packdir.glob('*.pack')))==1+int(multi),(case,'source packs',old)
+  target=sorted(packdir.glob('*.pack'))[-1];saved=root/(label+'-'+case+'.saved');shutil.copy2(target,saved)
   argv=[str(C),str(p/'.git'),'repack','hold-before-reuse']
   held=subprocess.Popen(argv,cwd=p,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
   try:
@@ -165,7 +166,7 @@ def reuse_source_changed(fixture,ids,expected):
    out,err=held.communicate(b'',timeout=120)
   finally:
    if held.poll() is None:held.kill();held.wait()
-  rows.append(dict(args=argv,case='reuse-source-'+case,stdout=out.hex(),stderr=err.hex(),status=held.returncode))
+  rows.append(dict(args=argv,case=label+'-'+case,stdout=out.hex(),stderr=err.hex(),status=held.returncode))
   assert held.returncode==1 and REUSE_REFUSAL.encode() in err,(case,'the change was not refused by name',held.returncode,err[-400:])
   assert sorted(packdir.iterdir())==old,(case,'the pack directory changed',sorted(packdir.iterdir()))
   assert not journal.exists(),(case,'a retirement record was written')
@@ -173,7 +174,7 @@ def reuse_source_changed(fixture,ids,expected):
   call(p,C,p/'.git','repack','')
   assert call(p,G,'cat-file','--batch',data=ids).stdout==expected
   call(p,G,'fsck','--full')
- print('PASS reuse-source-changed in-place and renamed: refused by name ('+REUSE_REFUSAL+'), nothing published; restored, repacked',flush=True)
+ print('PASS '+label+' in-place and renamed: refused by name ('+REUSE_REFUSAL+'), nothing published; restored, repacked',flush=True)
 # The no-op: one pack, every object selected, nothing loose: the new pack is the old one. A repack stopped at each
 # seam after install leaves exactly that pack and its index, unchanged and readable, with nothing beside them; only
 # the retirement record may remain, and the next repack consumes it without removing the pack.
@@ -330,6 +331,9 @@ try:
  try:reuse_source_changed(base,ids,expected)
  except (AssertionError,subprocess.SubprocessError) as exc:
   print('FAIL reuse-source-changed',str(exc)[:2000],flush=True);failed.append('reuse-source-changed')
+ try:reuse_source_changed(guard,ids,expected,True)
+ except (AssertionError,subprocess.SubprocessError) as exc:
+  print('FAIL reuse-multi-source-changed',str(exc)[:2000],flush=True);failed.append('reuse-multi-source-changed')
  noop=root/'noop-base';shutil.copytree(base,noop);call(noop,G,'repack','-a','-d','-n','-q')
  try:reuse_noop_interrupted(noop,ids,expected)
  except (AssertionError,subprocess.SubprocessError) as exc:

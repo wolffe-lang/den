@@ -1,13 +1,12 @@
-"""Reuse on one pack, den beside the pinned Git on repositories the oracle builds.
+"""Reuse across packs, den beside the pinned Git on repositories the oracle builds.
 
 - repack-reuse-faithful: on each fixture and each form (-a -n -q, -a -d -n -q, -a -d -k -n -q), den's exit, stdout and
   stderr equal Git's; the object bytes and each pack's membership equal Git's; Git's fsck --full and verify-pack -v
   pass on den's result, and den's verify-pack -v listing of its new pack is Git's; den's new pack is at most 1.5 times
   Git's. Representation, read by this test's own parser of gitformat-pack(5) (checked against Git's verify-pack -v on
-  every pack it reads): on a one-pack repository every entry that qualifies (selected, not also held loose, depth at
+  every pack it reads): on these disjoint packs every entry that qualifies (selected, not also held loose, depth at
   most 50, and stored whole or a delta whose base qualifies) is copied: a whole entry or a REF delta byte for byte, an OFS delta with its type, size and compressed
-  stream unchanged and its distance naming its base's new offset; no entry is deeper than 50. With two or more packs
-  no entry is copied. The ofs-moved fixture writes loose one entry that sits between a copied OFS delta and its base, so
+  stream unchanged and its distance naming its base's new offset; no entry is deeper than 50. The ofs-moved fixture writes loose one entry that sits between a copied OFS delta and its base, so
   the copied delta's distance must change.
 - repack-reuse-mixed-git: a one-pack repository of REF deltas with loose versions beside it: den's pack mixes REF
   (copied) and OFS (encoded) entries, and the pinned Git's verify-pack -v, fsck --full and a clone over file:// all
@@ -155,6 +154,52 @@ def fx_two_packs():
     git(q, 'commit', '-q', '-m', 'one more')
     git(q, 'repack', '-d', '-q')
     return q
+
+
+def identity():
+    # Git writes this commit before its empty tree. Store each alone, with the
+    # commit in the lexically first pack, so both writers choose the same order.
+    p = init('identity')
+    tree = git(p, 'mktree', data=b'')
+    prefix = '.git/objects/pack/pack'
+    second = git(p, 'pack-objects', '-q', prefix, data=tree)
+    for n in range(100):
+        tip = git(p, 'commit-tree', tree.strip().decode(), '-m', f'empty {n}')
+        first = git(p, 'pack-objects', '-q', prefix, data=tip)
+        if first < second:
+            break
+        for path in (p/'.git/objects/pack').glob('pack-' + first.strip().decode() + '.*'):
+            path.unlink()
+    assert first < second, 'fixture: no commit before the tree'
+    git(p, 'update-ref', 'refs/heads/main', tip.strip().decode())
+    git(p, 'prune-packed')
+    assert len(packs(p)) == 2 and not loose(p), 'fixture: need two packs and nothing loose'
+    dp, idx = check('identity', 'a-d-n', p)
+    gp = root/'git-identity-a-d-n'
+    (gi,) = packs(gp)
+    for suffix in ('.pack', '.idx'):
+        assert idx.with_suffix(suffix).read_bytes() == gi.with_suffix(suffix).read_bytes(), ('not Git bytes', suffix)
+
+
+def census():
+    # The probe runs repack -a -d -k. A new loose-only blob is a positive
+    # control: even with all 188 entries copied, one object must be encoded.
+    source = root/'fx-two-packs'
+    assert len(packs(source)) == 2 and not loose(source), 'fixture: expected two packs'
+    assert sum(len(entries(i)) for i in packs(source)) == 188, 'fixture: expected 188 entries'
+    for extra in (0, 1):
+        p = root/f'census-{extra}'
+        shutil.copytree(source, p)
+        if extra:
+            git(p, 'hash-object', '-w', '--stdin', data=b'not packed yet')
+        q = subprocess.run([D.with_name('housekeeping-client'), p/'.git', 'repack', 'reuse-census'],
+                           cwd=p, capture_output=True, env=ENV)
+        assert (q.returncode, q.stdout, q.stderr) == (0, f'compressed {extra}\n'.encode(), b''), (
+            'expected 188 copies and recompressed', extra, q.returncode, q.stdout, q.stderr[-300:])
+        (idx,) = packs(p)
+        assert len(entries(idx)) == 188 + extra
+        git(p, 'fsck', '--full', '--no-progress')
+        print(f'READING repack-reuse-census copied=188 compressed={extra}', flush=True)
 
 
 def fx_ofs_moved():
@@ -308,32 +353,30 @@ def check(name, form, source):
     out = entries(idx)
     assert all(e['depth'] <= 50 for e in out.values()), 'an entry deeper than 50'
     copied = 0
-    if len(src_packs) == 1:
-        # An entry qualifies when it is selected (in the new pack), not also held loose, at depth 50 or less, and
-        # stored whole or a delta whose base qualifies: a delta of a base that is encoded is encoded too.
-        def qualifies(n):
-            s = src.get(n)
-            if s is None or n in held_loose or n not in out or s['depth'] > 50:
-                return False
-            return s['kind'] not in (6, 7) or qualifies(s['base_name'])
-        for n, e in out.items():
-            if not qualifies(n):
-                continue
-            s = src[n]
-            copied += 1
-            if s['kind'] == 6:
-                assert e['kind'] == 6 and e['size'] == s['size'] and e['stream'] == s['stream'] and e['base_name'] == s['base_name'], (
-                    'an OFS delta not copied', n)
-            else:
-                assert e['whole'] == s['whole'], ('an entry not copied byte for byte', n, s['kind'], e['kind'])
-        for n, e in out.items():
-            s = src.get(n)
-            if s is not None and s['kind'] in (6, 7) and s['base_name'] not in out:
-                assert e['whole'] != s['whole'], ('a delta copied without its base', n)
-    else:
-        # Small entries can deflate alike by chance; any entry over 256 stored bytes equal to its source is a copy.
-        assert not any(src.get(n) is not None and e['stored'] > 256 and e['whole'] == src[n]['whole'] for n, e in out.items()), (
-            'an entry copied from a repository of two or more packs')
+    # An entry qualifies when it is selected (in the new pack), not also held loose, at depth 50 or less, and
+    # stored whole or a delta whose base qualifies: a delta of a base that is encoded is encoded too.
+    def qualifies(n):
+        s = src.get(n)
+        if s is None or n in held_loose or n not in out or s['depth'] > 50:
+            return False
+        return s['kind'] not in (6, 7) or qualifies(s['base_name'])
+    for n, e in out.items():
+        if not qualifies(n):
+            continue
+        s = src[n]
+        copied += 1
+        if s['kind'] == 6:
+            assert e['kind'] == 6 and e['size'] == s['size'] and e['stream'] == s['stream'] and e['base_name'] == s['base_name'], (
+                'an OFS delta not copied', n)
+        else:
+            assert e['whole'] == s['whole'], ('an entry not copied byte for byte', n, s['kind'], e['kind'])
+    for n, e in out.items():
+        s = src.get(n)
+        if s is not None and s['kind'] in (6, 7) and s['base_name'] not in out:
+            assert e['whole'] != s['whole'], ('a delta copied without its base', n)
+    if name == 'two-packs':
+        assert (len(src_packs), copied, len(out)) == (2, 188, 188), ('two packs should copy every entry', copied, len(out))
+        assert any(e['kind'] == 6 for e in out.values()), 'fixture: no OFS delta'
     print(f'READING repack-reuse-faithful {name} {form} copied={copied} entries={len(out)} source_packs={len(src_packs)}', flush=True)
     return dp, idx
 
@@ -366,6 +409,13 @@ for name, build, forms in FIXTURES:
     except (AssertionError, subprocess.SubprocessError, OSError, KeyError) as exc:
         print('FAIL repack-reuse-faithful', name, str(exc)[:1500], flush=True)
         failures.append('repack-reuse-faithful ' + name)
+for row, run in [('repack-reuse-identity', identity), ('repack-reuse-census', census)]:
+    try:
+        run()
+        print('PASS', row, flush=True)
+    except (AssertionError, subprocess.SubprocessError, OSError, KeyError, ValueError) as exc:
+        print('FAIL', row, str(exc)[:1500], flush=True)
+        failures.append(row)
 try:
     mixed_git(fx_mixed() if not (root/'fx-mixed').exists() else root/'fx-mixed')
 except (AssertionError, subprocess.SubprocessError, OSError, KeyError) as exc:
