@@ -77,7 +77,9 @@ def retained_work():
     actual = run(driver, 'retained', 'diff')
     assert actual.stdout == expected.stdout and not expected.stderr
     assert actual.stderr.split()[0] == b'retained'
-    assert index.read_bytes() == refreshed and not (root / '.git/index.lock').exists()
+    if index.read_bytes() != refreshed or (root / '.git/index.lock').exists():
+        print('FAIL diff-refresh-batches', flush=True)
+        raise SystemExit(1)
     print('PASS diff-refresh-batches', flush=True)
 
     # Keep enough room for the parsed index, stat pass, lock-time index read
