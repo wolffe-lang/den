@@ -679,7 +679,7 @@ fn flatten_walk(
                                     cursor += 1
                                 }
                                 while cursor < prior.len && under(prior[cursor].path, path) {
-                                    (mut entries).push(copy prior[cursor])
+                                    if cursor != 0 { (mut entries).push(copy prior[cursor]) }
                                     cursor += 1
                                 }
                                 continue
