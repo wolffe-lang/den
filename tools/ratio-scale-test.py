@@ -214,9 +214,22 @@ def work_times(root):
 
 
 def refresh_checkouts(st, git_run):
-    time.sleep(1.2)
+    # The witness requires a full second, not merely a different integer
+    # second. Wait for the files' actual timestamps, before any timed start.
+    newest = {c: work_times(st / c)[1] for c in CHECKOUTS}
+    ready = max(newest.values()) + 1
+    delay = ready - time.time()
+    if delay > 0:
+        time.sleep(delay + 0.05)
     for c in CHECKOUTS:
-        git_run(['update-index', '-q', '--refresh'], st / c, check=False)
+        git_run(['update-index', '-q', '--refresh'], st / c)
+        # A clean refresh can be a no-op, leaving the clone's old timestamp.
+        # Set only the index time to now, never to a synthetic future time.
+        # The cold checkout is backdated separately. Keep the witness below
+        # independent; a bad setup must still fail, never retry a measurement.
+        path = st / c / '.git/index'
+        if c != 'cold' and path.stat().st_mtime < newest[c] + 1:
+            os.utime(path, None)
 
 
 def self_check():
