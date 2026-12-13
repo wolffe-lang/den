@@ -204,15 +204,16 @@ line and its script's report agree, so a script that stops after printing its
 lines fails the leaf by name.
 
 den is near Git at a few hundred files, not at ten thousand. The speed rows
-hold at 454 files; at 12,000 files the release build is 1.8 to 10 times Git's
-CPU and 6 to 13 times its peak memory (den#193). The same leaf states that in
+hold at 454 files; at 12,000 files the release build still exceeds the
+near-Git target on several commands (den#193). The same leaf measures
 eleven ratio rows (`tools/ratio-scale-test.py`): `status` with a cold and a warm
 index, `diff` and `diff --quiet` with a warm index and with one file changed,
-a fast-forward and a merging `pull`, `stash`, `commit` and `write-tree`, on one repository generated with
-fast-import. Status and diff run in place, never on copies, each state
-witnessed before it is read. Both tools are measured through the minimal
-parent, the least of nine takes for status and diff and of three for the
-other commands, in rounds across the rows. Each ratio is den's figure over Git's for the
+a fast-forward and a merging `pull`, `stash`, `commit` and `write-tree`, on
+one repository generated with fast-import. Status and diff run in place,
+never on copies, each state witnessed before it is read. Both tools are
+measured through the minimal parent, the least of nine takes for status
+and diff and of three for the other commands, in rounds across the rows.
+Each ratio is den's figure over Git's for the
 same row in the first record, with Git's CPU scaled by how fast the host runs
 Git's three longest commands in the take: Git's own short commands move 5 to 10%
 between takes, too much to ratchet against. The same-take ratio is printed
