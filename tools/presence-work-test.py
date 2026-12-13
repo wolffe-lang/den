@@ -57,6 +57,23 @@ def main():
         files = g('ls-files', '-s').splitlines()
         assert len(files) == 12000
         names = [line.split()[1] for line in files[:8]]
+        # In an ordinary tree walk each offset delta's rebuilt base must
+        # name its actual slot. Count those searches as well as the root's.
+        pack = next((objects / 'pack').glob('*.pack'))
+        deltas = []
+        with pack.open('rb') as f:
+            for row_text in g('verify-pack', '-v', pack).splitlines():
+                fields = row_text.split()
+                if len(fields) == 7 and fields[1] == 'tree' and 1 <= int(fields[5]) <= 4:
+                    f.seek(int(fields[4]))
+                    if f.read(1)[0] >> 4 & 7 == 6:
+                        deltas.append(fields[0])
+                        if len(deltas) == 8:
+                            break
+        assert len(deltas) == 8
+        delta = counts('delta-work', *deltas)
+        row('delta-windows', delta['count'] == 512 and 0 < delta['reads'] <= 512
+            and 0 < delta['reserved'] <= 2 * 1024 * 1024, delta)
         cold = counts('immutable-work', *names)
         row('immutable-windows', cold['reads'] == len(names), cold)
         one = counts('presence-work', '1', names[0])

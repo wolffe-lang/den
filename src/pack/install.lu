@@ -39,6 +39,7 @@ fn validate_scan(fd: int, end: int, index: Index) -> () ! PackErrors {
     // An object's diagnostic is built in object_check: it is copied out and
     // raised once the region is freed.
     var error_payload = "", failed = false
+    var windows = lookup_windows()
     for slot in 0..index.count {
         region object_check {
             var seen = Map[int, bool](),
@@ -61,6 +62,7 @@ fn validate_scan(fd: int, end: int, index: Index) -> () ! PackErrors {
                 mut span_n,
                 0,
                 mut none,
+                mut windows,
                 0,
                 0,
             ) else |e| match e {

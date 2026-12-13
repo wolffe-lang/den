@@ -282,6 +282,7 @@ fn verify_walk(fd: int, end: int, mut index: Index, strict: bool) -> Inspection 
         i -= 1
     }
     start[0] = 0
+    var windows = lookup_windows()
     var cache = held_cache(), path = List[int](), cursor = List[int]()
     var entry_read = 0, entry_reserved = 0, entry_window = 0
     var error_payload = "", failed = false
@@ -309,6 +310,7 @@ fn verify_walk(fd: int, end: int, mut index: Index, strict: bool) -> Inspection 
                         mut span_n,
                         0,
                         mut cache,
+                        mut windows,
                         0,
                         0,
                     ) else |e| match e {
@@ -408,6 +410,7 @@ fn verify_walk(fd: int, end: int, mut index: Index, strict: bool) -> Inspection 
 /// the walk refused, so that pack's first failure in offset order is named as
 /// it always was; the walk's verdict stands either way.
 fn inspect_scan(fd: int, end: int, index: Index) -> () ! PackErrors {
+    var windows = lookup_windows()
     var cache = inspection_cache(), depths = List[int]()
     (mut depths).reserve(index.count)
     for _ in 0..index.count { (mut depths).push(-1) }
@@ -435,6 +438,7 @@ fn inspect_scan(fd: int, end: int, index: Index) -> () ! PackErrors {
                 mut span_n,
                 0,
                 mut cache,
+                mut windows,
                 0,
                 0,
             ) else |e| match e {

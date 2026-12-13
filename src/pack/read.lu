@@ -224,6 +224,7 @@ fn unpack(
     mut span: int,
     depth: int,
     mut cache: Cache,
+    mut windows: IndexWindows,
     pack_no: int,
     at: int,
 ) -> Body ! PackErrors {
@@ -452,6 +453,7 @@ fn unpack(
             mut base_span,
             depth + 1,
             mut cache,
+            mut windows,
             pack_no,
             base_at,
         )?
@@ -502,7 +504,7 @@ fn unpack(
         // one its rebuilt identity names, at that offset, and its CRC is that
         // slot's. An entry no slot names at its offset is refused, as before.
         let hex = oid.hex(id) else |_| { return Unsupported("pack object identity") }
-        named = slot_named(index, hex)?
+        named = slot_named_counted(index, hex, mut windows.reads)?
         if named < 0 || slot_pack_offset(index, named)? != offset {
             return Unsupported("pack OFS_DELTA base boundary")
         }
@@ -536,6 +538,7 @@ fn unpack_ordered(
     mut reserved: int,
     mut window: int,
     mut cache: Cache,
+    mut windows: IndexWindows,
     pack_no: int,
     mut sorted: int,
     mut resolved: int,
@@ -554,6 +557,7 @@ fn unpack_ordered(
         mut span,
         0,
         mut cache,
+        mut windows,
         pack_no,
         0,
     ) else |e| match e {
@@ -586,6 +590,7 @@ fn unpack_ordered(
         mut span,
         0,
         mut cache,
+        mut windows,
         pack_no,
         0,
     )?
@@ -874,6 +879,7 @@ pub fn read_object(gitdir: str, name: str, cap: int) -> Body ! PackErrors {
                 var seen = Map[int, bool](),
                     total: int = 0,
                     none = no_cache(),
+                    windows = lookup_windows(),
                     read_n: int = 0,
                     reserved_n: int = 0,
                     window_n: int = 0
@@ -889,6 +895,7 @@ pub fn read_object(gitdir: str, name: str, cap: int) -> Body ! PackErrors {
                     mut reserved_n,
                     mut window_n,
                     mut none,
+                    mut windows,
                     0,
                     mut sorted_n,
                     mut resolved_n,
@@ -1146,6 +1153,7 @@ pub fn session_peek(s: Session, name: str, cap: int) -> Body ! PackErrors {
             var seen = Map[int, bool](),
                 total: int = 0,
                 none = no_cache(),
+                windows = lookup_windows(),
                 read_n: int = 0,
                 reserved_n: int = 0,
                 window_n: int = 0,
@@ -1163,6 +1171,7 @@ pub fn session_peek(s: Session, name: str, cap: int) -> Body ! PackErrors {
                 mut span_n,
                 0,
                 mut none,
+                mut windows,
                 0,
                 0,
             ) else |e| match e {
@@ -1222,6 +1231,7 @@ pub fn session_cached(mut s: Session, name: str, cap: int) -> Body ! PackErrors 
                 mut s.reserved,
                 mut s.window,
                 mut s.cache,
+                mut s.windows,
                 i,
                 mut s.sorted,
                 mut s.resolved,
@@ -1384,6 +1394,7 @@ fn read_slot(s: Session, i: int, slot: int) -> Body ! PackErrors {
         var seen = Map[int, bool](),
             total: int = 0,
             none = no_cache(),
+            windows = lookup_windows(),
             read_n: int = 0,
             reserved_n: int = 0,
             window_n: int = 0,
@@ -1401,6 +1412,7 @@ fn read_slot(s: Session, i: int, slot: int) -> Body ! PackErrors {
             mut span_n,
             0,
             mut none,
+            mut windows,
             0,
             0,
         ) else |e| match e {
@@ -1509,6 +1521,7 @@ pub fn session_read(mut s: Session, name: str, cap: int) -> Body ! PackErrors {
                 mut s.reserved,
                 mut s.window,
                 mut none,
+                mut s.windows,
                 0,
                 mut s.sorted,
                 mut s.resolved,
