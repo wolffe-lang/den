@@ -57,6 +57,23 @@ BOUNDS = {
 }
 
 
+def import_stream(files, commits, branch):
+    """Shared history for the timed rows and the pack lookup work counts."""
+    stream = []
+    paths = [f'd{i % 1000:03}/s{(i // 1000) % 4}/f{i:05}.txt' for i in range(files)]
+    for c in range(commits):
+        changed = paths if c == 0 else [paths[(c * 7 + k * 131) % len(paths)] for k in range(3)]
+        stream.append(f'commit refs/heads/{branch}\n')
+        stream.append(f'committer Den Tester <den@example.invalid> {1700000000 + c} +0000\n')
+        message = f'change {c}\n'
+        stream.append(f'data {len(message)}\n{message}')
+        for p in changed:
+            body = f'{p} revision {c}\n' + 'line of text\n' * 20
+            stream.append(f'M 100644 inline {p}\ndata {len(body.encode())}\n{body}\n')
+        stream.append('\n')
+    return ''.join(stream).encode()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--tier', default='native')
@@ -89,20 +106,7 @@ def main():
 
     def generate(origin):
         run([git, 'init', '-q', '--bare', '-b', branch, origin], out)
-        stream = []
-        mark = 0
-        paths = [f'd{i % 1000:03}/s{(i // 1000) % 4}/f{i:05}.txt' for i in range(a.files)]
-        for c in range(a.commits):
-            changed = paths if c == 0 else [paths[(c * 7 + k * 131) % len(paths)] for k in range(3)]
-            stream.append(f'commit refs/heads/{branch}\n')
-            stream.append(f'committer Den Tester <den@example.invalid> {1700000000 + c} +0000\n')
-            message = f'change {c}\n'
-            stream.append(f'data {len(message)}\n{message}')
-            for p in changed:
-                body = f'{p} revision {c}\n' + 'line of text\n' * 20
-                stream.append(f'M 100644 inline {p}\ndata {len(body.encode())}\n{body}\n')
-            stream.append('\n')
-        run([git, 'fast-import', '--quiet'], origin, ''.join(stream).encode())
+        run([git, 'fast-import', '--quiet'], origin, import_stream(a.files, a.commits, branch))
 
     def reshape(work, packs):
         """Spread the clone's objects over packs, as many fetches leave them."""
