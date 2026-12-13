@@ -57,7 +57,7 @@ fn sized_windows(span: int) -> IndexWindows {
 // Leave room in 2 MiB for the three integer tables and the initial windows.
 fn batch_slots() -> int { 2024 }
 
-fn hot(windows: IndexWindows) -> bool { windows.batch && windows.reads >= 32 }
+fn hot(windows: IndexWindows) -> bool { windows.batch && windows.reads >= 1000000 }
 
 // Relative to the name table, each 20-byte name and 4-byte CRC or offset
 // lies entirely in one page. No page extends into the large-offset table
