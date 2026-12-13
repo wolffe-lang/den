@@ -354,6 +354,21 @@ fn pending_index(ctx: worktree.Context, value: index.Index) -> List[Pending] ! w
     out
 }
 
+/// A whole-index comparison can drop stat-clean pairs as it walks. Keep
+/// the general route for special entries, including its up-front rejection
+/// of an unmerged index and its handling of intent-to-add and gitlinks.
+fn ordinary_index(value: index.Index) -> bool {
+    for entry in value.entries {
+        if index.stage(entry) != 0 ||
+            entry.extended != 0 ||
+            entry.flags & 0x8000 != 0 ||
+            entry.stat[6] == 0o160000 {
+            return false
+        }
+    }
+    true
+}
+
 /// from_worktree_ignoring's answer with ids only: a stat-clean file takes its
 /// entry's id unread, any other is hashed as it streams (worktree.tracked),
 /// and each hash is kept in hashed for the refresh step. clean counts the
@@ -366,6 +381,8 @@ fn pending_worktree(
     ignore_option: str,
     mut hashed: List[Hashed],
     mut clean: int,
+    paired: bool,
+    mut before: List[Pending],
 ) -> List[Pending] ! worktree.WorkErrors {
     let autocrlf = (ctx.repo.config["core.autocrlf"] else "false").lower()
     if autocrlf != "false" && autocrlf != "0" { return Unsupported("core.autocrlf={autocrlf}") }
@@ -377,8 +394,9 @@ fn pending_worktree(
     var parsed = List[gitmodules.Parsed]()
     var directories = worktree.directory_modes()
     var identity = List[worktree.AttributeCache]()
-    for at in 0..value.entries.len {
-        let entry = copy value.entries[at]
+    var at = -1
+    for entry in value.entries {
+        at += 1
         if index.stage(entry) != 0 { return Unsupported("diff unmerged index") }
         if entry.stat[6] == 0o160000 {
             if !fs.is_dir("{ctx.root}/{text(entry.path)?}") { continue }
@@ -422,8 +440,21 @@ fn pending_worktree(
         // A stat-clean entry is its blob, unread whatever its attributes
         // say, as Git takes it.
         var seen = worktree.tracked_stat(ctx, entry, written, filemode, symlinks, mut verified)?
+        // In a paired walk the index entry itself is the old endpoint.
+        // Neither side of a clean pair is a rename or copy candidate. Keep
+        // the old side of an absent path: it may be a deletion.
+        if seen.clean {
+            clean += 1
+            if paired { continue }
+        }
+        if paired {
+            (mut before).push(pending_entry(ctx, worktree.FlatEntry {
+                    path: copy entry.path,
+                    mode: entry.stat[6],
+                    id: copy entry.id,
+                })?)
+        }
         if !seen.present { continue }
-        if seen.clean { clean += 1 }
         if !seen.clean {
             // A text rule can make a changed body differ once cleaned, so
             // such a path is hashed and its CR-LF checked, as status does.
@@ -718,13 +749,24 @@ fn collect_known(ctx: worktree.Context, options: Options) -> Collected ! worktre
             }
             after = pending_index(ctx, value)?
         } else {
-            before = if options.revisions.len == 1 {
-                pending_tree(ctx, options.revisions[0])?
-            } else {
-                pending_index(ctx, value)?
+            let paired = options.revisions.len == 0 &&
+                options.paths.len == 0 &&
+                ordinary_index(value)
+            if options.revisions.len == 1 {
+                before = pending_tree(ctx, options.revisions[0])?
+            } else if !paired {
+                before = pending_index(ctx, value)?
             }
             var clean = 0
-            after = pending_worktree(ctx, value, options.ignore_submodules, mut hashed, mut clean)?
+            after = pending_worktree(
+                ctx,
+                value,
+                options.ignore_submodules,
+                mut hashed,
+                mut clean,
+                paired,
+                mut before,
+            )?
             stat_clean = clean == value.entries.len && hashed.len == 0
         }
     }
