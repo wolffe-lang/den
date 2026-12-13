@@ -236,13 +236,29 @@ fn replacement_stamp(stem: str) -> List[int] ! object.StoreErrors {
     out
 }
 
-/// The one pack's identity as reuse sees it: the same words, taken before its
+/// Each source's identity as reuse sees it: the same words, taken before its
 /// inspection and compared before and after the copy.
 fn reuse_stamp(stem: str) -> List[int] ! object.StoreErrors {
     var out = List[int]()
     stamp_words(mut out, "{stem}.idx", "pack reuse source changed")?
     stamp_words(mut out, "{stem}.pack", "pack reuse source changed")?
     out
+}
+
+// Check each contributing pair, not just the first pack. The tests can
+// change a source after counting, before any of its entries are copied.
+fn check_sources(
+    reuse: pack.Reuse,
+    stamps: List[List[int]],
+    used: List[bool],
+) -> () ! object.StoreErrors {
+    for i in 0..reuse.indexes.len {
+        if !used[i] { continue }
+        let path = reuse.indexes[i]
+        if !same_stamp(stamps[i], reuse_stamp(path[0..path.len - 4])?) {
+            return Unsupported("pack reuse source changed")
+        }
+    }
 }
 
 fn stamp_words(mut out: List[int], path: str, gone: str) -> () ! object.StoreErrors {
@@ -360,24 +376,26 @@ pub fn repack_observed(
     housekeeping_config(repo)?
     recover_repack(repo, "")?
     let items = inventory(repo)?
-    // Reuse (den#265): a repository of one pack has that pack's entries copied
-    // instead of encoded. Its stamp is taken before its inspection, so a copy
-    // checked against the stamp is a copy of the bytes inspected.
-    var only = "", stamp = List[int](), rows = List[pack.PackedEntry]()
-    if items.indexes.len == 1 {
-        only = copy items.indexes[0]
-        stamp = reuse_stamp(only[0..only.len - 4])?
-    }
+    // Keep the source number with each inspected entry. A stable pack order
+    // breaks ties between equally short representations of the same object.
+    var reuse = pack.no_reuse(), stamps = List[List[int]](), used = List[bool]()
+    reuse.indexes = sorted_names(items.indexes)
     var inspected = 0
-    for path in items.indexes {
+    for i in 0..reuse.indexes.len {
+        let path = reuse.indexes[i]
+        (mut stamps).push(reuse_stamp(path[0..path.len - 4])?)
+        (mut used).push(false)
         let existing = pack.inspect(path)?
         inspected += existing.objects.len
-        if path == only { rows = copy existing.objects }
+        for row in existing.objects {
+            (mut reuse.rows).push(copy row)
+            (mut reuse.sources).push(i)
+        }
         observe.event(mut observer, observe.verifying(), inspected, -1, 0)
     }
     observe.event(mut observer, observe.counting(), 0, -1, 0)
-    // Counting reads every selected object twice, in the closure walk and
-    // for the encoder, through one session whose pack indexes are parsed
+    // Counting reads every reachable object in the closure walk and reads
+    // the encoder's inputs through the same session. Pack indexes are parsed
     // here: a read finds its pack in them instead of listing objects/pack
     // and loading each index again. The session never lists the pack this
     // repack installs and still lists the packs it retires; a read through
@@ -412,17 +430,18 @@ pub fn repack_observed(
     // is freed.
     var error_payload = "", raised = 0
     var bodies = List[pack.Body](), total = 0, read = 0
-    // The plan: each entry of the one pack that is selected, not also held
-    // loose, and whole or a delta of a copied base at depth at most 50. A
-    // copied object is not read here; its inspected length counts toward the
-    // same payload bound, in the same order.
-    var plan = List[int](), copying = Map[str, int]()
-    if only != "" {
+    // Copied objects count toward the same bounds in the same name order,
+    // but need no second object read for the encoder.
+    var copying = Map[str, int]()
+    if reuse.indexes.len > 0 {
         var selected = Map[str, bool](), held = Map[str, bool]()
         for id in names { selected[id] = true }
         for id in items.loose { held[id] = true }
-        plan = pack.reuse_plan(rows, selected, held)
-        for i in plan { copying[rows[i].name] = rows[i].length }
+        reuse.plan = pack.reuse_plan(reuse.rows, selected, held)
+        for i in reuse.plan {
+            copying[reuse.rows[i].name] = reuse.rows[i].length
+            used[reuse.sources[i]] = true
+        }
     }
     for name in names {
         let length = copying[name] else -1
@@ -486,20 +505,11 @@ pub fn repack_observed(
         eprint(fail)
         hold_between_removals()?
     }
-    // The copy runs inside encode_with, straight into the new pack: the stamp
-    // is compared before it and after it.
-    var reuse = pack.no_reuse()
-    if plan.len > 0 {
-        if !same_stamp(stamp, reuse_stamp(only[0..only.len - 4])?) {
-            return Unsupported("pack reuse source changed")
-        }
-        reuse = pack.Reuse { idx: copy only, rows: copy rows, plan: copy plan }
-    }
+    // No source may change between inspection and the end of the copy.
+    check_sources(reuse, stamps, used)?
     observe.event(mut observer, observe.compressing(), 0, names.len, 0)
     let (encoded, compressed) = pack.encode_with(reuse, bodies, "ofs")?
-    if plan.len > 0 && !same_stamp(stamp, reuse_stamp(only[0..only.len - 4])?) {
-        return Unsupported("pack reuse source changed")
-    }
+    check_sources(reuse, stamps, used)?
     observe.event(mut observer, observe.compressing(), names.len, names.len, 0)
     // Only the housekeeping probe supplies this seam. Count the entries that
     // actually went through the encoder, even if their bytes happen to match.
