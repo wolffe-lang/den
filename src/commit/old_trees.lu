@@ -1,0 +1,88 @@
+use index
+use object
+use oid
+use repository
+use worktree
+use zlib
+
+// build_trees creates a directory at its first index entry, in path order
+// with the trailing slash included, and emits directories in reverse order.
+// Compare that slash too: d.ext/ precedes d/, but d0/ follows it.
+fn directory_order(path: List[byte], key: List[byte]) -> int {
+    var i = 0
+    while i <= path.len && i < key.len {
+        let b = if i == path.len then 47 else path[i] as int
+        if b != key[i] as int { return b - key[i] as int }
+        i += 1
+    }
+    path.len + 1 - key.len
+}
+
+fn unchanged(trees: index.TreeAssembly, path: List[byte], old: oid.Oid) -> bool {
+    var lo = 0, hi = trees.objects.len - 1 // exclude the root
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let cmp = directory_order(trees.objects[mid].path, path)
+        if cmp == 0 { return oid.equal(trees.objects[mid].id, old) }
+        if cmp > 0 { lo = mid + 1 } else { hi = mid }
+    }
+    false
+}
+
+// Only a failed loose header read needs the inflater's reason. A packed
+// failure has no loose diagnostic.
+fn old_header(ctx: worktree.Context, id: oid.Oid) -> () ! CommitErrors {
+    let path = object.path(ctx.repo, id)?
+    let raw = repository.read_bytes(path, 16777216) else |_| { return bad_header }
+    let diagnosis = zlib.inflate_diagnosed(raw, 32) else |_| { return bad_header }
+    if diagnosis.whole || diagnosis.dictionary { return bad_header }
+    let name = oid.hex(id)?
+    let relative = if path.starts_with("{ctx.root}/") then path[ctx.root.len + 1..] else path
+    if diagnosis.why != "" {
+        eprint("error: inflate: data stream error ({diagnosis.why})")
+    }
+    eprint("error: unable to unpack {name} header")
+    return Fatal("loose object {name} (stored in {relative}) is corrupt")
+}
+
+struct OldDirectory { path: List[byte], id: oid.Oid, depth: int }
+
+// The new trees have already been assembled from the locked index. A match
+// by path and object id proves the complete subtree unchanged; a cache-tree
+// record, possibly absent or stale, is not needed. Deleted directories have
+// no match and are walked like changed ones. No blob bodies are read.
+fn check_old_trees(
+    ctx: worktree.Context,
+    parent: oid.Oid,
+    trees: index.TreeAssembly,
+) -> () ! CommitErrors {
+    if oid.equal(parent, trees.root) { return }
+    var pending = [OldDirectory { path: List[byte](), id: copy parent, depth: 1 }]
+    var reader = object.reader(ctx.repo)
+    defer object.release(mut reader)
+    while pending.len > 0 {
+        let next = (mut pending).pop() else |_| { return invalid_tree }
+        if next.depth > 1024 { return Fatal("limit: a tree nested more than 1024 deep") }
+        let stored = object.read_with(mut reader, next.id, 1000000000) else |e| match e {
+            not_found => { return Fatal("unable to read tree ({oid.hex(next.id)?})") },
+            bad_header => { return old_header(ctx, next.id)? },
+            Unsupported(reason) => { return Unsupported(reason) },
+            _ => { return Fatal("{e}") },
+        }
+        if stored.kind != "tree" { return invalid_tree }
+        for child in object.parse_tree(stored.data, "sha1")? {
+            if compare_path(child.name, ".git".bytes()) == 0 { return invalid_tree }
+            if child.mode != 0o40000 { continue }
+            var path = copy next.path
+            add_bytes(mut path, child.name)
+            (mut path).push(47 as byte)
+            if !unchanged(trees, path, child.id) {
+                (mut pending).push(OldDirectory {
+                    path: path,
+                    id: copy child.id,
+                    depth: next.depth + 1,
+                })
+            }
+        }
+    }
+}

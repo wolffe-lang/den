@@ -259,7 +259,18 @@ fn dispatch(
     var tx = index.begin(ctx.repo, 1000000000, worktree.index_version(ctx)?)?
     defer index.abort(mut tx)
     var warnings = List[str]()
-    var snapshot = worktree.scan_index_without_bodies(ctx, tx.value, false, mut warnings)?
+    let selective = value.quiet &&
+        value.messages.len > 0 &&
+        !edited &&
+        !value.all &&
+        !value.amend &&
+        !merging &&
+        !reverting &&
+        !picking &&
+        !fast_revert &&
+        replay_action == "" &&
+        previous.len == 1
+    var snapshot = worktree.scan_commit(ctx, tx.value, false, !selective, mut warnings)?
     if snapshot.head.reference != expected.reference { return Fatal("HEAD changed during commit") }
     var baseline = List[worktree.FlatEntry]()
     if value.amend {
@@ -288,6 +299,12 @@ fn dispatch(
     refresh_index(mut tx.value, snapshot.files)?
     let trees = index.build_trees(tx.value)?
     prepare_commit_index(ctx, mut tx, trees, fail, !value.all)?
+    // Git has installed the ordinary index when a damaged old tree refuses
+    // the commit. No message, ref or reflog has been published yet.
+    if selective {
+        let parent = oid.parse("sha1", header(previous[0], "tree")?)?
+        check_old_trees(ctx, parent, trees)?
+    }
     var raw = List[byte]()
     if value.from_file {
         raw = commit_format.file_message(message_input(value.file)?)?
