@@ -253,7 +253,7 @@ fn check_sources(
     used: List[bool],
 ) -> () ! object.StoreErrors {
     for i in 0..reuse.indexes.len {
-        if !used[i] { continue }
+        if i > 0 || !used[i] { continue }
         let path = reuse.indexes[i]
         if !same_stamp(stamps[i], reuse_stamp(path[0..path.len - 4])?) {
             return Unsupported("pack reuse source changed")
