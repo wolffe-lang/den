@@ -415,7 +415,17 @@ fn link_judged(record: List[int], prior: int, symlinks: bool) -> bool {
 /// reused within the second). Any missing or differing word, or an unknown
 /// index time, reads the content.
 fn stat_clean(entry: index.Entry, record: List[int], mode: int, written: List[int]) -> bool {
-    if record.len != 20 || entry.stat.len != 10 || written[0] < 0 { return false }
+    if written[0] < 0 || !stat_matches(entry, record, mode) { return false }
+    // Racy by whole seconds: even an earlier nanosecond in the same second
+    // needs a read (tools/diff-racy-test.py).
+    entry.stat[2] < written[0]
+}
+
+/// The metadata part of stat_clean, without the index timestamp. After a
+/// racy read finds different content, commit must not let an index rewrite
+/// turn this same metadata into a trusted match.
+pub fn stat_matches(entry: index.Entry, record: List[int], mode: int) -> bool {
+    if record.len != 20 || entry.stat.len != 10 { return false }
     let required: int = 247507
     if record[3] & required != required { return false }
     let m: int = 4294967295
@@ -429,10 +439,6 @@ fn stat_clean(entry: index.Entry, record: List[int], mode: int, written: List[in
         entry.stat[9] != record[1] & m {
         return false
     }
-    // Racily clean by whole seconds, as the pinned Git judges it: an entry
-    // whose mtime falls in the index file's own second is read even when its
-    // nanoseconds are earlier (measured: tools/diff-racy-test.py).
-    if entry.stat[2] >= written[0] { return false }
     true
 }
 
@@ -542,6 +548,7 @@ fn walk_submodules(
         ignore_option,
         skip_ignored,
         transition,
+        if status || transition then index_time(ctx) else List[int](),
         mut ignores,
         mut warnings,
         mut observer,
@@ -558,6 +565,7 @@ fn walk_submodules_observed(
     ignore_option: str,
     skip_ignored: bool,
     transition: bool,
+    written: List[int],
     mut ignores: ignore.Cache,
     mut warnings: List[str],
     mut observer: observe.Observer,
@@ -575,9 +583,9 @@ fn walk_submodules_observed(
         if entry.stat.len != 10 { return invalid_index }
     }
     var parsed = List[gitmodules.Parsed]()
-    // status and transition walks hash or stat-compare; neither holds a body.
-    let hashing = status || transition
-    let written = if hashing then index_time(ctx) else [-1, -1]
+    // A caller holding an index timestamp (even an unknown [-1, -1])
+    // needs ids only. Body consumers pass no timestamp and always read.
+    let hashing = written.len == 2
     // Read once per hashing walk; the full walk keeps read_file's own reads.
     let filemode = if hashing then config_bool(ctx, "core.filemode", true)? else true
     let symlinks = if hashing then config_bool(ctx, "core.symlinks", true)? else true
@@ -754,7 +762,7 @@ fn walk_submodules_observed(
                         staged >= 0 &&
                         (kind == 0 || link_judged(record, prior_mode, symlinks)) &&
                         stat_clean(value.entries[staged], record, mode, written)
-                    if status && (clean || staged < 0) then List[int]() else record
+                    if clean && !transition || status && staged < 0 then List[int]() else record
                 } else {
                     kind = record[0]
                     record
@@ -1512,7 +1520,7 @@ pub fn scan_index_with_warnings(
     include_untracked: bool,
     mut warnings: List[str],
 ) -> Snapshot ! WorkErrors {
-    scan_for_commit(ctx, value, include_untracked, true, mut warnings)?
+    scan_for_commit(ctx, value, include_untracked, true, [], mut warnings)?
 }
 
 fn scan_for_commit(
@@ -1520,6 +1528,7 @@ fn scan_for_commit(
     value: index.Index,
     include_untracked: bool,
     with_rows: bool,
+    written: List[int],
     mut warnings: List[str],
 ) -> Snapshot ! WorkErrors {
     var validations = 0
@@ -1530,10 +1539,27 @@ fn scan_for_commit(
         entries = flatten_tree(ctx.repo, current_head.commits[0])?
     }
     ensure_filters(ctx)?
-    let walked = walk(ctx, value, include_untracked, [], false, mut warnings)?
+    var observer = observe.disabled()
+    var ignores = ignore.cache()
+    // Use status's stat and hash path without changing commit's rules for
+    // submodules, errors, ignored paths or untracked directories.
+    let walked = walk_submodules_observed(
+        ctx,
+        value,
+        include_untracked,
+        [],
+        false,
+        false,
+        "",
+        false,
+        false,
+        written,
+        mut ignores,
+        mut warnings,
+        mut observer,
+    )?
     supported_attributes(ctx, walked.files)?
     // value was validated above: the rows make no second pass (status_rows).
-    var ignores = ignore.cache()
     var row_lookups = no_lookups()
     var merge_counts = no_lookups()
     var rows = List[StatusRow]()
@@ -1592,6 +1618,21 @@ pub fn scan_commit(
     with_rows: bool,
     mut warnings: List[str],
 ) -> Snapshot ! WorkErrors {
+    scan_commit_at(ctx, value, include_untracked, with_rows, [], mut warnings)?
+}
+
+/// Observe against the locked index's own timestamp, kept for any later
+/// diagnostic scan. No timestamp requests the full walk; an unknown time
+/// from index_written forces every tracked body to be read.
+pub fn scan_commit_at(
+    ctx: Context,
+    value: index.Index,
+    include_untracked: bool,
+    with_rows: bool,
+    written: List[int],
+    mut warnings: List[str],
+) -> Snapshot ! WorkErrors {
+    if written.len != 0 && written.len != 2 { return invalid }
     var held = List[Snapshot](), failed = false
     region scanning {
         var found_warnings = List[str]()
@@ -1600,6 +1641,7 @@ pub fn scan_commit(
             value,
             include_untracked,
             with_rows,
+            written,
             mut found_warnings,
         ) else |_| {
             failed = true
@@ -1637,7 +1679,9 @@ pub fn scan_commit(
             )
         }
     }
-    if failed { return scan_for_commit(ctx, value, include_untracked, with_rows, mut warnings)? }
+    if failed {
+        return scan_for_commit(ctx, value, include_untracked, with_rows, written, mut warnings)?
+    }
     copy held[0]
 }
 
@@ -1646,9 +1690,10 @@ fn scan_listed(
     value: index.Index,
     include_untracked: bool,
     with_rows: bool,
+    written: List[int],
     mut warnings: List[str],
 ) -> List[Snapshot] ! WorkErrors {
-    [scan_for_commit(ctx, value, include_untracked, with_rows, mut warnings)?]
+    [scan_for_commit(ctx, value, include_untracked, with_rows, written, mut warnings)?]
 }
 
 /// status's own snapshot (walk_mode status=true): FileState bodies are empty,
@@ -1711,6 +1756,7 @@ pub fn scan_status_ignoring_observed(
         ignore_option,
         false,
         false,
+        index_time(ctx),
         mut ignores,
         mut warnings,
         mut observer,
