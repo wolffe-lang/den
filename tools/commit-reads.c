@@ -14,10 +14,12 @@
 #endif
 
 static int output = -1;
+static char work[PATH_MAX];
 __attribute__((constructor)) static void loaded(void) {
     const char *s = getenv("DEN_READ_FD");
     if (s) {
         output = atoi(s);
+        if (getenv("DEN_READ_WORK") && !getcwd(work, sizeof work)) _exit(96);
         if (write(output, "loaded\n", 7) != 7) _exit(97);
     }
 }
@@ -34,6 +36,27 @@ static void first_read(int fd, ssize_t n) {
     if (length < 0) return;
     path[length] = 0;
 #endif
+    if (work[0]) {
+        size_t len = strlen(work);
+        if (strncmp(path, work, len) || path[len] != '/') return;
+        const char *file = path + len + 1;
+        if (!strcmp(file, ".git/index")) {
+            /* Only the disposable unknown-time fixture supplies this marker.
+             * The command has its index.lock and the index open. Hide the
+             * name so its later lstat has no time; the fd still sees the
+             * very same bytes. No fault injection in the command. */
+            if (access(".git/observe-missing-time", F_OK) == 0) {
+                if (access(".git/index.lock", F_OK) != 0 ||
+                    rename(".git/index", ".git/held-by-census") ||
+                    write(output, "unknown\n", 8) != 8) _exit(95);
+            }
+            return;
+        }
+        if (!strncmp(file, ".git/", 5)) return;
+        size_t size = strlen(file);
+        if (write(output, file, size) != (ssize_t)size || write(output, "\n", 1) != 1) _exit(98);
+        return;
+    }
     const char *name = strstr(path, "/.git/objects/");
     if (!name) return;
     name += strlen("/.git/objects/");
