@@ -188,20 +188,39 @@ def census():
     # control: even with all 188 entries copied, one object must be encoded.
     source = root/'fx-two-packs'
     assert len(packs(source)) == 2 and not loose(source), 'fixture: expected two packs'
-    assert sum(len(entries(i)) for i in packs(source)) == 188, 'fixture: expected 188 entries'
-    for extra in (0, 1):
-        p = root/f'census-{extra}'
+    src = {n: e for idx in packs(source) for n, e in entries(idx).items()}
+    assert len(src) == 188, 'fixture: expected 188 distinct objects'
+    for case in ('packed', 'loose', 'overlap'):
+        extra = int(case == 'loose')
+        p = root/f'census-{case}'
         shutil.copytree(source, p)
         if extra:
             git(p, 'hash-object', '-w', '--stdin', data=b'not packed yet')
+        if case == 'overlap':
+            # Give the middle of an OFS chain a whole copy in a third pack.
+            # Its child must still be copied, now against the other pack's base.
+            children = [n for n, e in src.items() if e['kind'] == 6 and e['depth'] >= 2]
+            assert children, 'fixture: need a chain at least two deep'
+            child = children[0]
+            base = src[child]['base_name']
+            name = git(p, 'pack-objects', '-q', '--window=0', '--no-reuse-object', '.git/objects/pack/pack',
+                       data=(base + '\n').encode()).strip().decode()
+            third = entries(p/'.git/objects/pack'/f'pack-{name}.idx')
+            assert len(packs(p)) == 3 and len(third) == 1 and third[base]['depth'] == 0
         q = subprocess.run([D.with_name('housekeeping-client'), p/'.git', 'repack', 'reuse-census'],
                            cwd=p, capture_output=True, env=ENV)
         assert (q.returncode, q.stdout, q.stderr) == (0, f'compressed {extra}\n'.encode(), b''), (
             'expected 188 copies and recompressed', extra, q.returncode, q.stdout, q.stderr[-300:])
         (idx,) = packs(p)
-        assert len(entries(idx)) == 188 + extra
+        out = entries(idx)
+        assert len(out) == 188 + extra and src.keys() <= out.keys()
+        if case == 'overlap':
+            assert out[base]['whole'] == third[base]['whole'], 'did not choose the whole base'
+            assert out[child]['base_name'] == base and out[child]['kind'] == 6 and out[child]['depth'] == 1
+            assert out[child]['stream'] == src[child]['stream'], 'recompressed the child of a duplicate'
+            parser_matches_git(p, idx)
         git(p, 'fsck', '--full', '--no-progress')
-        print(f'READING repack-reuse-census copied=188 compressed={extra}', flush=True)
+        print(f'READING repack-reuse-census {case} copied=188 compressed={extra}', flush=True)
 
 
 def fx_ofs_moved():
