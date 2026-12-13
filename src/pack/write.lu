@@ -6,7 +6,7 @@ use oid
 use zlib
 
 /// Owned pair; install validates the public bytes before publishing either file.
-pub struct Encoded { data: List[byte], index: List[byte], name: str }
+pub struct Encoded { data: List[byte], index: List[byte], name: str, compressed: int }
 
 fn append_write(mut out: List[byte], bytes: List[byte]) {
     for b in bytes { (mut out).push(b) }
@@ -222,6 +222,7 @@ pub fn encode_with(reuse: Reuse, bodies: List[Body], mode: str) -> Encoded ! Pac
         (mut entries).push(record)
     }
     if failed { return Unsupported(error_payload) }
+    let compressed = entries.len
     // The copied entries join the index after the loop, so a candidate's place
     // in entries stays its place among the encoded ones.
     for k in 0..copied.names.len {
@@ -268,7 +269,7 @@ pub fn encode_with(reuse: Reuse, bodies: List[Body], mode: str) -> Encoded ! Pac
     append_write(mut index, sum)
     let index_sum = hash.sum1(index)
     append_write(mut index, index_sum)
-    Encoded { data: data, index: index, name: name }
+    Encoded { data: data, index: index, name: name, compressed: compressed }
 }
 
 /// den#73: a pack written to a file as its objects come, one body at a
