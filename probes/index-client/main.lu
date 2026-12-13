@@ -302,7 +302,9 @@ fn work(args: List[str]) -> int ! index.IndexErrors {
         var w = object.PresenceWork { checks: 0, loose: 0, reads: 0, reserved: 0 }
         let result = index.write_tree_counted(repository.open(args[1])?, 16777216, mut w)?
         if result.missing != "" { return not_found }
-        print("root={oid.hex(result.root)?} checks={w.checks} loose={w.loose} reads={w.reads} reserved={w.reserved}")
+        print(
+            "root={oid.hex(result.root)?} checks={w.checks} loose={w.loose} reads={w.reads} reserved={w.reserved}",
+        )
     } else if args[0] == "write-tree" {
         if args.len != 2 { return invalid }
         print(oid.hex(index.write_tree(repository.open(args[1])?, 1000000000)?)?)

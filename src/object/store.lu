@@ -131,6 +131,7 @@ pub struct Reader { repo: repository.Repo, packs: pack.Session, checks: int, loo
 /// Index reads and space are the actual window fills and retained capacity.
 pub struct PresenceWork { checks: int, loose: int, reads: int, reserved: int }
 
+/// Snapshot the counters of a reader dedicated to presence checks.
 pub fn presence_work(r: Reader) -> PresenceWork {
     PresenceWork {
         checks: r.checks,
@@ -149,7 +150,12 @@ fn reader_repo(repo: repository.Repo) -> repository.Repo {
 /// are repo's own when repo's packs are opened (opened), not parsed again.
 pub fn reader(repo: repository.Repo) -> Reader {
     if repo.packs.loaded {
-        return Reader { repo: reader_repo(repo), packs: pack.with_cache(repo.packs), checks: 0, loose: 0 }
+        return Reader {
+            repo: reader_repo(repo),
+            packs: pack.with_cache(repo.packs),
+            checks: 0,
+            loose: 0,
+        }
     }
     Reader { repo: copy repo, packs: pack.session(repo.gitdir), checks: 0, loose: 0 }
 }
@@ -183,7 +189,12 @@ pub fn read_with(mut r: Reader, id: oid.Oid, max_output: int) -> Object ! StoreE
 /// A reader whose pack indexes are loaded now (den#67), for read_loaded.
 pub fn reader_open(repo: repository.Repo) -> Reader ! StoreErrors {
     if repo.packs.loaded {
-        return Reader { repo: reader_repo(repo), packs: pack.with_cache(repo.packs), checks: 0, loose: 0 }
+        return Reader {
+            repo: reader_repo(repo),
+            packs: pack.with_cache(repo.packs),
+            checks: 0,
+            loose: 0,
+        }
     }
     Reader { repo: copy repo, packs: pack.session_open(repo.gitdir)?, checks: 0, loose: 0 }
 }
