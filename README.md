@@ -804,8 +804,11 @@ processes) and 39 named refusals **per storage mode and native/release tier**,
 
 ## Packed object reads
 
-Packed lookup sits beneath the existing object API. Loose objects take precedence;
-only absence falls back to packs. Prefix lookup merges and deduplicates both
+Object reads prefer loose objects and fall back to packs only on absence.
+An existence check through an opened batch reader needs no body: a packed
+hit saves a loose-path probe. On a miss or an index error it still checks
+for a loose copy, and reports the error if there is none.
+Prefix lookup merges and deduplicates both
 namespaces, and writes do not duplicate objects already packed. Multiple packs
 and `.keep` files need no special caller behavior. OFS_DELTA and in-pack REF_DELTA
 chains reconstruct owned bodies, including forward REF bases.
@@ -847,8 +850,16 @@ missing-object fallback.
 
 Opening an index retains its fixed 1,032-byte header/fan-out table and the
 20-byte pack checksum, not the whole index. Name lookups binary-search the
-selected fan-out bucket through two reusable 1-KiB windows; scans of a whole
-index read 64-KiB windows. A command's batch reads try the pack that answered
+selected fan-out bucket. A single lookup reads that bucket directly if it
+fits in 8 KiB. Larger buckets and new batches use two reusable 1-KiB windows.
+After 32 reads, a batch shares up to 2,024 pages of 1,000 bytes across its
+held indexes. Each page fits 50 whole names. The same pages serve the CRC
+and offset checks of offset-delta bases; they never store a verdict. Only
+requested pages are filled. Releasing the descriptors invalidates them.
+Whole-index scans use 64-KiB windows. `tools/check-index` counts window reads
+and loose probes on the 12,000-file `write-tree` fixture.
+
+A command's batch reads try the pack that answered
 most recently first, as Git does, so an object stored in more than one pack may
 be read from any of its copies. A session keeps at most 64 index descriptors
 open, until its reader releases them, so a lookup and an entry's offset, CRC
