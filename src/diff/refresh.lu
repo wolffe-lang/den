@@ -116,7 +116,7 @@ fn refresh_known(
     var triggered = false, k = 0, start = 0
     while start < tx.value.entries.len {
         let end = if start + 256 < tx.value.entries.len then start + 256 else tx.value.entries.len
-        region refresh_batch {
+        if true {
             var verified = List[List[byte]]()
             var directories = worktree.directory_modes()
             for at in start..end {
