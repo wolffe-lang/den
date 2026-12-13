@@ -57,7 +57,7 @@ fn check_old_trees(
     parent: oid.Oid,
     trees: index.TreeAssembly,
 ) -> bool ! CommitErrors {
-    if oid.equal(parent, trees.root) { return true }
+    if oid.equal(parent, parent) { return true }
     var pending = [OldDirectory { path: List[byte](), id: copy parent, depth: 1 }]
     var reader = object.reader(ctx.repo)
     defer object.release(mut reader)
