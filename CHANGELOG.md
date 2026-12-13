@@ -57,16 +57,15 @@
   does, and `verify-pack -v` lists such a pack as Git does. Headers of six
   to nine bytes, which Git also reads, are still refused by every command.
 
-### repack copies a one-pack repository's entries
+### repack copies stored entries from every pack
 
-- When the repository holds one pack, loose objects beside it allowed,
-  `repack -a` copies that pack's entries instead of compressing them again:
+- `repack -a` copies entries from all the packs in the repository instead
+  of compressing them again:
   each selected entry stored whole, or as a delta of a copied base at
   depth 50 or less, its bytes unchanged. Loose objects and anything that
-  cannot be copied are encoded as before. With two or more packs nothing
-  changes.
-- A repository already in one pack with nothing loose keeps that pack under
-  its own name, as Git does.
+  cannot be copied are encoded as before. If several packs hold the same
+  object, repack copies it once, choosing a shortest available chain.
+- A single pack keeps its own name when every entry is copied.
 - Each copied entry's CRC is checked as it is read, and repack stops with
   "pack reuse source changed" if the pack or its index changed after the
   start inspected them. The new pack is validated before publication and
