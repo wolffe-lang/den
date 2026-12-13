@@ -110,8 +110,19 @@ pub fn compared(
     ids: List[oid.Oid],
     bodies: bool,
 ) -> List[List[diff.File]] ! worktree.WorkErrors {
+    var reads = 0
+    compared_counted(repo, ids, bodies, mut reads)?
+}
+
+/// The same endpoints, counting the tree objects read to collect them.
+pub fn compared_counted(
+    repo: repository.Repo,
+    ids: List[oid.Oid],
+    bodies: bool,
+    mut reads: int,
+) -> List[List[diff.File]] ! worktree.WorkErrors {
     var trees = List[List[worktree.FlatEntry]]()
-    for id in ids { (mut trees).push(worktree.flatten_tree(repo, id)?) }
+    for id in ids { (mut trees).push(worktree.flatten_tree_counted(repo, id, mut reads)?) }
     var reader = object.reader_batch(repo)
     defer object.release(mut reader)
     var result = List[List[diff.File]]()

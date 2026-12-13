@@ -565,6 +565,16 @@ struct PendingTree { path: List[byte], id: oid.Oid, ancestors: List[oid.Oid] }
 /// Detect cycles and reject .git entries before any consumer can reach disk.
 /// One pack session serves every tree of the walk; one stable sort orders it.
 pub fn flatten_tree(repo: repository.Repo, id: oid.Oid) -> List[FlatEntry] ! WorkErrors {
+    var reads = 0
+    flatten_tree_counted(repo, id, mut reads)?
+}
+
+/// As flatten_tree, adding the number of directory object reads to reads.
+pub fn flatten_tree_counted(
+    repo: repository.Repo,
+    id: oid.Oid,
+    mut reads: int,
+) -> List[FlatEntry] ! WorkErrors {
     let root = tree_id(repo, id)?
     var result = List[FlatEntry](), too_deep = false
     // A diagnostic built in a scratch region below is copied out of it (raised:
@@ -591,6 +601,7 @@ pub fn flatten_tree(repo: repository.Repo, id: oid.Oid) -> List[FlatEntry] ! Wor
                 too_deep = true
                 break
             }
+            reads += 1
             let stored = object.read_with(mut reader, next.id, 1000000000) else |e| match e {
                 invalid => { return invalid },
                 invalid_oid => { return invalid_oid },
