@@ -72,6 +72,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -204,6 +205,20 @@ def judge(row, metric, value, known=None, ceiling=None):
     return True, 'KNOWN-OVER', f'target {NEAR_GIT}, listed {listed}, fails over {limit:.2f}{band}{held}'
 
 
+def work_times(root):
+    times = []
+    for d, dirs, files in os.walk(root):
+        dirs[:] = [x for x in dirs if not (d == str(root) and x == '.git')]
+        times += [os.lstat(os.path.join(d, f)).st_mtime for f in files]
+    return min(times), max(times)
+
+
+def refresh_checkouts(st, git_run):
+    time.sleep(1.2)
+    for c in CHECKOUTS:
+        git_run(['update-index', '-q', '--refresh'], st / c, check=False)
+
+
 def self_check():
     failures = 0
 
@@ -271,6 +286,33 @@ def self_check():
             and judge('r', m, near, listed)[:2] == (True, 'KNOWN-OVER'),
             f'ratio-scale-listed-{m} at {top}: passes up to {t:.2f} times it and fails past it; fails at {floor:.4f} '
             f'and passes above it, the target included')
+    # A clone can finish across a second boundary. Git may then find no
+    # racy entries and leave its index untouched on update-index --refresh.
+    with tempfile.TemporaryDirectory() as tmp:
+        st = Path(tmp)
+        second = int(time.time()) - 5
+        refreshed = []
+
+        def unchanged(args, cwd, check=True):
+            assert args == ['update-index', '-q', '--refresh']
+            refreshed.append(cwd.name)
+
+        for c in CHECKOUTS:
+            root = st / c
+            (root / '.git').mkdir(parents=True)
+            (root / 'file').write_bytes(b'clean')
+            (root / '.git/index').write_bytes(b'unchanged')
+            os.utime(root / 'file', (second - 0.001, second - 0.001))
+            os.utime(root / '.git/index', (second, second))
+        newest = work_times(st / 'warm')[1]
+        before = (st / 'warm/.git/index').stat().st_mtime
+        refresh_checkouts(st, unchanged)
+        say(int(newest) < int(before) and before < newest + 1 and refreshed == list(CHECKOUTS)
+            and all((st / c / '.git/index').stat().st_mtime >= newest + 1
+                    and (st / c / '.git/index').read_bytes() == b'unchanged'
+                    and work_times(st / c)[1] == newest for c in ('warm', 'changed')),
+            'ratio-scale-warm-boundary a no-op refresh across a second boundary leaves a full second of separation')
+
     starts = [node.elts for node in ast.walk(ast.parse(Path(__file__).read_text())) if isinstance(node, ast.List)
               and node.elts and isinstance(node.elts[0], ast.Call) and 'parent' in ast.unparse(node.elts[0])]
     say(starts and all(len(e) > 1 and isinstance(e[1], ast.Constant) and e[1].value == '--evict' for e in starts),
@@ -340,16 +382,7 @@ def measure(a):
     first = git_run(['ls-files'], st / 'changed').stdout.decode().splitlines()[0]
     with open(st / 'changed' / first, 'a') as f:
         f.write('a different first file, longer than the one it replaces\n')
-    time.sleep(1.2)
-    for c in CHECKOUTS:
-        git_run(['update-index', '-q', '--refresh'], st / c, check=False)
-
-    def work_times(root):
-        times = []
-        for d, dirs, files in os.walk(root):
-            dirs[:] = [x for x in dirs if not (d == str(root) and x == '.git')]
-            times += [os.lstat(os.path.join(d, f)).st_mtime for f in files]
-        return min(times), max(times)
+    refresh_checkouts(st, git_run)
 
     oldest, _ = work_times(st / 'cold')
     os.utime(st / 'cold/.git/index', (oldest - 1, oldest - 1))
