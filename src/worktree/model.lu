@@ -585,7 +585,9 @@ pub fn flatten_compared(
         (mut trees).push(take second)
     } else {
         for id in ids {
-            (mut trees).push(flatten_walk(repo, id, mut reads, false, mut roots, List[FlatEntry]())?)
+            (mut trees).push(
+                flatten_walk(repo, id, mut reads, false, mut roots, List[FlatEntry]())?,
+            )
         }
     }
     trees
