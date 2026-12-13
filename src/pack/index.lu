@@ -160,9 +160,12 @@ fn compare_window_name(bytes: List[byte], start: int, raw: List[byte]) -> int {
 /// Fanout-bounded binary search, with a reusable byte-budgeted window cache.
 /// Return on the first equal probe, including when a malformed bucket is not
 /// sorted: preserve the existing lookup behavior, not a new whole-index check.
-fn slot_named_cached_work(index: Index, name: str, mut windows: IndexWindows) -> int ! PackErrors {
+fn slot_named_cached_work(
+    index: Index,
+    raw: List[byte],
+    mut windows: IndexWindows,
+) -> int ! PackErrors {
 
-    let raw = raw_name(name)
     if raw.len != 20 { return -1 }
     let owned = index.fd < 0
     let fd = if owned then fs_open(index.path)? else index.fd
@@ -203,11 +206,18 @@ fn slot_named_cached_work(index: Index, name: str, mut windows: IndexWindows) ->
     -1
 }
 
-fn slot_named_cached(index: Index, name: str, mut windows: IndexWindows) -> int ! PackErrors {
+// Without a held descriptor a subsequent open may see another file at
+// this path. Never retain a window across such opens.
+fn search_index(index: Index, raw: List[byte], mut windows: IndexWindows) -> int ! PackErrors {
+    if index.fd < 0 { return slot_named_work(index, raw, mut windows.reads)? }
+    slot_named_cached_work(index, raw, mut windows)?
+}
+
+fn slot_named_cached(index: Index, raw: List[byte], mut windows: IndexWindows) -> int ! PackErrors {
     var value = -1
     var payload = "", failed = false
     region search {
-        value = slot_named_cached_work(index, name, mut windows) else |e| match e {
+        value = search_index(index, raw, mut windows) else |e| match e {
             Unsupported(message) => {
                 payload = message
                 failed = true
@@ -222,11 +232,9 @@ fn slot_named_cached(index: Index, name: str, mut windows: IndexWindows) -> int 
     value
 }
 
-fn slot_named_work(index: Index, name: str, mut reads: int) -> int ! PackErrors {
-    var slot = -1
-
+fn slot_named_work(index: Index, raw: List[byte], mut reads: int) -> int ! PackErrors {
     var windows = lookup_windows()
-    slot = slot_named_cached(index, name, mut windows)?
+    let slot = slot_named_cached_work(index, raw, mut windows)?
     reads += windows.reads
 
     slot
@@ -241,7 +249,7 @@ fn slot_named_counted(index: Index, name: str, mut reads: int) -> int ! PackErro
     var value = -1
     var payload = "", failed = false
     region lookup {
-        value = slot_named_work(index, name, mut reads) else |e| match e {
+        value = slot_named_work(index, raw_name(name), mut reads) else |e| match e {
             Unsupported(message) => {
                 payload = message
                 failed = true

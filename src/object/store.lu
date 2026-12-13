@@ -324,9 +324,9 @@ fn loose_present(mut r: Reader, id: oid.Oid) -> bool ! StoreErrors {
 pub fn contains(mut r: Reader, id: oid.Oid) -> bool ! StoreErrors {
     if !r.packs.loaded { return has_loaded(r, id)? }
     r.checks += 1
-    let name = oid.hex(id)?
+    oid.validate(id)?
     if id.algorithm != "sha1" { return unsupported_format }
-    let packed = pack.session_contains(mut r.packs, name) else |e| {
+    let packed = pack.session_contains_bytes(mut r.packs, id.bytes) else |e| {
         if loose_present(mut r, id)? { return true }
         match e {
             Unsupported(message) => { return Unsupported(message) },

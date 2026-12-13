@@ -503,8 +503,7 @@ fn unpack(
         // An offset delta's base found by its offset alone: its slot is the
         // one its rebuilt identity names, at that offset, and its CRC is that
         // slot's. An entry no slot names at its offset is refused, as before.
-        let hex = oid.hex(id) else |_| { return Unsupported("pack object identity") }
-        named = slot_named_counted(index, hex, mut windows.reads)?
+        named = slot_named_cached(index, id.bytes, mut windows)?
         if named < 0 || slot_pack_offset(index, named)? != offset {
             return Unsupported("pack OFS_DELTA base boundary")
         }
@@ -1094,13 +1093,6 @@ fn hold_index(mut s: Session, i: int) -> () ! PackErrors {
     s.held += 1
 }
 
-// Once the descriptor budget is exhausted, the next read may open a
-// different file at the same path. Never carry its windows across opens.
-fn session_slot(index: Index, name: str, mut windows: IndexWindows) -> int ! PackErrors {
-    if index.fd < 0 { return slot_named(index, name)? }
-    slot_named_cached(index, name, mut windows)?
-}
-
 fn load_session(mut s: Session) -> () ! PackErrors {
     for path in indexes(s.gitdir)? {
         var index = load_read_index(path)?
@@ -1207,12 +1199,13 @@ pub fn session_cached(mut s: Session, name: str, cap: int) -> Body ! PackErrors 
     // A read's diagnostic is built in candidate: it is copied out and raised
     // once the region is freed.
     var error_payload = "", failed = false
+    let raw = raw_name(name)
     // Most recently answering pack first, as Git tries its packs: a walk or a
     // batch reads runs of objects from a few packs.
     for k in 0..s.order.len {
         let i = s.order[k]
         hold_index(mut s, i)?
-        let slot = session_slot(s.indexes[i], name, mut s.windows)?
+        let slot = slot_named_cached(s.indexes[i], raw, mut s.windows)?
         if slot < 0 { continue }
         var result = Body { kind: "", data: List[byte]() }
         region candidate {
@@ -1308,11 +1301,17 @@ pub fn session_holds_counted(s: Session, name: str, mut reads: int) -> bool ! Pa
 /// held index descriptors and pack order (hold_index, Session.order). No index
 /// is loaded here, so callers may use this inside a region.
 pub fn session_contains(mut s: Session, name: str) -> bool ! PackErrors {
+    session_contains_bytes(mut s, raw_name(name))?
+}
+
+/// session_contains for a SHA-1 digest already in its 20-byte index form.
+/// Other widths never match.
+pub fn session_contains_bytes(mut s: Session, raw: List[byte]) -> bool ! PackErrors {
     if !s.loaded { return false }
     for k in 0..s.order.len {
         let i = s.order[k]
         hold_index(mut s, i)?
-        if session_slot(s.indexes[i], name, mut s.windows)? >= 0 {
+        if slot_named_cached(s.indexes[i], raw, mut s.windows)? >= 0 {
             var j = k
             while j > 0 {
                 s.order[j] = s.order[j - 1]
@@ -1497,12 +1496,13 @@ pub fn session_read(mut s: Session, name: str, cap: int) -> Body ! PackErrors {
     // A read's diagnostic is built in candidate: it is copied out and raised
     // once the region is freed.
     var error_payload = "", failed = false
+    let raw = raw_name(name)
     // Most recently answering pack first, as Git tries its packs: a walk or a
     // batch reads runs of objects from a few packs.
     for k in 0..s.order.len {
         let i = s.order[k]
         hold_index(mut s, i)?
-        let slot = session_slot(s.indexes[i], name, mut s.windows)?
+        let slot = slot_named_cached(s.indexes[i], raw, mut s.windows)?
         if slot < 0 { continue }
         var result = Body { kind: "", data: List[byte]() }
         region candidate {
