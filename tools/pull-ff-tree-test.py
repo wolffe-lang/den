@@ -46,26 +46,45 @@ def main():
         run(work, git, 'fast-import', '--quiet', data=stream)
         right = run(work, git, 'rev-parse', 'main').strip()
         left = run(work, git, 'rev-parse', 'main~20').strip()
-        sides = []
-        for rev in (left, right):
-            files = {}
-            for record in run(work, git, 'ls-tree', '-rzl', rev).split(b'\0')[:-1]:
-                meta, path = record.split(b'\t', 1)
-                mode, _, oid, size = meta.split()
-                files[path] = (int(mode, 8), oid, int(size))
-            assert len(files) == 12000
-            sides.append(files)
-        expected = bytearray()
-        for side, other in (sides, sides[::-1]):
-            for path, (mode, oid, size) in side.items():
-                n = size if side[path] != other.get(path) else 0
-                expected.extend(b'%d %s %d %s\0' % (mode, oid, n, path))
-            expected.extend(b'\0')
-        p = subprocess.run([probe, 'endpoints', left, right], cwd=work, capture_output=True, timeout=180)
+        def endpoints(left, right, count):
+            sides = []
+            for rev in (left, right):
+                files = {}
+                for record in run(work, git, 'ls-tree', '-rzl', rev).split(b'\0')[:-1]:
+                    meta, path = record.split(b'\t', 1)
+                    mode, _, oid, size = meta.split()
+                    files[path] = (int(mode, 8), oid, int(size))
+                assert len(files) == count
+                sides.append(files)
+            expected = bytearray()
+            for side, other in (sides, sides[::-1]):
+                for path, (mode, oid, size) in side.items():
+                    n = size if side[path] != other.get(path) else 0
+                    expected.extend(b'%d %s %d %s\0' % (mode, oid, n, path))
+                expected.extend(b'\0')
+            result = subprocess.run([probe, 'endpoints', left, right], cwd=work, capture_output=True, timeout=180)
+            return result, expected
+
+        p, expected = endpoints(left, right, 12000)
         row('pull-ff-tree-reads', p.returncode == 0 and p.stderr == b'reads=5302\n',
             f'exit={p.returncode} {p.stderr[-200:]!r} expected 5001 old plus 301 new')
-        row('pull-ff-endpoints', p.returncode == 0 and p.stdout == expected,
-            f'{len(p.stdout)}/{len(expected)} bytes: modes, ids, body lengths and raw paths')
+        # Identical subtrees under adjacent names. Directory order treats
+        # the slash as part of the name. A renamed directory must not reuse
+        # the old prefix, even when its object id did not change. Keep the
+        # raw byte name in the tree only, never on the filesystem.
+        blob = run(work, git, 'hash-object', '-w', '--stdin', data=b'contents').strip()
+        subtree = run(work, git, 'mktree', data=b'100755 blob ' + blob + b'\tx\n').strip()
+
+        def root_with(name):
+            records = [b'040000 tree ' + subtree + b'\t' + path + b'\0'
+                       for path in [b'a', b'a.b', b'ab', b'\xff', name]]
+            return run(work, git, 'mktree', '-z', data=b''.join(records)).strip()
+
+        raw, raw_expected = endpoints(root_with(b'old'), root_with(b'new'), 5)
+        row('pull-ff-endpoints', p.returncode == raw.returncode == 0 and p.stdout == expected
+            and raw.stdout == raw_expected,
+            f'{len(p.stdout)}/{len(expected)} bytes: modes, ids, body lengths and raw paths; '
+            f'prefixes={raw.stdout == raw_expected}')
         run(work, git, 'reset', '--hard', '-q', left)
         seed = base / 'seed'
         run(base, git, 'clone', '-q', work.as_uri(), seed)
