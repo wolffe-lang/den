@@ -20,6 +20,18 @@ fn owned_index(value: index.Index) -> index.Index {
 /// Refresh only content-equal entries from caller-owned filesystem observations.
 /// Preserves extensions and dirty/flagged entries; caller owns index publication.
 pub fn refresh_index(mut value: index.Index, files: List[worktree.FileState]) -> () ! CommitErrors {
+    let _ = refresh_observed(mut value, files, false)?
+}
+
+// A stat-trusting scan supplies an empty record for an unread match. For
+// a racy match which was read and found dirty, remember the index position:
+// moving the index time forward must not turn it into an unread match later.
+fn refresh_observed(
+    mut value: index.Index,
+    files: List[worktree.FileState],
+    observed: bool,
+) -> List[int] ! CommitErrors {
+    var racy = List[int]()
     let entries = owned_entries(value.entries)
     var disk = 0
     for pos in 0..entries.len {
@@ -34,9 +46,12 @@ pub fn refresh_index(mut value: index.Index, files: List[worktree.FileState]) ->
             disk += 1
         }
         if disk == files.len || compare_path(files[disk].path, entries[pos].path) != 0 { continue }
-        // A changed unstaged entry must retain its cached stat words. A clean
-        // entry gets this worktree's own held-file/lstat metadata, not a seed's.
-        if files[disk].mode != entries[pos].stat[6] || !oid.equal(files[disk].id, entries[pos].id) {
+        if observed && files[disk].stat.len == 0 { continue }
+        if files[disk].mode != entries[pos].stat[6] { continue }
+        if !oid.equal(files[disk].id, entries[pos].id) {
+            if observed && worktree.stat_matches(entries[pos], files[disk].stat, files[disk].mode) {
+                (mut racy).push(pos)
+            }
             continue
         }
         let path = owned(entries[pos].path)
@@ -61,6 +76,7 @@ pub fn refresh_index(mut value: index.Index, files: List[worktree.FileState]) ->
         refreshed.stat[6] = mode
         value.entries[pos] = refreshed
     }
+    racy
 }
 
 fn preview_all(
@@ -113,6 +129,8 @@ fn prepare_commit_index(
     trees: index.TreeAssembly,
     fail: str,
     install_now: bool,
+    original: index.Index,
+    racy: List[int],
 ) -> () ! CommitErrors {
     let entries = owned_entries(tx.value.entries)
     // Each staged object is only checked to exist, as Git checks it (contract
@@ -137,6 +155,18 @@ fn prepare_commit_index(
         if !oid.equal(written, tree.id) { return bad_oid }
     }
     install_cache(mut tx.value, trees.cache)
+    if racy.len > 0 {
+        // Git keeps an otherwise unchanged index (including its old time).
+        // When writing a new index it zeroes the cached size of each such
+        // entry so subsequent status sees the edit. Only the exceptional
+        // racy-dirty path needs the byte comparison.
+        if fail == "" &&
+            compare_path(index.serialize_for_write(tx.value)?, index.serialize(original)?) == 0 {
+            index.abort(mut tx)
+            return
+        }
+        for pos in racy { tx.value.entries[pos].stat[9] = 0 }
+    }
     if fail == "index-write" {
         index.prepare_injected(mut tx, "write")?
     } else if fail == "index-sync" {

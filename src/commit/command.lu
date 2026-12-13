@@ -74,10 +74,21 @@ fn commit_status(snapshot: worktree.Snapshot, hints: bool) -> List[byte] ! Commi
 
 fn diagnostic_snapshot(
     snapshot: worktree.Snapshot,
+    written: List[int],
     mut warnings: List[str],
 ) -> worktree.Snapshot ! CommitErrors {
     let settings = worktree.status_options(snapshot.context)?
     let value = owned_index(snapshot.index)
+    if written.len > 0 {
+        return worktree.scan_commit_at(
+            snapshot.context,
+            value,
+            settings.untracked != "no",
+            true,
+            written,
+            mut warnings,
+        )?
+    }
     worktree.scan_index_with_warnings(
         snapshot.context,
         value,
@@ -90,8 +101,12 @@ fn emit_warnings(warnings: List[str]) {
     for warning in warnings { eprint(warning) }
 }
 
-fn nothing(snapshot: worktree.Snapshot, mut warnings: List[str]) -> int ! CommitErrors {
-    let visible = diagnostic_snapshot(snapshot, mut warnings)?
+fn nothing(
+    snapshot: worktree.Snapshot,
+    written: List[int],
+    mut warnings: List[str],
+) -> int ! CommitErrors {
+    let visible = diagnostic_snapshot(snapshot, written, mut warnings)?
     emit_warnings(warnings)
     output(commit_status(visible, true)?)?
     1
@@ -101,6 +116,7 @@ fn editor_message(
     raw: List[byte],
     snapshot: worktree.Snapshot,
     marker: str,
+    written: List[int],
     mut warnings: List[str],
 ) -> List[byte] ! CommitErrors {
     var out = owned(raw)
@@ -111,7 +127,7 @@ fn editor_message(
         "{marker} Please enter the commit message for your changes. Lines starting\n{marker} with '{marker}' will be ignored, and an empty message aborts the commit.\n{marker}\n".
             bytes(),
     )
-    let visible = diagnostic_snapshot(snapshot, mut warnings)?
+    let visible = diagnostic_snapshot(snapshot, written, mut warnings)?
     let status = commit_status(visible, false)?
     var pos = 0
     while pos < status.len {
@@ -259,18 +275,22 @@ fn dispatch(
     var tx = index.begin(ctx.repo, 1000000000, worktree.index_version(ctx)?)?
     defer index.abort(mut tx)
     var warnings = List[str]()
-    let selective = value.quiet &&
-        value.messages.len > 0 &&
-        !edited &&
-        !value.all &&
+    let ordinary = !value.all &&
         !value.amend &&
         !merging &&
         !reverting &&
         !picking &&
         !fast_revert &&
-        replay_action == "" &&
+        replay_action == ""
+    let selective = ordinary &&
+        value.quiet &&
+        value.messages.len > 0 &&
+        !edited &&
         previous.len == 1
-    var snapshot = worktree.scan_commit(ctx, tx.value, false, !selective, mut warnings)?
+    // The diagnostic pass must judge against the same index, not the one
+    // installed between observing the worktree and checking committability.
+    let written = if ordinary then worktree.index_written(ctx) else List[int]()
+    var snapshot = worktree.scan_commit_at(ctx, tx.value, false, !selective, written, mut warnings)?
     if snapshot.head.reference != expected.reference { return Fatal("HEAD changed during commit") }
     var baseline = List[worktree.FlatEntry]()
     if value.amend {
@@ -296,9 +316,9 @@ fn dispatch(
             return Fatal("HEAD changed during commit")
         }
     }
-    refresh_index(mut tx.value, snapshot.files)?
+    let racy = refresh_observed(mut tx.value, snapshot.files, written.len > 0)?
     let trees = index.build_trees(tx.value)?
-    prepare_commit_index(ctx, mut tx, trees, fail, !value.all)?
+    prepare_commit_index(ctx, mut tx, trees, fail, !value.all, snapshot.index, racy)?
     var raw = List[byte]()
     if value.from_file {
         raw = commit_format.file_message(message_input(value.file)?)?
@@ -334,7 +354,7 @@ fn dispatch(
         )
     if direct_revert {} else if edited {
         let marker = commit_format.comment_marker(file_body, comment)?
-        save_edit_message(ctx, editor_message(file_body, snapshot, marker, mut warnings)?)?
+        save_edit_message(ctx, editor_message(file_body, snapshot, marker, written, mut warnings)?)?
     } else {
         save_edit_message(ctx, file_body)?
     }
@@ -359,7 +379,7 @@ fn dispatch(
             )
         }
     } else if !merging && !value.allow_empty && oid.equal(trees.root, old_tree) {
-        return nothing(snapshot, mut warnings)?
+        return nothing(snapshot, written, mut warnings)?
     }
     let (chosen_author, chosen_repaired) = commit_author(ctx, value, previous)?
     var author = chosen_author, repaired_author = chosen_repaired
