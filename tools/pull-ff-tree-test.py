@@ -46,6 +46,7 @@ def main():
         run(work, git, 'fast-import', '--quiet', data=stream)
         right = run(work, git, 'rev-parse', 'main').strip()
         left = run(work, git, 'rev-parse', 'main~20').strip()
+
         def endpoints(left, right, count):
             sides = []
             for rev in (left, right):
