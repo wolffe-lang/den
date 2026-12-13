@@ -1,9 +1,7 @@
-// Reuse on one pack (den#265): which entries of a repository's one pack repack
-// copies instead of encoding, and the copy. A copied entry's bytes are the
-// pack's, checked against its index CRC as they are read; only an offset
-// delta's distance to its base is rewritten, for its new place.
+// Copy stored entries directly into the new pack. Check each source CRC
+// over the original bytes; rewrite only an offset delta's base distance.
 
-/// Entries copied from one pack into a new pack, ahead of the encoded ones:
+/// Entries copied from source packs into a new pack, ahead of the encoded ones:
 /// each one's name, offset in the new pack and CRC, and the copied objects'
 /// total length.
 pub struct Copied {
@@ -23,10 +21,11 @@ pub fn no_copy() -> Copied {
     }
 }
 
-/// What repack copies from a repository's one pack: that pack's index, its
-/// rows (inspect's, in pack order) and the planned rows (reuse_plan's).
+/// Inspected rows in source order, then physical order. sources[i] names
+/// the index for rows[i]. plan lists row numbers in output order.
 pub struct Reuse {
-    idx: str,
+    indexes: List[str],
+    sources: List[int],
     rows: List[PackedEntry],
     plan: List[int],
 }
@@ -34,7 +33,8 @@ pub struct Reuse {
 /// Nothing to copy.
 pub fn no_reuse() -> Reuse {
     Reuse {
-        idx: "",
+        indexes: List[str](),
+        sources: List[int](),
         rows: List[PackedEntry](),
         plan: List[int](),
     }
@@ -84,80 +84,118 @@ pub fn reuse_plan(
     out
 }
 
-/// Copy the planned rows of reuse's pack onto the end of out, the new pack's
-/// bytes so far, in pack order. out's capacity is grown once to hold every
-/// planned entry first, so the copy keeps nothing beside the pack it writes:
-/// an entry's distance to its base only shrinks when entries between them
-/// are not copied. Each entry is read in windows of at most 1 MiB; its CRC
-/// over the bytes read must be the index's, or the copy refuses (pack reuse
-/// entry CRC). An offset delta's distance is rewritten for its new offset;
-/// every other byte is the pack's.
+// Read each contributing index once, even when the output order alternates
+// between packs. The CRC table is indexed by physical row, not by offset:
+// different packs reuse the same offsets.
+fn source_crcs(reuse: Reuse) -> List[int] ! PackErrors {
+    var crcs = List[int]()
+    for _ in reuse.rows { (mut crcs).push(-1) }
+    for i in reuse.plan { crcs[i] = 0 }
+    var i = 0
+    while i < reuse.rows.len {
+        if crcs[i] < 0 { i += 1; continue }
+        let source = reuse.sources[i], path = reuse.indexes[source]
+        let idx = fs_open(path)?
+        defer fs_close(idx) else |_| {}
+        let index = load_index_at(path, idx)?
+        let fd = open_pack("{path[0..path.len - 4]}.pack")?
+        defer fs_close(fd) else |_| {}
+        let end = structure(fd, index, true)? - 20
+        while i < reuse.rows.len && reuse.sources[i] == source {
+            if crcs[i] >= 0 {
+                let offset = reuse.rows[i].offset, slot = slot_at(index, offset)
+                if slot < 0 || next_offset(index, offset, end) - offset != reuse.rows[i].stored {
+                    return Unsupported("pack reuse entry")
+                }
+                crcs[i] = slot_crc(index, slot)?
+            }
+            i += 1
+        }
+    }
+    crcs
+}
+
+/// Reserve once for all sources. A moved OFS base can now be farther away:
+/// four bytes suffice for any distance in a pack within the writer's limit.
 pub fn reuse_copy(mut out: List[byte], reuse: Reuse) -> Copied ! PackErrors {
-    let index = load_index(reuse.idx)?
-    let fd = open_pack("{reuse.idx[0..reuse.idx.len - 4]}.pack")?
-    defer fs_close(fd) else |_| {}
-    let end = structure(fd, index, true)? - 20
-    var spans = 0
+    var spans = 0, extra = 0
     for i in reuse.plan {
-        let offset = reuse.rows[i].offset
-        if slot_at(index, offset) < 0 { return Unsupported("pack reuse entry") }
-        spans += next_offset(index, offset, end) - offset
+        spans += reuse.rows[i].stored
+        if reuse.rows[i].depth > 0 { extra += 3 }
     }
     check_output(out.len, spans)?
-    (mut out).reserve(out.len + spans)
-    var copied = no_copy(), moved = Map[int, int]()
-    for i in reuse.plan {
-        let offset = reuse.rows[i].offset
-        let slot = slot_at(index, offset)
-        let span = next_offset(index, offset, end) - offset
-        let at = out.len
-        moved[offset] = at
-        check_output(at, span + 8)?
-        var source = 0, written = 0, pos = 0, missing_base = false, short_header = false
-        while pos < span {
-            region window {
-                let want = if span - pos > 1048576 then 1048576 else span - pos
-                let bytes = read_window(fd, offset + pos, want)?
-                source = crc_part(source, bytes, 0, bytes.len)
-                var from = 0
-                if pos == 0 {
-                    // The entry header: type and size, then an offset delta's
-                    // distance to its base, which moves with the copy.
-                    var p = 1, b = bytes[0] as int
-                    while b >= 128 && p < bytes.len {
-                        b = bytes[p] as int
-                        p += 1
-                    }
-                    if bytes[0] as int >> 4 & 7 == 6 {
-                        if p >= bytes.len { short_header = true; break }
-                        var c = bytes[p] as int, distance = c & 127, q = p + 1
-                        while c >= 128 && q < bytes.len {
-                            c = bytes[q] as int
-                            distance = (distance + 1) * 128 + (c & 127)
-                            q += 1
-                        }
-                        let base = moved[offset - distance] else -1
-                        if base < 0 { missing_base = true; break }
-                        var head = List[byte]()
-                        for k in 0..p { (mut head).push(bytes[k]) }
-                        for x in offset_bytes(at - base) { (mut head).push(x) }
-                        for x in head { (mut out).push(x) }
-                        written = crc_part(written, head, 0, head.len)
-                        from = q
-                    }
-                }
-                for k in from..bytes.len { (mut out).push(bytes[k]) }
-                written = crc_part(written, bytes, from, bytes.len)
-                pos += bytes.len
-            }
+    let capacity = out.len + spans + extra + 20
+    (mut out).reserve(if capacity > 134217728 then 134217728 else capacity)
+    let crcs = source_crcs(reuse)?
+    var copied = no_copy(), moved = Map[str, int](), pos = 0
+    while pos < reuse.plan.len {
+        let source = reuse.sources[reuse.plan[pos]], path = reuse.indexes[source]
+        let fd = open_pack("{path[0..path.len - 4]}.pack")?
+        defer fs_close(fd) else |_| {}
+        while pos < reuse.plan.len && reuse.sources[reuse.plan[pos]] == source {
+            let i = reuse.plan[pos]
+            let at = out.len
+            let crc = copy_entry(mut out, fd, reuse.rows[i], moved, crcs[i])?
+            moved[reuse.rows[i].name] = at
+            (mut copied.names).push(copy reuse.rows[i].name)
+            (mut copied.offsets).push(at)
+            (mut copied.crcs).push(crc)
+            copied.length += reuse.rows[i].length
+            pos += 1
         }
-        if short_header { return Unsupported("pack entry header") }
-        if missing_base { return Unsupported("pack reuse delta base") }
-        if source != slot_crc(index, slot)? { return Unsupported("pack reuse entry CRC") }
-        (mut copied.names).push(copy reuse.rows[i].name)
-        (mut copied.offsets).push(at)
-        (mut copied.crcs).push(written)
-        copied.length += reuse.rows[i].length
     }
     copied
+}
+
+fn copy_entry(
+    mut out: List[byte],
+    fd: int,
+    row: PackedEntry,
+    moved: Map[str, int],
+    crc: int,
+) -> int ! PackErrors {
+    let offset = row.offset, span = row.stored, at = out.len
+    check_output(at, span + 8)?
+    var source = 0, written = 0, pos = 0, missing_base = false, short_header = false
+    while pos < span {
+        region window {
+            let want = if span - pos > 1048576 then 1048576 else span - pos
+            let bytes = read_window(fd, offset + pos, want)?
+            source = crc_part(source, bytes, 0, bytes.len)
+            var from = 0
+            if pos == 0 {
+                // The entry header: type and size, then an offset delta's
+                // distance to its base, which moves with the copy.
+                var p = 1, b = bytes[0] as int
+                while b >= 128 && p < bytes.len {
+                    b = bytes[p] as int
+                    p += 1
+                }
+                if bytes[0] as int >> 4 & 7 == 6 {
+                    if p >= bytes.len { short_header = true; break }
+                    var c = bytes[p] as int, distance = c & 127, q = p + 1
+                    while c >= 128 && q < bytes.len {
+                        c = bytes[q] as int
+                        distance = (distance + 1) * 128 + (c & 127)
+                        q += 1
+                    }
+                    let base = moved[row.base] else -1
+                    if base < 0 || distance <= 0 || distance > offset - 12 { missing_base = true; break }
+                    var head = List[byte]()
+                    for k in 0..p { (mut head).push(bytes[k]) }
+                    for x in offset_bytes(at - base) { (mut head).push(x) }
+                    for x in head { (mut out).push(x) }
+                    written = crc_part(written, head, 0, head.len)
+                    from = q
+                }
+            }
+            for k in from..bytes.len { (mut out).push(bytes[k]) }
+            written = crc_part(written, bytes, from, bytes.len)
+            pos += bytes.len
+        }
+    }
+    if short_header { return Unsupported("pack entry header") }
+    if missing_base { return Unsupported("pack reuse delta base") }
+    if source != crc { return Unsupported("pack reuse entry CRC") }
+    written
 }
