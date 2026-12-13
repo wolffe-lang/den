@@ -93,7 +93,7 @@ def observe(repo, tool, log=None, library=None):
     p = subprocess.run([tool, *COMMAND], cwd=repo, env=env, capture_output=True,
                        pass_fds=(log.fileno(),) if log else ())
     state = dict(status=p.returncode, stdout=p.stdout, stderr=p.stderr,
-                 head=git(repo, 'rev-parse', 'HEAD', 'HEAD^{tree}'),
+                 head=git(repo, 'rev-parse', 'HEAD'), commit=git(repo, 'cat-file', 'commit', 'HEAD'),
                  locks=sorted(str(f.relative_to(repo)) for f in (repo / '.git').rglob('*.lock')))
     for name in ['HEAD', 'refs/heads/main', 'index', 'COMMIT_EDITMSG', 'logs/HEAD', 'logs/refs/heads/main']:
         state[name] = hashlib.sha256((repo / '.git' / name).read_bytes()).hexdigest()
