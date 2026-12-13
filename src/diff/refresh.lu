@@ -143,7 +143,7 @@ fn refresh_known(
                 }
                 if file.mode != prior.stat[6] || !oid.equal(file.id, prior.id) { continue }
                 let fresh = fresh_stat(file, prior)?
-                if stat_differs(fresh, prior) {
+                if at < 256 && stat_differs(fresh, prior) {
                     // A selected stat-only path triggers update-index --refresh for
                     // all unchanged entries, not only the selected pathspec subset.
                     if selected(prior.path, specs)? { triggered = true }
