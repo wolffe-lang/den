@@ -1087,6 +1087,13 @@ fn hold_index(mut s: Session, i: int) -> () ! PackErrors {
     s.held += 1
 }
 
+// Once the descriptor budget is exhausted, the next read may open a
+// different file at the same path. Never carry its windows across opens.
+fn session_slot(index: Index, name: str, mut windows: IndexWindows) -> int ! PackErrors {
+    if index.fd < 0 { return slot_named(index, name)? }
+    slot_named_cached(index, name, mut windows)?
+}
+
 fn load_session(mut s: Session) -> () ! PackErrors {
     for path in indexes(s.gitdir)? {
         var index = load_read_index(path)?
@@ -1196,7 +1203,7 @@ pub fn session_cached(mut s: Session, name: str, cap: int) -> Body ! PackErrors 
     for k in 0..s.order.len {
         let i = s.order[k]
         hold_index(mut s, i)?
-        let slot = slot_named_cached(s.indexes[i], name, mut s.windows)?
+        let slot = session_slot(s.indexes[i], name, mut s.windows)?
         if slot < 0 { continue }
         var result = Body { kind: "", data: List[byte]() }
         region candidate {
@@ -1289,7 +1296,7 @@ pub fn session_contains(mut s: Session, name: str) -> bool ! PackErrors {
     for k in 0..s.order.len {
         let i = s.order[k]
         hold_index(mut s, i)?
-        if slot_named_cached(s.indexes[i], name, mut s.windows)? >= 0 {
+        if session_slot(s.indexes[i], name, mut s.windows)? >= 0 {
             var j = k
             while j > 0 {
                 s.order[j] = s.order[j - 1]
@@ -1352,6 +1359,8 @@ pub fn session_release(mut s: Session) {
             s.mine[i] = false
         }
     }
+    // Reopening the same path may yield a different file.
+    for i in 0..s.windows.files.len { s.windows.files[i] = -1 }
     s.held = 0
 }
 
@@ -1475,7 +1484,7 @@ pub fn session_read(mut s: Session, name: str, cap: int) -> Body ! PackErrors {
     for k in 0..s.order.len {
         let i = s.order[k]
         hold_index(mut s, i)?
-        let slot = slot_named_cached(s.indexes[i], name, mut s.windows)?
+        let slot = session_slot(s.indexes[i], name, mut s.windows)?
         if slot < 0 { continue }
         var result = Body { kind: "", data: List[byte]() }
         region candidate {
