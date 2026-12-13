@@ -22,6 +22,7 @@ for tier in native release; do
     # A command's transaction keeps the index it already read when the file's
     # bytes are unchanged under the lock (den#193, the index parsed once).
     tools/env python3 -I tools/index-once-test.py --tier "$tier"
+    tools/env python3 -I tools/presence-work-test.py --tier "$tier"
 done
 for part in format flags trees malformed stat; do
     "$WOLF" conform-run "src/index_checked_$part.lu" --checked --json > "target/index-checked-$part.json"

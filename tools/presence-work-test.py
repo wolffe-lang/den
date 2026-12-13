@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Pack membership on the same one-pack checkout as ratio-write-tree.
+
+Count actual window fills (including short reads) and loose existence probes.
+The cache is per reader, never per pack. Each repeated call runs inside a
+fresh reclaiming region. These rows do not judge elapsed time.
+"""
+import argparse
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--tier', choices=['native', 'release'], required=True)
+    args = parser.parse_args()
+    probe = ROOT / 'target' / args.tier / 'index-client'
+    git = os.environ['DEN_GIT']
+    history = runpy.run_path(str(ROOT / 'tools/pull-scale-test.py'))['import_stream']
+    rows = []
+
+    def row(name, ok, detail):
+        print('PASS' if ok else 'FAIL', name, detail, flush=True)
+        rows.append(ok)
+
+    with tempfile.TemporaryDirectory(dir=ROOT / 'target') as tmp:
+        base = Path(tmp)
+        repo = base / 'work'
+        objects = repo / '.git' / 'objects'
+
+        def run(*argv, data=None, cwd=repo):
+            p = subprocess.run(argv, input=data, cwd=cwd, capture_output=True, timeout=180)
+            assert p.returncode == 0, (argv, p.returncode, p.stderr[-500:])
+            return p.stdout.decode().strip()
+
+        def g(*argv, **kwargs):
+            return run(git, '-c', 'pack.threads=2', *argv, **kwargs)
+
+        def counts(command, *argv):
+            line = run(probe, command, repo / '.git', *argv)
+            print(command, line, flush=True)
+            fields = dict(word.split('=') for word in line.split())
+            return {k: int(v) if k != 'root' else v for k, v in fields.items()}
+
+        origin = base / 'origin.git'
+        g('init', '--bare', '-q', '-b', 'main', origin, cwd=base)
+        g('fast-import', '--quiet', data=history(12000, 5000, 'main'), cwd=origin)
+        g('clone', '--no-local', '-q', origin, repo, cwd=base)
+        assert len(list((objects / 'pack').glob('*.idx'))) == 1
+        assert 'in-pack: 71991\n' in g('count-objects', '-v') + '\n'
+        files = g('ls-files', '-s').splitlines()
+        assert len(files) == 12000
+        names = [line.split()[1] for line in files[:8]]
+        one = counts('presence-work', '1', names[0])
+        repeated = counts('presence-work', '128', *names)
+        assert one['checks'] == one['hits'] == 1 and repeated['checks'] == repeated['hits'] == 1024
+        row('presence-windows', 0 < one['reads'] <= 6 and 0 < repeated['reads'] <= 80,
+            f"one={one['reads']} batch={repeated['reads']} checks=1024")
+        row('presence-loose', one['loose'] == repeated['loose'] == 0,
+            f"one={one['loose']} batch={repeated['loose']}")
+        first = files[0].split()[-1]
+        with (repo / first).open('a') as f:
+            f.write('a different first file, longer than the one it replaces\n')
+        g('add', first)
+        loose = g('rev-parse', ':' + first)
+        miss = '0' * 40
+        fallback = counts('presence-work', '1', loose, miss)
+        row('presence-fallback', fallback['hits'] == 1 and fallback['checks'] == fallback['loose'] == 2,
+            fallback)
+        tree = counts('tree-work')
+        # Force Git to build its own trees, not reuse the cache tree den wrote.
+        g('read-tree', 'HEAD')
+        g('add', first)
+        root = g('write-tree')
+        row('tree-identity', tree['root'] == root and tree['checks'] == 17001, root)
+        # 12,000 staged blobs and 5,001 trees. Only one blob and its three
+        # ancestor trees aren't packed. 1,407 pages cover the packed names.
+        row('tree-loose', tree['loose'] == 4, tree['loose'])
+        row('tree-windows', 0 < tree['reads'] <= 1600, tree['reads'])
+        row('tree-window-space', 0 < tree['reserved'] <= 2 * 1024 * 1024, tree['reserved'])
+    print(f'presence-work: {len(rows)} rows, {rows.count(False)} failures; zero skips', flush=True)
+    return int(not all(rows))
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
