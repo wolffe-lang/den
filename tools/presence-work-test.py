@@ -82,7 +82,7 @@ def main():
         root = g('write-tree')
         row('tree-identity', tree['root'] == root and tree['checks'] == 17001, root)
         # 12,000 staged blobs and 5,001 trees. Only one blob and its three
-        # ancestor trees aren't packed. 1,407 pages cover the packed names.
+        # ancestor trees aren't packed. 1,440 pages cover the packed names.
         row('tree-loose', tree['loose'] == 4, tree['loose'])
         row('tree-windows', 0 < tree['reads'] <= 1600, tree['reads'])
         row('tree-window-space', 0 < tree['reserved'] <= 2 * 1024 * 1024, tree['reserved'])

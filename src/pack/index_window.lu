@@ -1,15 +1,13 @@
-// Bounded positional windows for pack-index fields. A budget selects what is
-// cached, never which indexes are accepted. Two buffers of span bytes are
-// reused; a miss's input buffer lives only in fill's region. A scan reads
-// 64-KiB windows; a name lookup compares a few names of one fanout bucket in
-// each index it tries, so its windows are small: a probe reads and copies
-// about what it compares, not 64 KiB per index.
+// The read budget determines what can be retained, never what can be read.
+// Scans reuse two 64-KiB windows. A batch starts with two 1-KiB windows,
+// promoting to name-aligned pages only after sustained lookup traffic.
 struct IndexWindows {
     files: List[int],
     starts: List[int],
     data: List[List[byte]],
     allocated: List[int],
     next: int,
+    batch: bool,
     pages: List[byte],
     locations: List[int],
     reads: int,
@@ -21,6 +19,12 @@ struct IndexWindows {
 fn index_windows() -> IndexWindows { sized_windows(65536) }
 
 fn lookup_windows() -> IndexWindows { sized_windows(1024) }
+
+fn batch_windows() -> IndexWindows {
+    var windows = lookup_windows()
+    windows.batch = true
+    windows
+}
 
 fn sized_windows(span: int) -> IndexWindows {
     var data = List[List[byte]]()
@@ -34,6 +38,7 @@ fn sized_windows(span: int) -> IndexWindows {
         data: data,
         allocated: [0, 0],
         next: 0,
+        batch: false,
         pages: List[byte](),
         locations: List[int](),
         reads: 0,
@@ -49,15 +54,13 @@ fn sized_windows(span: int) -> IndexWindows {
 // no list allocated in a per-object region can escape into the session.
 fn batch_slots() -> int { 1536 }
 
-fn batch_byte(
-    fd: int,
-    size: int,
-    file: int,
-    mut windows: IndexWindows,
-    start: int,
-    pos: int,
-) -> int ! PackErrors {
-    let span = windows.span
+// One probe touches just one page: 50 whole SHA-1 names, never a CRC,
+// offset or trailer. A collision can only evict, not give another file's name.
+fn batch_name(index: Index, mid: int, mut windows: IndexWindows) -> int ! PackErrors {
+    let span = 1000
+    let page = mid / 50
+    let start = 1032 + span * page
+    let file = index.number
     if windows.locations.len == 0 {
         (mut windows.pages).reserve(batch_slots() * span)
         windows.reserved += batch_slots() * span
@@ -72,7 +75,7 @@ fn batch_byte(
         windows.files[0] = -1
         windows.files[1] = -1
     }
-    let slot = (start / span + file * 277) % batch_slots()
+    let slot = (page + file * 277) % batch_slots()
     if windows.locations[slot] < 0 {
         windows.locations[slot] = windows.pages.len
         for _ in 0..span { (mut windows.pages).push(0 as byte) }
@@ -80,11 +83,12 @@ fn batch_byte(
     let at = windows.locations[slot]
     if windows.files[slot] != file || windows.starts[slot] != start {
         windows.files[slot] = -1
-        let wanted = if size - start > span then span else size - start
+        let remaining = 1032 + index.count * 20 - start
+        let wanted = if remaining > span then span else remaining
         var done = 0
         while done < wanted {
             region fill {
-                let bytes = read_window(fd, start + done, wanted - done)?
+                let bytes = read_window(index.fd, start + done, wanted - done)?
                 windows.reads += 1
                 windows.bytes_read += bytes.len
                 for b in bytes {
@@ -96,7 +100,7 @@ fn batch_byte(
         windows.starts[slot] = start
         windows.files[slot] = file
     }
-    windows.pages[at + pos - start] as int
+    at + 20 * (mid % 50)
 }
 
 // file is a command-local index identity, not an fd (the OS can reuse an fd).
@@ -110,9 +114,6 @@ fn index_byte(
 ) -> int ! PackErrors {
     if pos < 0 || pos >= size { return Unsupported("pack index truncated") }
     let start = pos - pos % windows.span
-    if file > 0 && windows.reads >= 32 {
-        return batch_byte(fd, size, file, mut windows, start, pos)?
-    }
     var slot = -1
     for i in 0..2 {
         if windows.files[i] == file && windows.starts[i] == start { slot = i; break }

@@ -149,6 +149,14 @@ fn slot_crc(index: Index, slot: int) -> int ! PackErrors {
     value
 }
 
+fn compare_window_name(bytes: List[byte], start: int, raw: List[byte]) -> int {
+    for k in 0..20 {
+        let a = bytes[start + k] as int, b = raw[k] as int
+        if a != b { return a - b }
+    }
+    0
+}
+
 /// Fanout-bounded binary search, with a reusable byte-budgeted window cache.
 /// Return on the first equal probe, including when a malformed bucket is not
 /// sorted: preserve the existing lookup behavior, not a new whole-index check.
@@ -163,13 +171,30 @@ fn slot_named_cached_work(index: Index, name: str, mut windows: IndexWindows) ->
     let first = raw[0] as int
     var lo = if first == 0 then 0 else index_fanout(index, first - 1)
     var hi = index_fanout(index, first)
+    // A one-off search (including an OFS_DELTA base) owns no reusable
+    // pages. Compare in the positioned read's buffer when the selected
+    // bucket fits in 8 KiB, avoiding a per-byte copy into temporary windows.
+    let first_slot = lo
+    var bucket = List[byte]()
+    if !windows.batch && hi > lo && hi - lo <= 8192 / 20 {
+        var pushed = 0
+        bucket = index_part(fd, 1032 + lo * 20, (hi - lo) * 20, mut windows.reads, mut pushed)?
+        windows.bytes_read += bucket.len
+    }
     while lo < hi {
         let mid = lo + (hi - lo) / 2
         var cmp = 0
-        for k in 0..20 {
-            let a = index_byte(fd, index.size, index.number, mut windows, 1032 + 20 * mid + k)?
-            let b = raw[k] as int
-            if a != b { cmp = a - b; break }
+        if bucket.len > 0 {
+            cmp = compare_window_name(bucket, (mid - first_slot) * 20, raw)
+        } else if windows.batch && windows.reads >= 32 && !owned {
+            let at = batch_name(index, mid, mut windows)?
+            cmp = compare_window_name(windows.pages, at, raw)
+        } else {
+            for k in 0..20 {
+                let a = index_byte(fd, index.size, index.number, mut windows, 1032 + 20 * mid + k)?
+                let b = raw[k] as int
+                if a != b { cmp = a - b; break }
+            }
         }
         if cmp == 0 { return mid }
         if cmp > 0 { hi = mid } else { lo = mid + 1 }
