@@ -335,7 +335,7 @@ pub fn contains(mut r: Reader, id: oid.Oid) -> bool ! StoreErrors {
             io => { return io },
         }
     }
-    if packed { return true }
+    if packed { let _ = loose_present(mut r, id)?; return true }
     loose_present(mut r, id)?
 }
 
