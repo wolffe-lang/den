@@ -1,4 +1,5 @@
 // Independent API client for the merge planner's path lookups.
+use std.fs
 use diff
 use mergetree
 use object
@@ -75,7 +76,30 @@ fn at_compares(files: int) -> () ! worktree.WorkErrors {
     )
 }
 
+// Return both endpoints in raw path order. The work count goes to stderr.
+fn endpoints(left: str, right: str) -> () ! worktree.WorkErrors {
+    let ctx = worktree.discover(".")?
+    let ids = [oid.parse("sha1", left)?, oid.parse("sha1", right)?]
+    var reads = 0
+    let sides = mergetree.compared_counted(ctx.repo, ids, true, mut reads)?
+    let out = fs.stdout()
+    for side in sides {
+        for file in side {
+            let header = "{file.mode} {oid.hex(file.id)?} {file.data.len} "
+            fs_write_chunk(out.fd, header.bytes())?
+            fs_write_chunk(out.fd, file.path)?
+            fs_write_chunk(out.fd, [0 as byte])?
+        }
+        fs_write_chunk(out.fd, [0 as byte])?
+    }
+    eprint("reads={reads}")
+}
+
 fn work(args: List[str]) -> int ! worktree.WorkErrors {
+    if args.len == 3 && args[0] == "endpoints" {
+        endpoints(args[1], args[2])?
+        return 0
+    }
     if args.len == 2 && args[0] == "at-compares" {
         let files = args[1].to_int() else |_| { return Unsupported("at-compares FILES") }
         at_compares(files)?
