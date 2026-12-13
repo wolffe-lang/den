@@ -141,7 +141,7 @@ def after_last(fixture,ids,expected):
   assert call(p,G,'cat-file','--batch',data=ids).stdout==expected
   call(p,G,'fsck','--full')
  print('PASS retire-replacement-final a change after the last removal is named by the same repack (pack checksum); the unaltered control succeeds',flush=True)
-# Reuse on one pack: the pack's stamp (lstat of the pack and its index, ctime included) is taken before the
+# Reuse on the last source pack: the pack's stamp (lstat of the pack and its index, ctime included) is taken before the
 # start's inspection and compared before the copy. At the reuse seam, held after counting and before the new pack is
 # built, the pack is changed two ways: one byte rewritten in place (mtime restored), and a byte-identical copy
 # renamed over it. Each must refuse by name with no new pack, no record and the old pack kept; restored, the
@@ -222,7 +222,7 @@ def seam_unreachable(fixture):
  calls=[]
  for f in sorted((R/'src').rglob('*.lu')):
   text=f.read_text()
-  for seam in ('hold-after-pack-removal','hold-before-reuse','hold-after-retirement'):
+  for seam in ('hold-after-pack-removal','hold-before-reuse','hold-after-retirement','reuse-census'):
    if seam in text and (f!=R/'src/packcmd/housekeeping.lu' or text.count(seam)!=1):
     problems.append((str(f.relative_to(R)),'names the seam '+seam,text.count(seam)))
   for line in text.splitlines():
@@ -231,7 +231,7 @@ def seam_unreachable(fixture):
    arguments=[x.strip() for x in m.group(2).split(',')]
    calls.append((str(f.relative_to(R)),m.group(1),arguments[SEAM_POSITION[m.group(1)]]))
  hk=(R/'src/packcmd/housekeeping.lu').read_text()
- for seam in ('hold-after-pack-removal','hold-before-reuse','hold-after-retirement'):
+ for seam in ('hold-after-pack-removal','hold-before-reuse','hold-after-retirement','reuse-census'):
   if hk.count(seam)!=1:problems.append(('housekeeping.lu names the seam '+seam,hk.count(seam)))
  if not calls or not all(x[2] in ('""','fail') for x in calls):problems.append(('a failure argument that is not "" or forwarded',calls))
  if ('src/packcmd/housekeeping.lu','repack_observed','""') not in calls:problems.append(('the CLI repack passes no seam',calls))

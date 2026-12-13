@@ -123,10 +123,23 @@ fn main() -> int {
     // Two deltas naming each other, beside a whole entry: only the whole one.
     let cycle = [row("p", 12, 1, "q"), row("q", 30, 1, "p"), row("w", 50, 0, "")]
     assert(names(cycle, pack.reuse_plan(cycle, all(cycle), Map[str, bool]())) == "w ")
+    // The same name in two packs: take a whole entry over a longer chain,
+    // and use that base for the other pack's child, even if the old root
+    // is not selected. The two packs have offsets in common, not identities.
+    let overlap = [
+        row("a", 12, 0, ""),
+        row("b", 30, 1, "a"),
+        row("c", 50, 2, "b"),
+        row("b", 12, 0, ""),
+        row("d", 30, 1, "b"),
+    ]
+    let chosen = pack.reuse_plan(overlap, all(overlap), Map[str, bool]())
+    assert(chosen.len == 4 && chosen[0] == 0 && chosen[1] == 3 && chosen[2] == 2 && chosen[3] == 4)
+    assert(names(overlap, pack.reuse_plan(overlap, some, Map[str, bool]())) == "b c ")
     let deltas = copy_rows() else |e| {
         print("copy rows failed: {e}")
         return 1
     }
-    print("pack reuse: 7 checks ({deltas} offset deltas copied); zero skips")
+    print("pack reuse: 9 checks ({deltas} offset deltas copied); zero skips")
     0
 }

@@ -168,13 +168,15 @@ def identity():
         first = git(p, 'pack-objects', '-q', prefix, data=tip)
         if first < second:
             break
+        unused = tip.strip().decode()
+        (p/'.git/objects'/unused[:2]/unused[2:]).unlink()
         for path in (p/'.git/objects/pack').glob('pack-' + first.strip().decode() + '.*'):
             path.unlink()
     assert first < second, 'fixture: no commit before the tree'
     git(p, 'update-ref', 'refs/heads/main', tip.strip().decode())
     git(p, 'prune-packed')
     assert len(packs(p)) == 2 and not loose(p), 'fixture: need two packs and nothing loose'
-    dp, idx = check('identity', 'a-d-n', p)
+    _, idx = check('identity', 'a-d-n', p)
     gp = root/'git-identity-a-d-n'
     (gi,) = packs(gp)
     for suffix in ('.pack', '.idx'):
