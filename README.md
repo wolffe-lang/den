@@ -98,6 +98,11 @@ matched first; edited regular files use measured chunk-hash similarity, with
 regular-file pairing. A 100-percent score can result from fingerprint
 collisions and is not an identity test; summaries still count actual edits.
 Quiet commit remains independent of display scoring.
+For an ordinary staged `commit -q -m` with a parent, den compares the old
+directories with the trees it builds from the index. It reads the old root
+and descends only into directories whose tree changed. A missing or corrupt
+old tree on the changed path stops the commit; one in an unchanged sibling
+does not. A commit with nothing staged still reports status.
 
 Two text alignment witnesses remain byte-different from Git's default, despite
 reconstructing the same files. Each input, context width and both outputs are
