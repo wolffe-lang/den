@@ -1013,19 +1013,21 @@ written, and the new pack verified.
 `gc` remains separate and unsupported: repack never expires reflogs, packs refs,
 prunes unique unreachable objects or writes a commit graph.
 
-When the repository holds exactly one pack, loose objects beside it allowed, repack
-copies that pack's entries instead of encoding them again. It copies each selected
-entry that is stored whole, or as a delta whose base is also copied, at a depth of
-at most 50. The bytes are unchanged: a REF delta keeps its header, and an OFS
-delta's distance is rewritten for its new place. Everything else is encoded as
-before and written after the copied entries: loose objects, objects also held
-loose, and deltas that cannot be copied. With every object selected and nothing
-loose, the new pack is the old one, under the same name, and nothing is retired.
-With two or more packs nothing is copied. Each copied entry's CRC is checked
-against its index as it is read, and the pack and index must still be the files
-the start inspected (same type, size, mode, owner, inode and times), or repack
-stops before writing with "pack reuse source changed". The new pack is validated
-in full before publication and read back after it, as before.
+Repack copies stored entries from every source pack instead of compressing
+those objects again. It copies each selected object once, choosing a whole
+entry or a delta whose base it also copies. If several packs hold the same
+object, it chooses a shortest available chain, at most 50 deltas deep. A REF
+delta keeps its header. An OFS delta follows its base in the new pack, with
+the distance rewritten for its new place. The compressed bytes stay unchanged.
+Loose objects, including those also packed, and deltas that cannot be copied
+are encoded after the copies. If one pack holds everything and every entry
+can be copied, the pack keeps its name and nothing is retired.
+
+Each copied entry's CRC is checked against its source index as it is read.
+Each contributing pack and index must still be the files inspected at the
+start (same type, size, mode, owner, inode and times), or repack stops before
+publication with "pack reuse source changed". The new pack is validated in
+full before publication and read back after it, as before.
 
 Every replacement is read back before retirement. A synced retirement record
 allows a repeated repack to finish interrupted pack/index removal after verifying
