@@ -110,38 +110,48 @@ fn refresh_known(
     let written = worktree.index_written(ctx)
     let filemode = worktree.config_bool(ctx, "core.filemode", true)?
     let symlinks = worktree.config_bool(ctx, "core.symlinks", true)?
-    var verified = List[List[byte]]()
-    var directories = worktree.directory_modes()
-    var triggered = false
-    var k = 0
-    for at in 0..tx.value.entries.len {
-        let prior = copy tx.value.entries[at]
-        if index.stage(prior) != 0 || prior.flags & 0x8000 != 0 || prior.extended & 0x6000 != 0 {
-            continue
+    // The locked walk needs each lstat and its path only until comparison.
+    // Keep the parent and attribute caches for a batch, and only refreshed
+    // entries in the transaction beyond it.
+    var triggered = false, k = 0, start = 0
+    while start < tx.value.entries.len {
+        let end = if start + 256 < tx.value.entries.len then start + 256 else tx.value.entries.len
+        region refresh_batch {
+            var verified = List[List[byte]]()
+            var directories = worktree.directory_modes()
+            for at in start..end {
+                let prior = copy tx.value.entries[at]
+                if index.stage(prior) != 0 ||
+                    prior.flags & 0x8000 != 0 ||
+                    prior.extended & 0x6000 != 0 {
+                    continue
+                }
+                while k < hashed.len && compare(hashed[k].entry.path, prior.path) < 0 { k += 1 }
+                let file = state_of(
+                    ctx,
+                    prior,
+                    hashed,
+                    k,
+                    written,
+                    filemode,
+                    symlinks,
+                    tx.value,
+                    mut directories,
+                    mut verified,
+                ) else |_| {
+                    continue
+                }
+                if file.mode != prior.stat[6] || !oid.equal(file.id, prior.id) { continue }
+                let fresh = fresh_stat(file, prior)?
+                if stat_differs(fresh, prior) {
+                    // A selected stat-only path triggers update-index --refresh for
+                    // all unchanged entries, not only the selected pathspec subset.
+                    if selected(prior.path, specs)? { triggered = true }
+                    tx.value.entries[at] = copy fresh
+                }
+            }
         }
-        while k < hashed.len && compare(hashed[k].entry.path, prior.path) < 0 { k += 1 }
-        let file = state_of(
-            ctx,
-            prior,
-            hashed,
-            k,
-            written,
-            filemode,
-            symlinks,
-            tx.value,
-            mut directories,
-            mut verified,
-        ) else |_| {
-            continue
-        }
-        if file.mode != prior.stat[6] || !oid.equal(file.id, prior.id) { continue }
-        let fresh = fresh_stat(file, prior)?
-        if stat_differs(fresh, prior) {
-            // A selected stat-only path triggers update-index --refresh for
-            // all unchanged entries, not only the selected pathspec subset.
-            if selected(prior.path, specs)? { triggered = true }
-            tx.value.entries[at] = fresh
-        }
+        start = end
     }
     if triggered { index.commit(mut tx)? }
 }
