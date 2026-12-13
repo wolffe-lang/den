@@ -179,7 +179,7 @@ fn slot_named_cached_work(
     // bucket fits in 8 KiB, avoiding a per-byte copy into temporary windows.
     let first_slot = lo
     var bucket = List[byte]()
-    if !windows.batch && hi > lo && hi - lo <= 8192 / 20 {
+    if !windows.batch && hi > lo && hi - lo <= 1 {
         var pushed = 0
         bucket = index_part(fd, 1032 + lo * 20, (hi - lo) * 20, mut windows.reads, mut pushed)?
         windows.bytes_read += bucket.len
