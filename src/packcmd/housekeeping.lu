@@ -433,7 +433,7 @@ pub fn repack_observed(
     // Copied objects count toward the same bounds in the same name order,
     // but need no second object read for the encoder.
     var copying = Map[str, int]()
-    if reuse.indexes.len > 0 {
+    if reuse.indexes.len == 1 {
         var selected = Map[str, bool](), held = Map[str, bool]()
         for id in names { selected[id] = true }
         for id in items.loose { held[id] = true }
