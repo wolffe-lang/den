@@ -63,6 +63,23 @@ def retained_work():
             readings[refresh, flags] = int(charge)
             print('READING diff-retained', a.tier, refresh, flags, int(charge), flush=True)
 
+    # Cross several refresh batches with stat-only edits around a boundary.
+    # Replay the same index on the same inodes: no stat normalization needed.
+    ordered = sorted(paths)
+    for pos in (1, 255, 256, count - 1):
+        stamp = ordered[pos].stat().st_mtime_ns - 5_000_000_000
+        os.utime(ordered[pos], ns=(stamp, stamp))
+    expected = run(git, 'diff')
+    refreshed = index.read_bytes()
+    assert refreshed != original
+    index.write_bytes(original)
+    os.utime(index, ns=(timestamp, timestamp))
+    actual = run(driver, 'retained', 'diff')
+    assert actual.stdout == expected.stdout and not expected.stderr
+    assert actual.stderr.split()[0] == b'retained'
+    assert index.read_bytes() == refreshed and not (root / '.git/index.lock').exists()
+    print('PASS diff-refresh-batches', flush=True)
+
     # Keep enough room for the parsed index, stat pass, lock-time index read
     # and region block rounding. The refresh is the extra work over the same
     # request with diff.autoRefreshIndex off, not a second whole command.
