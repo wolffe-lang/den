@@ -3,6 +3,17 @@ use diff
 use worktree
 
 fn work(args: List[str]) -> int ! worktree.WorkErrors {
+    // Run the actual command in a named region. Charge it before that region
+    // dies, so scratch left in the request is visible even after run returns.
+    if args.len >= 2 && args[0] == "retained" {
+        var status = 0, charged = 0
+        region request {
+            status = diff.run(args[1..])
+            charged = region_bytes(request)
+        }
+        eprint("retained {charged}")
+        return status
+    }
     if args.len == 1 && args[0] == "invalid" {
         let ctx = worktree.discover(".")?
         let _ = diff.render(

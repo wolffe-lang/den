@@ -23,3 +23,62 @@ for endpoint in ([],['--cached'],[first,second]):
 bad=subprocess.run([str(driver),'invalid'],cwd=repo,capture_output=True)
 assert bad.returncode==1 and bad.stderr==b'invalid\n' and not bad.stdout,bad
 print('diff external collect/render client: 12 exact command/state comparisons; zero skips')
+
+
+def retained_work():
+    """One changed path needs neither all endpoint pairs nor a second walk's scratch."""
+    count = 4096
+    root = R / f'target/diff-retained-{a.tier}'
+    if root.exists():
+        shutil.rmtree(root)
+    root.mkdir()
+
+    def run(*args, check=True):
+        return subprocess.run(args, cwd=root, capture_output=True, check=check)
+
+    run(git, 'init', '-q')
+    paths = [root / f'd{i % 128:03}' / f'f{i:05}.txt' for i in range(count)]
+    for path in paths:
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(b'first\nsecond\n')
+    run(git, 'add', '.')
+    paths[0].write_bytes(b'first\nchanged\n')
+    index = root / '.git/index'
+    # Stat-clean for every unchanged file, including at whole-second precision.
+    timestamp = max(p.stat().st_mtime_ns for p in paths) + 2_000_000_000
+    os.utime(index, ns=(timestamp, timestamp))
+    assert run(git, 'diff', '--name-only').stdout == b'd000/f00000.txt\n'
+    original = index.read_bytes()
+    readings = {}
+    for refresh in ('false', 'true'):
+        run(git, 'config', 'diff.autoRefreshIndex', refresh)
+        for flags in ((), ('--quiet',)):
+            expected = run(git, 'diff', *flags, check=False)
+            actual = run(driver, 'retained', 'diff', *flags, check=False)
+            assert expected.returncode == int(bool(flags)) and not expected.stderr
+            assert actual.returncode == expected.returncode and actual.stdout == expected.stdout
+            assert index.read_bytes() == original and not (root / '.git/index.lock').exists()
+            label, charge = actual.stderr.split()
+            assert label == b'retained' and int(charge) > 0, actual.stderr
+            readings[refresh, flags] = int(charge)
+            print('READING diff-retained', a.tier, refresh, flags, int(charge), flush=True)
+
+    # Keep enough room for the parsed index, stat pass, lock-time index read
+    # and region block rounding. The refresh is the extra work over the same
+    # request with diff.autoRefreshIndex off, not a second whole command.
+    checks = [
+        ('diff-collection-bytes', max(readings['false', f] for f in ((), ('--quiet',))),
+         1536 * count + 1024 * 1024),
+        ('diff-refresh-bytes', max(readings['true', f] - readings['false', f] for f in ((), ('--quiet',))),
+         640 * count + 512 * 1024),
+    ]
+    failed = False
+    for name, charge, limit in checks:
+        ok = 0 < charge <= limit
+        print('PASS' if ok else 'FAIL', name, charge, 'limit', limit, flush=True)
+        failed |= not ok
+    if failed:
+        raise SystemExit(1)
+
+
+retained_work()
