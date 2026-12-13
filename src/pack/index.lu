@@ -189,8 +189,8 @@ fn slot_named_cached_work(
         var cmp = 0
         if bucket.len > 0 {
             cmp = compare_window_name(bucket, (mid - first_slot) * 20, raw)
-        } else if windows.batch && windows.reads >= 32 && !owned {
-            let at = batch_name(index, mid, mut windows)?
+        } else if hot(windows) && !owned {
+            let at = batch_position(index, 20 * mid, mut windows)?
             cmp = compare_window_name(windows.pages, at, raw)
         } else {
             for k in 0..20 {
@@ -321,6 +321,33 @@ fn slot_pack_offset(index: Index, slot: int) -> int ! PackErrors {
     }
     if failed { return Unsupported(payload) }
     value
+}
+
+// An ordinary uncached-body read checks every offset delta's rebuilt
+// base. Share the two index words, never the verification result. Strict
+// verification and descriptors opened per lookup still use direct reads.
+fn check_base_words(
+    index: Index,
+    slot: int,
+    offset: int,
+    crc: int,
+    mut windows: IndexWindows,
+) -> () ! PackErrors {
+    if slot < 0 { return Unsupported("pack OFS_DELTA base boundary") }
+    if hot(windows) && index.fd >= 0 && !index.ordered {
+        let pos = batch_position(index, 24 * index.count + 4 * slot, mut windows)?
+        var actual = be32(windows.pages, pos)
+        if actual >= 2147483648 { actual = slot_pack_offset(index, slot)? }
+        if actual != offset { return Unsupported("pack OFS_DELTA base boundary") }
+        let at = batch_position(index, 20 * index.count + 4 * slot, mut windows)?
+        if be32(windows.pages, at) != crc { return Unsupported("pack entry CRC") }
+    } else {
+        if slot_pack_offset(index, slot)? != offset {
+            return Unsupported("pack OFS_DELTA base boundary")
+        }
+        if crc != slot_crc(index, slot)? { return Unsupported("pack entry CRC") }
+        windows.base_words += 2
+    }
 }
 
 fn order_needed() -> str { "pack index order" }

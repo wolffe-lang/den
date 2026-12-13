@@ -54,13 +54,17 @@ fn sized_windows(span: int) -> IndexWindows {
 // across all its indexes. Reserve the byte arena once and touch pages only
 // on demand. All stores into the caller's cache are scalars: in particular,
 // no list allocated in a per-object region can escape into the session.
-fn batch_slots() -> int { 1536 }
+// Leave room in 2 MiB for the three integer tables and the initial windows.
+fn batch_slots() -> int { 2024 }
 
-// One probe touches just one page: 50 whole SHA-1 names, never a CRC,
-// offset or trailer. A collision can only evict, not give another file's name.
-fn batch_name(index: Index, mid: int, mut windows: IndexWindows) -> int ! PackErrors {
+fn hot(windows: IndexWindows) -> bool { windows.batch && windows.reads >= 32 }
+
+// Relative to the name table, each 20-byte name and 4-byte CRC or offset
+// lies entirely in one page. No page extends into the large-offset table
+// or trailer. A collision can only evict, not give another index's bytes.
+fn batch_position(index: Index, pos: int, mut windows: IndexWindows) -> int ! PackErrors {
     let span = 1000
-    let page = mid / 50
+    let page = pos / span
     let start = 1032 + span * page
     let file = index.number
     if windows.locations.len == 0 {
@@ -85,7 +89,7 @@ fn batch_name(index: Index, mid: int, mut windows: IndexWindows) -> int ! PackEr
     let at = windows.locations[slot]
     if windows.files[slot] != file || windows.starts[slot] != start {
         windows.files[slot] = -1
-        let remaining = 1032 + index.count * 20 - start
+        let remaining = 1032 + index.count * 28 - start
         let wanted = if remaining > span then span else remaining
         var done = 0
         while done < wanted {
@@ -102,7 +106,7 @@ fn batch_name(index: Index, mid: int, mut windows: IndexWindows) -> int ! PackEr
         windows.starts[slot] = start
         windows.files[slot] = file
     }
-    at + 20 * (mid % 50)
+    at + pos % span
 }
 
 // file is a command-local index identity, not an fd (the OS can reuse an fd).

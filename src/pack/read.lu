@@ -504,11 +504,7 @@ fn unpack(
         // one its rebuilt identity names, at that offset, and its CRC is that
         // slot's. An entry no slot names at its offset is refused, as before.
         named = slot_named_cached(index, id.bytes, mut windows)?
-        if named < 0 || slot_pack_offset(index, named)? != offset {
-            return Unsupported("pack OFS_DELTA base boundary")
-        }
-        if crc != slot_crc(index, named)? { return Unsupported("pack entry CRC") }
-        windows.base_words += 2
+        check_base_words(index, named, offset, crc, mut windows)?
     }
     if name_cmp(index, named, id.bytes)? != 0 { return Unsupported("pack object identity") }
     cache_keep(mut cache, pack_no, offset, result)
