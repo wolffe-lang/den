@@ -95,8 +95,8 @@ REUSE_GIT = ['repack', '-a', '-d', '-n', '-q']
 REUSE_K = {'native': 35, 'release': 22}
 # The row repacks the same repository three times and judges the least ratio: noise only ever adds time.
 REUSE_RUNS = 3
-# Reuse's peak memory: den's repack of the large shape in one pack (its entries copied) may peak above den's repack of
-# the same objects in two packs (nothing copied: every object encoded, as before reuse) by at most REUSE_PEAK_SHARE of
+# Reuse's peak memory: den's repack of the large shape in one or two packs (entries copied) may peak above repacking
+# the same objects held loose (every object encoded, as before reuse) by at most REUSE_PEAK_SHARE of
 # the pack's size: the copy must not hold more than it writes. Each repack runs on a fresh copy, measured from a small
 # parent (a child forked from this test would keep the test's own peak through exec on Linux), the least of two takes
 # each; the floor is `true` measured alike.
@@ -800,8 +800,19 @@ class Rows:
             assert len(got) == want and not any((repo / '.git/objects').glob('[0-9a-f][0-9a-f]/*')), (
                 'fixture packs', repo.name, len(got))
         pack_kib = sum(x.stat().st_size for x in (one / '.git/objects/pack').glob('*.pack')) // 1024
+        # Two packs now also copy. Keep an independent encoder baseline by
+        # unpacking the original objects in an otherwise identical repository.
+        loose = self.copy(one, 'peak-loose')
+        packdir = loose / '.git/objects/pack'
+        (original,) = packdir.glob('*.pack')
+        payload = original.read_bytes()
+        for path in packdir.glob('pack-*'):
+            path.unlink()
+        self.g(['unpack-objects', '-q'], cwd=loose, data=payload)
+        del payload
+        assert not list(packdir.glob('*.pack')) and self.objects(loose) == self.objects(one)
         peaks = {}
-        for name, repo in (('one_pack', one), ('two_packs', two)):
+        for name, repo in (('one_pack', one), ('two_packs', two), ('loose', loose)):
             takes = []
             for k in range(2):
                 work = self.root / f'{repo.name}-{k}'
@@ -813,15 +824,16 @@ class Rows:
                 takes.append(kib)
             peaks[name] = min(takes)
         floor = self.peak(['/usr/bin/true'], self.root)[1]
-        excess = peaks['one_pack'] - peaks['two_packs']
+        excess = max(peaks['one_pack'], peaks['two_packs']) - peaks['loose']
         print(f'READING maint-repack-reuse-peak one_pack_kib={peaks["one_pack"]} two_packs_kib={peaks["two_packs"]} '
-              f'excess_kib={excess} pack_kib={pack_kib} share={excess / pack_kib:.2f} bound={REUSE_PEAK_SHARE} '
+              f'loose_kib={peaks["loose"]} excess_kib={excess} pack_kib={pack_kib} share={excess / pack_kib:.2f} bound={REUSE_PEAK_SHARE} '
               f'floor_kib={floor}', flush=True)
         assert excess <= REUSE_PEAK_SHARE * pack_kib, (
-            f'repacking one pack peaked {excess} KiB above repacking the same objects in two packs, '
+            f'copying peaked {excess} KiB above repacking the same objects held loose, '
             f'{excess / pack_kib:.2f} of the {pack_kib} KiB pack (bound {REUSE_PEAK_SHARE})')
         shutil.rmtree(one)
         shutil.rmtree(two)
+        shutil.rmtree(loose)
 
     def repack_reuse_least(self):
         # The reuse row judges the least of its three runs' ratios: noise only ever adds time. One outlier over the
