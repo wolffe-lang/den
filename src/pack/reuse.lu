@@ -40,39 +40,46 @@ pub fn no_reuse() -> Reuse {
     }
 }
 
-/// The rows of a repository's one pack (inspect's, in pack order) that repack
-/// copies, as indexes into rows, in pack order: each selected and not also
-/// held loose, and stored whole, or a delta whose base is copied, at depth at
-/// most 50 (the writer's own limit). An entry whose base is not copied is
-/// encoded instead, and so are its deltas.
+/// Find one representation per selected, non-loose name. At each depth take
+/// the first entry whose base was settled at the preceding depth. This uses
+/// the shortest available chain, not necessarily the one in the source: an
+/// object held in two packs may be whole in one and a delta in the other.
+/// An unselected base, a cycle without a root, or depth over 50 cannot win.
 pub fn reuse_plan(
     rows: List[PackedEntry],
     selected: Map[str, bool],
     loose: Map[str, bool],
 ) -> List[int] {
-    var at = Map[str, int](), ok = List[bool]()
+    var eligible = List[int](), seen = Map[str, bool](), overlap = false
     for i in 0..rows.len {
-        at[rows[i].name] = i
-        (mut ok).push(false)
+        let name = rows[i].name
+        if !(selected[name] else false) || (loose[name] else false) { continue }
+        if seen[name] else false { overlap = true }
+        seen[name] = true
+        (mut eligible).push(i)
     }
-    // By depth, so a base is settled before its deltas, wherever it sits.
+    var chosen = Map[str, int](), ordered = List[int]()
     for depth in 0..51 {
-        for i in 0..rows.len {
-            if rows[i].depth != depth { continue }
-            if !(selected[rows[i].name] else false) || (loose[rows[i].name] else false) {
+        let before = ordered.len
+        for i in eligible {
+            if (chosen[rows[i].name] else -1) >= 0 { continue }
+            if depth == 0 {
+                if rows[i].depth != 0 { continue }
+            } else if (chosen[rows[i].base] else -1) != depth - 1 {
                 continue
             }
-            if depth == 0 {
-                ok[i] = true
-            } else {
-                let b = at[rows[i].base] else -1
-                if b >= 0 && ok[b] { ok[i] = true }
-            }
+            chosen[rows[i].name] = depth
+            (mut ordered).push(i)
         }
+        if before == ordered.len || ordered.len == eligible.len { break }
     }
+    // When sources overlap a chosen OFS base may come from a later pack.
+    // Otherwise preserve physical order, including forward REF references,
+    // so a complete single-pack copy stays byte-identical.
+    if overlap { return ordered }
     var out = List[int]()
-    for i in 0..rows.len {
-        if ok[i] { (mut out).push(i) }
+    for i in eligible {
+        if (chosen[rows[i].name] else -1) >= 0 { (mut out).push(i) }
     }
     out
 }
