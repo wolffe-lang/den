@@ -55,7 +55,7 @@ fn sized_windows(span: int) -> IndexWindows {
 // on demand. All stores into the caller's cache are scalars: in particular,
 // no list allocated in a per-object region can escape into the session.
 // Leave room in 2 MiB for the three integer tables and the initial windows.
-fn batch_slots() -> int { 2024 }
+fn batch_slots() -> int { 4096 }
 
 fn hot(windows: IndexWindows) -> bool { windows.batch && windows.reads >= 32 }
 
