@@ -143,6 +143,11 @@ def main():
     repo, _ = case('summary')
     _, diff, reads = compare(repo, den, library, quiet=False)
     row('summary', diff, reads, [])
+    repo, t = case('refresh')
+    date(repo / 'a', t + NS)
+    oracle, diff, reads = compare(repo, den, library)
+    assert entries(oracle['index'])[0]['words'][2] == t // NS + 1
+    row('refresh', diff, reads, ['a'])
     for name, staged, racy in [('blind', False, False), ('racy', False, True), ('racy-staged', True, True)]:
         repo, t = case(name, staged, True)
         if racy:
