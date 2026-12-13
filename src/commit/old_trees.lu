@@ -31,7 +31,7 @@ fn unchanged(trees: index.TreeAssembly, path: List[byte], old: oid.Oid) -> bool 
 
 // Only a failed loose header read needs the inflater's reason. A packed
 // failure has no loose diagnostic.
-fn old_header(ctx: worktree.Context, id: oid.Oid) -> () ! CommitErrors {
+fn old_header(ctx: worktree.Context, id: oid.Oid) -> str ! CommitErrors {
     let path = object.path(ctx.repo, id)?
     let raw = repository.read_bytes(path, 16777216) else |_| { return bad_header }
     let diagnosis = zlib.inflate_diagnosed(raw, 32) else |_| { return bad_header }
@@ -42,7 +42,7 @@ fn old_header(ctx: worktree.Context, id: oid.Oid) -> () ! CommitErrors {
         eprint("error: inflate: data stream error ({diagnosis.why})")
     }
     eprint("error: unable to unpack {name} header")
-    return Fatal("loose object {name} (stored in {relative}) is corrupt")
+    "loose object {name} (stored in {relative}) is corrupt"
 }
 
 struct OldDirectory { path: List[byte], id: oid.Oid, depth: int }
@@ -51,12 +51,13 @@ struct OldDirectory { path: List[byte], id: oid.Oid, depth: int }
 // by path and object id proves the complete subtree unchanged; a cache-tree
 // record, possibly absent or stale, is not needed. Deleted directories have
 // no match and are walked like changed ones. No blob bodies are read.
+// False denotes the missing HEAD root, whose diagnostic has no fatal prefix.
 fn check_old_trees(
     ctx: worktree.Context,
     parent: oid.Oid,
     trees: index.TreeAssembly,
-) -> () ! CommitErrors {
-    if oid.equal(parent, trees.root) { return }
+) -> bool ! CommitErrors {
+    if oid.equal(parent, trees.root) { return true }
     var pending = [OldDirectory { path: List[byte](), id: copy parent, depth: 1 }]
     var reader = object.reader(ctx.repo)
     defer object.release(mut reader)
@@ -64,8 +65,11 @@ fn check_old_trees(
         let next = (mut pending).pop() else |_| { return invalid_tree }
         if next.depth > 1024 { return Fatal("limit: a tree nested more than 1024 deep") }
         let stored = object.read_with(mut reader, next.id, 1000000000) else |e| match e {
-            not_found => { return Fatal("unable to read tree ({oid.hex(next.id)?})") },
-            bad_header => { return old_header(ctx, next.id)? },
+            not_found => {
+                if next.depth == 1 { return false }
+                return Fatal("unable to read tree ({oid.hex(next.id)?})")
+            },
+            bad_header => { return Fatal(old_header(ctx, next.id)?) },
             Unsupported(reason) => { return Unsupported(reason) },
             _ => { return Fatal("{e}") },
         }
@@ -85,4 +89,5 @@ fn check_old_trees(
             }
         }
     }
+    true
 }

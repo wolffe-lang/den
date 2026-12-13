@@ -299,12 +299,6 @@ fn dispatch(
     refresh_index(mut tx.value, snapshot.files)?
     let trees = index.build_trees(tx.value)?
     prepare_commit_index(ctx, mut tx, trees, fail, !value.all)?
-    // Git has installed the ordinary index when a damaged old tree refuses
-    // the commit. No message, ref or reflog has been published yet.
-    if selective {
-        let parent = oid.parse("sha1", header(previous[0], "tree")?)?
-        check_old_trees(ctx, parent, trees)?
-    }
     var raw = List[byte]()
     if value.from_file {
         raw = commit_format.file_message(message_input(value.file)?)?
@@ -347,6 +341,12 @@ fn dispatch(
     let empty_tree = object.identify("tree", [])?
     var old_tree = owned_id(empty_tree)
     if previous.len == 1 { old_tree = oid.parse("sha1", header(previous[0], "tree")?)? }
+    // A bad old tree refuses after the ordinary index and edit message
+    // are installed, but before the commit or either reflog is written.
+    if selective && !check_old_trees(ctx, old_tree, trees)? {
+        eprint("error: bad tree object HEAD")
+        return 128
+    }
     if value.amend {
         var parent_tree = owned_id(empty_tree)
         if parents.len == 1 {
