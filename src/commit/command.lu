@@ -259,7 +259,8 @@ fn dispatch(
     var tx = index.begin(ctx.repo, 1000000000, worktree.index_version(ctx)?)?
     defer index.abort(mut tx)
     var warnings = List[str]()
-    let selective = value.quiet &&
+    let selective = false &&
+        value.quiet &&
         value.messages.len > 0 &&
         !edited &&
         !value.all &&
