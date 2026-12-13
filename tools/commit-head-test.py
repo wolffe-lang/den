@@ -95,7 +95,7 @@ def observe(repo, tool, log=None, library=None):
     state = dict(status=p.returncode, stdout=p.stdout, stderr=p.stderr,
                  head=git(repo, 'rev-parse', 'HEAD', 'HEAD^{tree}'),
                  locks=sorted(str(f.relative_to(repo)) for f in (repo / '.git').rglob('*.lock')))
-    for name in ['HEAD', 'refs/heads/main', 'index', 'logs/HEAD', 'logs/refs/heads/main']:
+    for name in ['HEAD', 'refs/heads/main', 'index', 'COMMIT_EDITMSG', 'logs/HEAD', 'logs/refs/heads/main']:
         state[name] = hashlib.sha256((repo / '.git' / name).read_bytes()).hexdigest()
     return state
 
@@ -114,18 +114,18 @@ def paired(repo, den, status, log=None, library=None):
 def damage(root, den, location, how):
     repo = root / 'work'
     git(root, 'init', '-q', '-b', 'main', repo)
-    for directory in ('d', 'd.ext', 'other'):
-        (repo / directory).mkdir()
+    for directory in ('d/nested', 'd.ext', 'other'):
+        (repo / directory).mkdir(parents=True)
         (repo / directory / 'file').write_text(directory + ' first\n')
     git(repo, 'add', '.')
     git(repo, 'commit', '-q', '-m', 'first')
-    (repo / 'd/file').write_text('staged\n')
-    git(repo, 'add', 'd/file')
-    path = loose(repo, git(repo, 'rev-parse', 'HEAD:' + location).strip().decode())
+    (repo / 'd/nested/file').write_text('staged\n')
+    git(repo, 'add', 'd/nested/file')
+    path = loose(repo, git(repo, 'rev-parse', 'HEAD:' + location if location else 'HEAD^{tree}').strip().decode())
     path.unlink()
     if how == 'corrupt':
         path.write_bytes(b'bad tree\n')
-    return paired(repo, den, 128 if location == 'd' else 0)
+    return paired(repo, den, 0 if location == 'd.ext' else 128)
 
 
 def main():
@@ -146,13 +146,13 @@ def main():
         print('PASS' if ok else 'FAIL', 'commit-head-' + name, details, flush=True)
         failed += int(not ok)
 
-    for where, path in [('staged', 'd'), ('unrelated', 'd.ext')]:
+    for where, path in [('root', ''), ('staged', 'd/nested'), ('unrelated', 'd.ext')]:
         for how in ['missing', 'corrupt']:
             name = where + '-' + how
             root = out / name
             root.mkdir()
             diff = damage(root, den, path, how)
-            row(name, not diff, diff or 'as git: status, streams, HEAD, tree, index, reflogs and locks')
+            row(name, not diff, diff or 'as git: status, streams, HEAD, tree, index, message, reflogs and locks')
     repo = staged(out)
     names = old_trees(repo)
     library = args.library or out / 'reads.so'
