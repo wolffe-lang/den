@@ -501,6 +501,9 @@ pub fn repack_observed(
         return Unsupported("pack reuse source changed")
     }
     observe.event(mut observer, observe.compressing(), names.len, names.len, 0)
+    // Only the housekeeping probe supplies this seam. Count the entries that
+    // actually went through the encoder, even if their bytes happen to match.
+    if fail == "reuse-census" { print("compressed {encoded.compressed}") }
     if fail == "before-publication" { return io }
     observe.event(mut observer, observe.writing(), 0, names.len, 0)
     let name = pack.install(repo.gitdir, encoded)?
