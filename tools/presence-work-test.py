@@ -57,6 +57,8 @@ def main():
         files = g('ls-files', '-s').splitlines()
         assert len(files) == 12000
         names = [line.split()[1] for line in files[:8]]
+        cold = counts('immutable-work', *names)
+        row('immutable-windows', cold['reads'] == len(names), cold)
         one = counts('presence-work', '1', names[0])
         repeated = counts('presence-work', '128', *names)
         assert one['checks'] == one['hits'] == 1 and repeated['checks'] == repeated['hits'] == 1024
