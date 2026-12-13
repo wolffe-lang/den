@@ -769,7 +769,7 @@ fn prepare_observed(
                 oid.equal(indexed[at].id, entry.id) &&
                 snapshot.files[disk].mode == entry.mode &&
                 oid.equal(snapshot.files[disk].id, entry.id) {
-                if !object.has_loaded(reader, entry.id)? { return not_found }
+                if !object.contains(mut reader, entry.id)? { return not_found }
                 continue
             }
         }

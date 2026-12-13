@@ -313,15 +313,30 @@ pub fn kind_cached(mut r: Reader, id: oid.Oid) -> str ! StoreErrors {
     pack.session_kind(r.packs, oid.hex(id)?)?
 }
 
-/// has_loaded's answer through a batch reader whose packs are opened: its
-/// index checks share the reader's held descriptors and pack order
-/// (pack.session_contains), so checking many objects opens no index per check.
+fn loose_present(mut r: Reader, id: oid.Oid) -> bool ! StoreErrors {
+    r.loose += 1
+    fs.exists(path(r.repo, id)?)
+}
+
+/// Presence only, never an object read: either copy suffices. A pack hit
+/// avoids constructing and probing the loose path. On an index error a loose
+/// copy still wins; without one, preserve the error rather than report absence.
 pub fn contains(mut r: Reader, id: oid.Oid) -> bool ! StoreErrors {
     if !r.packs.loaded { return has_loaded(r, id)? }
     r.checks += 1
-    r.loose += 1
-    if fs.exists(path(r.repo, id)?) { return true }
-    pack.session_contains(mut r.packs, oid.hex(id)?)?
+    let name = oid.hex(id)?
+    if id.algorithm != "sha1" { return unsupported_format }
+    let packed = pack.session_contains(mut r.packs, name) else |e| {
+        if loose_present(mut r, id)? { return true }
+        match e {
+            Unsupported(message) => { return Unsupported(message) },
+            not_found => { return not_found },
+            denied => { return denied },
+            io => { return io },
+        }
+    }
+    if packed { return true }
+    loose_present(mut r, id)?
 }
 
 /// Whether the object is stored, never reading its body when the reader's
