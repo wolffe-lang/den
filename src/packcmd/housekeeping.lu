@@ -496,14 +496,14 @@ pub fn repack_observed(
         reuse = pack.Reuse { idx: copy only, rows: copy rows, plan: copy plan }
     }
     observe.event(mut observer, observe.compressing(), 0, names.len, 0)
-    let encoded = pack.encode_with(reuse, bodies, "ofs")?
+    let (encoded, compressed) = pack.encode_with(reuse, bodies, "ofs")?
     if plan.len > 0 && !same_stamp(stamp, reuse_stamp(only[0..only.len - 4])?) {
         return Unsupported("pack reuse source changed")
     }
     observe.event(mut observer, observe.compressing(), names.len, names.len, 0)
     // Only the housekeeping probe supplies this seam. Count the entries that
     // actually went through the encoder, even if their bytes happen to match.
-    if fail == "reuse-census" { print("compressed {encoded.compressed}") }
+    if fail == "reuse-census" { print("compressed {compressed}") }
     if fail == "before-publication" { return io }
     observe.event(mut observer, observe.writing(), 0, names.len, 0)
     let name = pack.install(repo.gitdir, encoded)?
