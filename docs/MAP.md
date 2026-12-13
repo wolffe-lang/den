@@ -631,8 +631,14 @@ parsers, never `index.write_tree`. Bounds are 10,000 objects, 100,000 links,
 16-MiB bodies and 128-MiB accumulated payload, not peak RSS guarantees.
 `index.cached_trees` exposes valid OIDs through the existing TREE parser.
 
-`packcmd.repack(repo, keep, remove, fail)` separates selection, `pack.encode`,
-verified `pack.install` and retirement. The CLI accepts `repack -a -n -q`,
+`packcmd.repack(repo, keep, remove, fail)` separates selection, `pack.encode_with`,
+verified `pack.install` and retirement. `pack.reuse_plan` chooses at most one
+stored entry per selected name across all source packs, leaving loose objects
+and uncopyable chains to the encoder. `pack.reuse_copy` checks source CRCs and
+rewrites OFS distances using the chosen base's new offset. The housekeeping
+probe's `reuse-census` reports the number of entries that ran through the
+encoder, independently of the stored-byte comparisons.
+The CLI accepts `repack -a -n -q`,
 optionally `-d`, and `-k` with `-d`. Without `-k`, an unreachable old packed
 object causes a prepublication refusal: retirement never discards a unique body.
 `-k` keeps all old loose and packed identities. The synced
