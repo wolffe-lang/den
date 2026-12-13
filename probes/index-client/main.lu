@@ -291,7 +291,8 @@ fn work(args: List[str]) -> int ! index.IndexErrors {
         for _ in 0..number(args[2])? {
             for i in 3..args.len {
                 region check {
-                    if object.contains(mut reader, oid.parse("sha1", args[i])?)? { hits += 1 }
+                    let id = oid.parse("sha1", args[i])?
+                    if object.contains(mut reader, id)? { hits += 1 }
                 }
             }
         }
