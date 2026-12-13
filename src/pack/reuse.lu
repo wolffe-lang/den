@@ -180,7 +180,10 @@ fn copy_entry(
                         q += 1
                     }
                     let base = moved[row.base] else -1
-                    if base < 0 || distance <= 0 || distance > offset - 12 { missing_base = true; break }
+                    if base < 0 || distance <= 0 || distance > offset - 12 {
+                        missing_base = true
+                        break
+                    }
                     var head = List[byte]()
                     for k in 0..p { (mut head).push(bytes[k]) }
                     for x in offset_bytes(at - base) { (mut head).push(x) }
