@@ -579,7 +579,7 @@ pub fn flatten_compared(
 ) -> List[List[FlatEntry]] ! WorkErrors {
     var roots = List[FlatEntry](), trees = List[List[FlatEntry]]()
     if ids.len == 2 {
-        let first = flatten_walk(repo, ids[0], mut reads, true, mut roots, List[FlatEntry]())?
+        let first = flatten_walk(repo, ids[0], mut reads, false, mut roots, List[FlatEntry]())?
         let second = flatten_walk(repo, ids[1], mut reads, false, mut roots, first)?
         (mut trees).push(take first)
         (mut trees).push(take second)
