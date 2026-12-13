@@ -220,13 +220,13 @@ lines fails the leaf by name.
 den is near Git at a few hundred files, not at ten thousand. The speed rows
 hold at 454 files; at 12,000 files the release build is 1.8 to 10 times Git's
 CPU and 6 to 13 times its peak memory (den#193). The same leaf states that in
-eight ratio rows (`tools/ratio-scale-test.py`): `status` with a cold and a warm
+eleven ratio rows (`tools/ratio-scale-test.py`): `status` with a cold and a warm
 index, `diff` and `diff --quiet` with a warm index and with one file changed,
-and a fast-forward and a merging `pull`, on one repository generated with
+a fast-forward and a merging `pull`, `stash`, `commit` and `write-tree`, on one repository generated with
 fast-import. Status and diff run in place, never on copies, each state
 witnessed before it is read. Both tools are measured through the minimal
 parent, the least of nine takes for status and diff and of three for the
-pulls, in rounds across the rows. Each ratio is den's figure over Git's for the
+other commands, in rounds across the rows. Each ratio is den's figure over Git's for the
 same row in the first record, with Git's CPU scaled by how fast the host runs
 Git's three longest commands in the take: Git's own short commands move 5 to 10%
 between takes, too much to ratchet against. The same-take ratio is printed
@@ -292,6 +292,14 @@ make, at two per lookup per level of a binary search; each lookup used to
 scan the side (276 million for this merge). `index-trees-root` and
 `mergetree-at-plan` check that the faster search builds the same trees and the
 same plan.
+
+When comparing two trees for a fast-forward, den reads an unchanged top-level
+subtree once. It reuses the first walk's entries only if the directory has the
+same name and object id. `tools/pull-ff-tree-test.py` checks a 12,000-file
+pull that changes 60 of 1,000 top-level directories. The comparison reads
+5,001 trees on the old side and 301 on the new side, down from 5,001 on each.
+The test compares both complete file lists and the resulting checkout with
+Git. These are object counts, not a claim of near-Git speed.
 
 The warm `diff --quiet` row of the native build rose from 6.5 to 7 for the
 spread between takes on a row whose Git side is about 0.6 ms of CPU: three
