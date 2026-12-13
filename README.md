@@ -104,6 +104,15 @@ and descends only into directories whose tree changed. A missing or corrupt
 old tree on the changed path stops the commit; one in an unchanged sibling
 does not. A commit with nothing staged still reports status.
 
+An ordinary commit checks tracked files like Git's status. If their stat
+fields match the index, den reads only those whose mtime is in the index
+file's own second or later. If it cannot get the index time it reads them
+all. This deliberately shares Git's blind spot: an in-place edit of the
+same size with the old mtime restored before the index, and ctime still
+in the same second, can go unseen until stat data changes. A racy edit
+found while committing another file remains visible to the next status
+(`tools/commit-stat-test.py`).
+
 Two text alignment witnesses remain byte-different from Git's default, despite
 reconstructing the same files. Each input, context width and both outputs are
 bound in `tests/review/diff-hunks.json`; they are not counted as parity.
@@ -441,9 +450,8 @@ blob. Pattern matching decodes quoted patterns and honors ASCII `core.ignorecase
 On LF-native systems, `text`, `text=auto` and `eol=lf` are accepted while they
 change no content bytes. Matched regular text bodies containing CR-LF refuse by
 attribute and path before staging or replacing files; this first step does not
-normalize line endings. Where a text rule may apply, status and diff read a
-tracked body even when its stat data matches its entry, so a CR-LF body is never
-taken as unchanged unread. `text=auto` preserves binary bodies using Git 2.56.0 byte
+normalize line endings. These checks apply when a body is read. `text=auto`
+preserves binary bodies using Git 2.56.0 byte
 statistics over the whole content, including NUL, lone CR and control-byte
 density. Forced `text` and `eol=lf` without auto still refuse CR-LF. A specified
 `text` wins over the legacy `crlf` attribute in either order; `-crlf` alone acts
@@ -470,8 +478,8 @@ comes from den's ordinary configuration: the system, global and repository files
 and `GIT_CONFIG_COUNT` entries. Macro definitions remain refused by name. `ident`,
 working-tree encodings, `crlf` set without `text`, `eol=crlf` and `text` values
 other than `auto` refuse by name when den reads or writes a file they apply to.
-Status and diff take a tracked file whose lstat still matches its index entry as
-that entry's blob, unread, whatever its attributes say, as Git does; only a changed
+Status, diff and ordinary commit take a tracked file whose lstat still matches
+its index entry as that entry's blob, whatever its attributes say; only a changed
 or racily clean file is read and checked (`tools/attribute-statclean-test.py`).
 Worktree commands also refuse `core.eol` other than `lf` or
 `native`; pure index/tree history comparisons do not acquire checkout-configuration
