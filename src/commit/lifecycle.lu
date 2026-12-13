@@ -165,7 +165,7 @@ fn prepare_commit_index(
             index.abort(mut tx)
             return
         }
-        for pos in racy { tx.value.entries[pos].stat[9] = 0 }
+        for pos in racy { tx.value.entries[pos].stat[9] = original.entries[pos].stat[9] }
     }
     if fail == "index-write" {
         index.prepare_injected(mut tx, "write")?
