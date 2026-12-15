@@ -196,7 +196,7 @@ fn perform_pull(
     (mut merge_args).push(copy upstream)
     // The merge takes the bases this pull's walk found for HEAD and upstream.
     let known = refcmd.KnownBases {
-        walked: current != upstream,
+        walked: false,
         ours: oid.parse("sha1", current)?,
         theirs: oid.parse("sha1", upstream)?,
         ids: copy ancestry.bases,
