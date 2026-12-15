@@ -38,11 +38,22 @@ pub fn label(head: worktree.Head) -> str {
 /// "<abbrev> <first-paragraph subject>" of the HEAD commit (measured: the
 /// subject paragraph's lines are joined with one space, as %s is).
 pub fn title(ctx: worktree.Context, id: oid.Oid) -> List[byte] ! commit.CommitErrors {
+    let (heading, _) = title_and_tree(ctx, id)?
+    heading
+}
+
+// Keep the tree id from the same commit the title reads. The walk follows
+// the required first header, not any extra header also named tree.
+fn title_and_tree(
+    ctx: worktree.Context,
+    id: oid.Oid,
+) -> (List[byte], oid.Oid) ! commit.CommitErrors {
     let minimum = worktree.abbrev_start(ctx.repo)?
     let item = walk.read(ctx.repo, id)?
     var out = owned("{history.abbreviate(ctx.repo, id, minimum)?} ")
     add(mut out, commit.subject(item.headers.message)?)
-    out
+    let tree = oid.parse("sha1", str_from_utf8(item.headers.fields[0].value)?)?
+    (out, tree)
 }
 
 // The trees are built and written in a region of their own, and only the
@@ -139,13 +150,26 @@ pub fn construct(
     message: List[byte],
 ) -> Snapshot ! commit.CommitErrors {
     var reads = 0
-    construct_counted(ctx, snapshot, message, mut reads)?
+    construct_checked(ctx, snapshot, message, false, mut reads)?
 }
 
+// Only push calls this with a snapshot from scan_index_with_warnings. That
+// scan flattened the complete HEAD tree, reading and validating every tree
+// object. A public caller's Snapshot offers no such proof.
 fn construct_counted(
     ctx: worktree.Context,
     snapshot: worktree.Snapshot,
     message: List[byte],
+    mut reads: int,
+) -> Snapshot ! commit.CommitErrors {
+    construct_checked(ctx, snapshot, message, true, mut reads)?
+}
+
+fn construct_checked(
+    ctx: worktree.Context,
+    snapshot: worktree.Snapshot,
+    message: List[byte],
+    head_walked: bool,
     mut reads: int,
 ) -> Snapshot ! commit.CommitErrors {
     let head = snapshot.head
@@ -157,13 +181,18 @@ fn construct_counted(
         }
     }
     let branch = label(head)
-    let heading = title(ctx, head.commits[0])?
+    let (heading, head_tree) = title_and_tree(ctx, head.commits[0])?
     let author = commit_format.identity_text(commit.environment_identity(ctx, "AUTHOR", "")?)?
     let committer = commit_format.identity_text(commit.environment_identity(ctx, "COMMITTER", "")?)?
     var plain = index.empty(snapshot.index.version)?
     plain.entries = copy snapshot.index.entries
     let index_tree = write_trees(ctx, plain)?
-    read_index_trees(ctx, index_tree, mut reads)?
+    // Compare the freshly assembled root, never an index cache hint. Equal
+    // roots name the very same subtrees. A staged change that gives another
+    // root still has every stored tree checked before we publish anything.
+    if !head_walked || !oid.equal(index_tree, head_tree) {
+        read_index_trees(ctx, index_tree, mut reads)?
+    }
     var index_message = owned("index on {branch}: ")
     add(mut index_message, heading)
     (mut index_message).push(10 as byte)
