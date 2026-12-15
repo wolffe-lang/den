@@ -81,13 +81,14 @@ fn write_assembly(ctx: worktree.Context, value: index.Index) -> oid.Oid ! commit
 // it. The write only checked that each tree exists;
 // here each tree of the index tree is read once, in a region of its own, and a
 // read that fails runs again outside, where its error leaves.
-fn read_index_trees(ctx: worktree.Context, root: oid.Oid) -> () ! commit.CommitErrors {
+fn read_index_trees(ctx: worktree.Context, root: oid.Oid, mut reads: int) -> () ! commit.CommitErrors {
     var reader = object.reader_batch(ctx.repo)
     defer object.release(mut reader)
     var pending = [copy root]
     while pending.len > 0 {
         let next = (mut pending).pop() else |_| { return invalid_tree }
         var found = List[oid.Oid](), failed = false
+        reads += 1
         region tree {
             let stored = object.read_loaded(reader, next, 1000000000) else |_| {
                 failed = true
@@ -106,6 +107,7 @@ fn read_index_trees(ctx: worktree.Context, root: oid.Oid) -> () ! commit.CommitE
             if !failed { found = copy subtrees }
         }
         if failed {
+            reads += 1
             let stored = object.read_loaded(reader, next, 1000000000)?
             let _ = object.parse_tree(stored.data, "sha1")?
             return invalid_tree
@@ -132,6 +134,16 @@ pub fn construct(
     snapshot: worktree.Snapshot,
     message: List[byte],
 ) -> Snapshot ! commit.CommitErrors {
+    var reads = 0
+    construct_counted(ctx, snapshot, message, mut reads)?
+}
+
+fn construct_counted(
+    ctx: worktree.Context,
+    snapshot: worktree.Snapshot,
+    message: List[byte],
+    mut reads: int,
+) -> Snapshot ! commit.CommitErrors {
     let head = snapshot.head
     if head.commits.len != 1 { return Unsupported("stash unborn HEAD") }
     for entry in snapshot.index.entries {
@@ -147,7 +159,7 @@ pub fn construct(
     var plain = index.empty(snapshot.index.version)?
     plain.entries = copy snapshot.index.entries
     let index_tree = write_trees(ctx, plain)?
-    read_index_trees(ctx, index_tree)?
+    read_index_trees(ctx, index_tree, mut reads)?
     var index_message = owned("index on {branch}: ")
     add(mut index_message, heading)
     (mut index_message).push(10 as byte)
