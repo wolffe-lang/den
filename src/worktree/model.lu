@@ -580,7 +580,7 @@ pub fn flatten_compared(
     mut reads: int,
 ) -> List[List[FlatEntry]] ! WorkErrors {
     var roots = List[FlatEntry](), trees = List[List[FlatEntry]]()
-    if ids.len >= 2 {
+    if ids.len == 2 {
         let first = flatten_walk(repo, ids[0], mut reads, true, mut roots, List[FlatEntry]())?
         var later = List[List[FlatEntry]]()
         for id in ids[1..] {
