@@ -194,13 +194,21 @@ fn perform_pull(
         (mut merge_args).push("--ff")
     }
     (mut merge_args).push(copy upstream)
-    refcmd.run_pull_counted(merge_args, action, upstream, quiet, mut work)
+    // The merge takes the bases this pull's walk found for HEAD and upstream.
+    let known = refcmd.KnownBases {
+        walked: current != upstream,
+        ours: oid.parse("sha1", current)?,
+        theirs: oid.parse("sha1", upstream)?,
+        ids: copy ancestry.bases,
+    }
+    refcmd.run_pull_counted(merge_args, action, upstream, quiet, known, mut work)
 }
 
 /// Whether a pull is a fast-forward (HEAD an ancestor of upstream) and whether
-/// it is already up to date (upstream an ancestor of HEAD), and how many
-/// commits the walk that answered read (the ancestry rows count it).
-pub struct PullAncestry { forward: bool, up_to_date: bool, read: int }
+/// it is already up to date (upstream an ancestor of HEAD), how many commits
+/// the walk that answered read (the ancestry rows count it), and the bases it
+/// found (none for equal tips, which need no walk).
+pub struct PullAncestry { forward: bool, up_to_date: bool, read: int, bases: List[oid.Oid] }
 
 /// Both answers from the merge base of HEAD and upstream: a fast-forward when
 /// that base is HEAD alone, up to date when it is upstream alone. Equal tips are
@@ -223,9 +231,11 @@ pub fn pull_ancestry_counted(
     upstream: str,
     mut walks: int,
 ) -> PullAncestry ! object.StoreErrors {
-    if current == upstream { return PullAncestry { forward: true, up_to_date: true, read: 0 } }
+    if current == upstream {
+        return PullAncestry { forward: true, up_to_date: true, read: 0, bases: List[oid.Oid]() }
+    }
     let ours = oid.parse("sha1", current)?, theirs = oid.parse("sha1", upstream)?
-    var forward = false, up_to_date = false, read = 0, failed = false
+    var forward = false, up_to_date = false, read = 0, failed = false, bases = List[oid.Oid]()
     walks += 1
     region ancestry {
         let found = mergetree.bases_counted(repo, ours, theirs) else |_| {
@@ -235,6 +245,7 @@ pub fn pull_ancestry_counted(
         forward = found.ids.len == 1 && oid.equal(found.ids[0], ours)
         up_to_date = found.ids.len == 1 && oid.equal(found.ids[0], theirs)
         read = found.read
+        bases = copy found.ids
     }
     if failed {
         walks += 1
@@ -272,8 +283,9 @@ pub fn pull_ancestry_counted(
         forward = found.ids.len == 1 && oid.equal(found.ids[0], ours)
         up_to_date = found.ids.len == 1 && oid.equal(found.ids[0], theirs)
         read = found.read
+        bases = copy found.ids
     }
-    PullAncestry { forward: forward, up_to_date: up_to_date, read: read }
+    PullAncestry { forward: forward, up_to_date: up_to_date, read: read, bases: bases }
 }
 
 /// Fetch then delegate the selected bounded merge/rebase; explicit policy

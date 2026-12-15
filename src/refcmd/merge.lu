@@ -23,6 +23,20 @@ pub struct MergeWork { scans: int, walks: int, reads: int }
 /// Nothing counted yet.
 pub fn merge_work() -> MergeWork { MergeWork { scans: 0, walks: 0, reads: 0 } }
 
+/// The merge bases a pull's own walk found for ours and theirs (walked), for
+/// the merge it runs to take instead of walking for them again.
+pub struct KnownBases { walked: bool, ours: oid.Oid, theirs: oid.Oid, ids: List[oid.Oid] }
+
+/// No walk made: a merge walks for its bases itself.
+pub fn no_bases() -> KnownBases {
+    KnownBases {
+        walked: false,
+        ours: oid.Oid { algorithm: "", bytes: List[byte]() },
+        theirs: oid.Oid { algorithm: "", bytes: List[byte]() },
+        ids: List[oid.Oid](),
+    }
+}
+
 fn state_file(ctx: worktree.Context, name: str, data: List[byte]) -> () ! commit.CommitErrors {
     let path = refs.administrative(ctx.repo, name, false)?
     let fd = fs_open_mode(path, 1)?
@@ -427,13 +441,14 @@ fn stat_text(
 
 fn merge_command(args: List[str]) -> int ! commit.CommitErrors {
     var work = merge_work()
-    merge_command_with(args, "", "", mut work)?
+    merge_command_with(args, "", "", no_bases(), mut work)?
 }
 
 fn merge_command_with(
     args: List[str],
     reflog: str,
     label: str,
+    known: KnownBases,
     mut work: MergeWork,
 ) -> int ! commit.CommitErrors {
     let ctx = worktree.discover(".")?
@@ -562,7 +577,12 @@ fn merge_command_with(
     // command. A phase that fails is run again outside its region, where its
     // error's message can leave it (a message built inside would be freed).
     var bases = [copy target]
-    if !oid.equal(head.commits[0], target) {
+    if known.walked && oid.equal(known.ours, head.commits[0]) && oid.equal(known.theirs, target) {
+        // The pull running this merge walked for these two commits' bases
+        // already; the same walk finds the same bases. Where a local commit is
+        // dated before upstream's history, each walk read all of it (den#193).
+        bases = copy known.ids
+    } else if !oid.equal(head.commits[0], target) {
         var failed = false
         work.walks += 1
         region ancestry {

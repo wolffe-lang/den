@@ -8,10 +8,11 @@ fn pull_dispatch(
     action: str,
     label: str,
     quiet: bool,
+    known: KnownBases,
     mut work: MergeWork,
 ) -> int ! commit.CommitErrors {
     if args.len == 0 { return Unsupported("pull missing history operation") }
-    if args[0] == "merge" { return merge_command_with(args, action, label, mut work)? }
+    if args[0] == "merge" { return merge_command_with(args, action, label, known, mut work)? }
     if args[0] == "rebase" { return rebase_command_with(args, action, quiet)? }
     Unsupported("pull history operation {args[0]}")
 }
@@ -20,18 +21,20 @@ fn pull_dispatch(
 /// tree/replay engine. All inherited M3 safety checks and scope limits remain.
 pub fn run_pull(args: List[str], action: str, label: str, quiet: bool) -> int {
     var work = merge_work()
-    run_pull_counted(args, action, label, quiet, mut work)
+    run_pull_counted(args, action, label, quiet, no_bases(), mut work)
 }
 
-/// run_pull, adding a merge's scans, walks and tree reads to work.
+/// run_pull, a merge taking the bases known for its two commits, adding its
+/// scans, walks and tree reads to work.
 pub fn run_pull_counted(
     args: List[str],
     action: str,
     label: str,
     quiet: bool,
+    known: KnownBases,
     mut work: MergeWork,
 ) -> int {
-    pull_dispatch(args, action, label, quiet, mut work) else |e| match e {
+    pull_dispatch(args, action, label, quiet, known, mut work) else |e| match e {
         Fatal(message) => { eprint("fatal: {message}"); 128 },
         Failure(message) => { eprint("error: {message}"); 1 },
         Unsupported(message) => {
