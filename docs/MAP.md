@@ -931,16 +931,16 @@ format checking, corpus reproducibility and the static archive checks.
 ### Toolchain input identity
 
 `wolf-toolchain.toml` and `den-oracle.toml` retain archive, source and container
-pins. At the 0.2.44 pin (2026-12-04) two release-API reads of wolf's release
+pins. At the 0.2.47 pin (2026-12-15) two release-API reads of wolf's release
 agree on asset IDs, names and digests, its tag resolves to the pinned commit,
 and every pinned archive hashes to its digest (the reads and tag object are in
-`notes/pins-0.2.44/`); lupin 0.1.63's two reads and tag are from the 0.2.41 pin,
+`notes/pins-0.2.47/`); lupin 0.1.63's two reads and tag are from the 0.2.41 pin,
 and the 0.2.35 reads, both kept in the history at commit 3281f37.
 These are input identities, not test verdicts.
 
 | Linux x86-64 archive | Release asset ID | SHA-256 |
 |---|---:|---|
-| wolf 0.2.44 | 829899451 | `2e241838169b101af336ed047301f9e56b6534c256a85f96b7d9ee001d6b85a1` |
+| wolf 0.2.47 | 884574647 | `cd2d0595b2cd4d2de68daea0928f37697967fd6afcca4d361a8dcad97b29a444` |
 | lupin 0.1.63 | 786018755 | `45e71c6f8f577f045312d58be28e70abd5f94f2160740043976da041501df554` |
 
 The oracle executable is Git 2.56.0, SHA-256
