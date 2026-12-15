@@ -7,7 +7,7 @@ from pathlib import Path
 import runpy
 
 ROOT = Path(__file__).resolve().parents[1]
-IDENTITY = ROOT / 'notes/pins-0.2.44/identity.json'
+IDENTITY = ROOT / 'notes/pins-0.2.47/identity.json'
 
 
 def differences(pin, expected):
@@ -59,7 +59,7 @@ def main():
     except (OSError, ValueError, KeyError, TypeError, AssertionError) as error:
         print(f'FAIL toolchain-release-identity-proof: {type(error).__name__}: {error}', flush=True)
         return 2
-    print(('FAIL ' if wrong else 'PASS ') + 'toolchain-release-identity-0244: ' +
+    print(('FAIL ' if wrong else 'PASS ') + 'toolchain-release-identity-0247: ' +
           ('; '.join(wrong) if wrong else 'compiler, bundled std, archives and newest identity agree'), flush=True)
     return int(bool(wrong))
 
