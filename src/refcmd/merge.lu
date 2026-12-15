@@ -14,6 +14,15 @@ use revision
 use walk
 use worktree
 
+/// The work a merge does that a merging pull's rows count
+/// (tools/pull-merge-work-test.py): the work-tree scans it starts, the
+/// merge-base walks it makes and the tree objects its comparison reads. A
+/// merging pull adds the walk it makes before the merge.
+pub struct MergeWork { scans: int, walks: int, reads: int }
+
+/// Nothing counted yet.
+pub fn merge_work() -> MergeWork { MergeWork { scans: 0, walks: 0, reads: 0 } }
+
 fn state_file(ctx: worktree.Context, name: str, data: List[byte]) -> () ! commit.CommitErrors {
     let path = refs.administrative(ctx.repo, name, false)?
     let fd = fs_open_mode(path, 1)?
@@ -82,13 +91,16 @@ fn flat_files(files: List[diff.File]) -> List[worktree.FlatEntry] {
 /// transition is never run again, since it writes files. validated: value is
 /// as index.parse returned it or as a scan validated it, unchanged since, so
 /// the transition's scan makes no validation pass (worktree.scan_index_held).
+/// A transition handed no scan scans the work tree itself: one more in scans.
 fn transition_released(
     ctx: worktree.Context,
     mut value: index.Index,
     target: List[worktree.FlatEntry],
     scanned: List[worktree.Snapshot],
     validated: bool,
+    mut scans: int,
 ) -> () ! worktree.WorkErrors {
+    if scanned.len != 1 { scans += 1 }
     var error_payload = "", raised = 0
     region transition {
         var next = copy value
@@ -404,10 +416,16 @@ fn stat_text(
 }
 
 fn merge_command(args: List[str]) -> int ! commit.CommitErrors {
-    merge_command_with(args, "", "")?
+    var work = merge_work()
+    merge_command_with(args, "", "", mut work)?
 }
 
-fn merge_command_with(args: List[str], reflog: str, label: str) -> int ! commit.CommitErrors {
+fn merge_command_with(
+    args: List[str],
+    reflog: str,
+    label: str,
+    mut work: MergeWork,
+) -> int ! commit.CommitErrors {
     let ctx = worktree.discover(".")?
     controls(ctx, "merge")?
     if worktree.config_bool(ctx, "commit.gpgsign", false)? { return Unsupported("merge signing") }
@@ -536,6 +554,7 @@ fn merge_command_with(args: List[str], reflog: str, label: str) -> int ! commit.
     var bases = [copy target]
     if !oid.equal(head.commits[0], target) {
         var failed = false
+        work.walks += 1
         region ancestry {
             let found = mergetree.bases(ctx.repo, head.commits[0], target) else |_| {
                 failed = true
@@ -543,7 +562,10 @@ fn merge_command_with(args: List[str], reflog: str, label: str) -> int ! commit.
             }
             bases = copy found
         }
-        if failed { bases = mergetree.bases(ctx.repo, head.commits[0], target)? }
+        if failed {
+            work.walks += 1
+            bases = mergetree.bases(ctx.repo, head.commits[0], target)?
+        }
     }
     if bases.len > 1 { return Unsupported("merge recursive criss-cross bases") }
     if bases.len == 0 { return Fatal("refusing to merge unrelated histories") }
@@ -569,15 +591,18 @@ fn merge_command_with(args: List[str], reflog: str, label: str) -> int ! commit.
     var input_ids = [copy head.commits[0], copy target]
     if !fast { (mut input_ids).push(copy bases[0]) }
     let bodies = !fast || stat && !quiet
-    var inputs = List[List[diff.File]](), compare_failed = false
+    var inputs = List[List[diff.File]](), compare_failed = false, reads = 0
     region comparing {
-        let found = mergetree.compared(ctx.repo, input_ids, bodies) else |_| {
+        let found = mergetree.compared_counted(ctx.repo, input_ids, bodies, mut reads) else |_| {
             compare_failed = true
             List[List[diff.File]]()
         }
         inputs = copy found
     }
-    if compare_failed { inputs = mergetree.compared(ctx.repo, input_ids, bodies)? }
+    if compare_failed {
+        inputs = mergetree.compared_counted(ctx.repo, input_ids, bodies, mut reads)?
+    }
+    work.reads += reads
     if !fast && !upto && !stop && !squash && !noedit {
         return Unsupported("merge editor execution")
     }
@@ -588,13 +613,17 @@ fn merge_command_with(args: List[str], reflog: str, label: str) -> int ! commit.
     if fast { plan.files = copy inputs[1] }
     if !fast && !upto {
         var dirty = false, scan_failed = false
+        work.scans += 1
         region dirt {
             dirty = locally_changed(ctx, held.value) else |_| {
                 scan_failed = true
                 false
             }
         }
-        if scan_failed { dirty = locally_changed(ctx, held.value)? }
+        if scan_failed {
+            work.scans += 1
+            dirty = locally_changed(ctx, held.value)?
+        }
         if dirty { return Unsupported("merge dirty recursive recovery") }
         let style = ctx.repo.config["merge.conflictstyle"] else "merge"
         plan = mergetree.plan_with_policy(
@@ -623,6 +652,7 @@ fn merge_command_with(args: List[str], reflog: str, label: str) -> int ! commit.
     }
     if !fast {
         var staged = "", scan_failed = false
+        work.scans += 1
         region staging {
             let found = staged_paths(ctx, held.value) else |_| {
                 scan_failed = true
@@ -630,7 +660,10 @@ fn merge_command_with(args: List[str], reflog: str, label: str) -> int ! commit.
             }
             staged = copy found
         }
-        if scan_failed { staged = staged_paths(ctx, held.value)? }
+        if scan_failed {
+            work.scans += 1
+            staged = staged_paths(ctx, held.value)?
+        }
         if staged != "" {
             eprint(
                 "error: Your local changes to the following files would be overwritten by merge:\n{staged}Merge with strategy ort failed.",
@@ -657,6 +690,7 @@ fn merge_command_with(args: List[str], reflog: str, label: str) -> int ! commit.
             flat_files(inputs[0]),
             List[worktree.Snapshot](),
             true,
+            mut work.scans,
         )?
     }
     var assembled = List[index.TreeAssembly]()
@@ -665,6 +699,7 @@ fn merge_command_with(args: List[str], reflog: str, label: str) -> int ! commit.
     // A fast-forward writes nothing between its checks and its transition, so
     // the transition takes the checks' scan of the work tree.
     var refused = false, scanned = List[worktree.Snapshot]()
+    work.scans += 1
     region safety {
         if fast {
             // tx.value is as index.begin parsed it (a fast-forward makes no
@@ -679,6 +714,7 @@ fn merge_command_with(args: List[str], reflog: str, label: str) -> int ! commit.
         }
     }
     if refused {
+        work.scans += 1
         worktree.merge_check(ctx, tx.value, flat) else |e| match e {
             Failure(text) => {
                 eprint("error: {text}")
@@ -714,7 +750,7 @@ fn merge_command_with(args: List[str], reflog: str, label: str) -> int ! commit.
     // tx.value is unchanged since the safety check: a merge's check scanned and
     // validated the first transition's index, and a fast-forward's held
     // index.begin's parse.
-    transition_released(ctx, mut tx.value, flat, scanned, true)?
+    transition_released(ctx, mut tx.value, flat, scanned, true, mut work.scans)?
     conflict_index(mut tx.value, plan.stages)?
     index.commit(mut tx)?
     for line in plan.messages { print(line) }
