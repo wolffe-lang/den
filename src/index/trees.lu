@@ -118,18 +118,20 @@ pub fn build_trees_work(
                     (mut dirs).push(directory(path, component, parent))
                     // Cache children sort by component (cache_before), not by
                     // the index's slash-aware position among full path strings.
-                    var children = copy dirs[parent].children
-                    moves += children.len
-                    (mut children).push(found)
+                    // Append in place. In index order, equal-width siblings
+                    // never shift; copying the prefix on every append moved
+                    // half a million positions for 1,000 root directories.
+                    (mut dirs[parent].children).push(found)
                     moves += 1
-                    var at = children.len - 1
-                    while at > 0 && cache_before(component, dirs[children[at - 1]].component) {
-                        children[at] = children[at - 1]
+                    var at = dirs[parent].children.len - 1
+                    while at > 0 {
+                        let previous = dirs[parent].children[at - 1]
+                        if !cache_before(component, dirs[previous].component) { break }
+                        dirs[parent].children[at] = previous
                         moves += 1
                         at -= 1
                     }
-                    children[at] = found
-                    dirs[parent].children = children
+                    dirs[parent].children[at] = found
                 }
                 parent = found
                 if intent { dirs[parent].invalidated = true } else { dirs[parent].count += 1 }
@@ -145,6 +147,7 @@ pub fn build_trees_work(
         })
     }
     var objects = List[TreeObject]()
+    (mut objects).reserve(dirs.len)
     var at = dirs.len
     while at > 0 {
         at -= 1
@@ -164,18 +167,18 @@ pub fn build_trees_work(
     (mut pending).push(0)
     while pending.len > 0 {
         let index = (mut pending).pop() else |_| { return invalid_index }
-        let node = copy dirs[index]
+        // Read only the cache fields, not a copy of all the tree entries.
         append(
             mut cache,
             cache_record(
-                node.component,
-                if node.invalidated then -1 else node.count,
-                node.children.len,
-                node.id,
+                dirs[index].component,
+                if dirs[index].invalidated then -1 else dirs[index].count,
+                dirs[index].children.len,
+                dirs[index].id,
             ),
         )
-        var child = node.children.len
-        while child > 0 { child -= 1; (mut pending).push(node.children[child]) }
+        var child = dirs[index].children.len
+        while child > 0 { child -= 1; (mut pending).push(dirs[index].children[child]) }
     }
     TreeAssembly { root: oid.from_bytes("sha1", dirs[0].id)?, objects: objects, cache: cache }
 }
