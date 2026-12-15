@@ -21,7 +21,11 @@ fn pull_option(repo: repository.Repo, key: str) -> List[str] {
     [copy value]
 }
 
-fn perform_pull(args: List[str], mut observer: observe.Observer) -> int ! object.StoreErrors {
+fn perform_pull(
+    args: List[str],
+    mut observer: observe.Observer,
+    mut work: refcmd.MergeWork,
+) -> int ! object.StoreErrors {
     let repo = repository.discover(".")?
     let branch = remote.current_branch(repo)?
     if branch == "" { return Unsupported("pull while detached") }
@@ -145,7 +149,7 @@ fn perform_pull(args: List[str], mut observer: observe.Observer) -> int ! object
     if fetched != 0 { return 1 }
     let current = oid.hex(refs.read(repo, "HEAD")?)?
     let upstream = oid.hex(refs.read(repo, destination)?)?
-    let ancestry = pull_ancestry(repo, current, upstream)?
+    let ancestry = pull_ancestry_counted(repo, current, upstream, mut work.walks)?
     let forward = ancestry.forward
     let up_to_date = ancestry.up_to_date
     let divergent = !forward && !up_to_date
@@ -190,7 +194,7 @@ fn perform_pull(args: List[str], mut observer: observe.Observer) -> int ! object
         (mut merge_args).push("--ff")
     }
     (mut merge_args).push(copy upstream)
-    refcmd.run_pull(merge_args, action, upstream, quiet)
+    refcmd.run_pull_counted(merge_args, action, upstream, quiet, mut work)
 }
 
 /// Whether a pull is a fast-forward (HEAD an ancestor of upstream) and whether
@@ -208,9 +212,21 @@ pub fn pull_ancestry(
     current: str,
     upstream: str,
 ) -> PullAncestry ! object.StoreErrors {
+    var walks = 0
+    pull_ancestry_counted(repo, current, upstream, mut walks)?
+}
+
+/// pull_ancestry, adding one to walks for each merge-base walk it makes.
+pub fn pull_ancestry_counted(
+    repo: repository.Repo,
+    current: str,
+    upstream: str,
+    mut walks: int,
+) -> PullAncestry ! object.StoreErrors {
     if current == upstream { return PullAncestry { forward: true, up_to_date: true, read: 0 } }
     let ours = oid.parse("sha1", current)?, theirs = oid.parse("sha1", upstream)?
     var forward = false, up_to_date = false, read = 0, failed = false
+    walks += 1
     region ancestry {
         let found = mergetree.bases_counted(repo, ours, theirs) else |_| {
             failed = true
@@ -221,6 +237,7 @@ pub fn pull_ancestry(
         read = found.read
     }
     if failed {
+        walks += 1
         let found = mergetree.bases_counted(repo, ours, theirs) else |e| match e {
             invalid_index => { return invalid },
             unmerged => { return invalid },
@@ -268,7 +285,23 @@ pub fn pull_command(args: List[str]) -> int {
 
 /// The result and failures of `pull_command`, with caller-owned observation.
 pub fn pull_command_observed(args: List[str], mut observer: observe.Observer) -> int {
-    perform_pull(args, mut observer) else |e| match e {
+    var work = refcmd.merge_work()
+    pull_command_work(args, mut observer, mut work)
+}
+
+/// pull_command, adding the pull's merge-base walk and its merge's scans, walks
+/// and tree reads to work (probes/pull-work-client).
+pub fn pull_counted(args: List[str], mut work: refcmd.MergeWork) -> int {
+    var observer = observe.disabled()
+    pull_command_work(args, mut observer, mut work)
+}
+
+fn pull_command_work(
+    args: List[str],
+    mut observer: observe.Observer,
+    mut work: refcmd.MergeWork,
+) -> int {
+    perform_pull(args, mut observer, mut work) else |e| match e {
         Unsupported(message) => {
             observe.clear(mut observer)
             if startup_diagnostic(message) { return 1 }
