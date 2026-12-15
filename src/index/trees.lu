@@ -118,20 +118,18 @@ pub fn build_trees_work(
                     (mut dirs).push(directory(path, component, parent))
                     // Cache children sort by component (cache_before), not by
                     // the index's slash-aware position among full path strings.
-                    // Append in place. In index order, equal-width siblings
-                    // never shift; copying the prefix on every append moved
-                    // half a million positions for 1,000 root directories.
-                    (mut dirs[parent].children).push(found)
+                    var children = copy dirs[parent].children
+                    moves += children.len
+                    (mut children).push(found)
                     moves += 1
-                    var at = dirs[parent].children.len - 1
-                    while at > 0 {
-                        let previous = dirs[parent].children[at - 1]
-                        if !cache_before(component, dirs[previous].component) { break }
-                        dirs[parent].children[at] = previous
+                    var at = children.len - 1
+                    while at > 0 && cache_before(component, dirs[children[at - 1]].component) {
+                        children[at] = children[at - 1]
                         moves += 1
                         at -= 1
                     }
-                    dirs[parent].children[at] = found
+                    children[at] = found
+                    dirs[parent].children = children
                 }
                 parent = found
                 if intent { dirs[parent].invalidated = true } else { dirs[parent].count += 1 }
