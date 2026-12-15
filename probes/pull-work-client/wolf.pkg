@@ -1,0 +1,9 @@
+pkg {
+    name: "pull-work-client",
+    edition: "1",
+    capabilities: [env, fs, exec, net],
+    deps: {
+        refcmd: {path: "../../src/refcmd"},
+        wiregit: {path: "../../src/wiregit"},
+    },
+}

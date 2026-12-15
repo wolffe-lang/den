@@ -1,0 +1,16 @@
+// Independent API client for the work a pull does before and in its merge:
+// run `pull` with the given arguments in the current directory through
+// wiregit.pull_counted, then print on standard error the work-tree scans,
+// merge-base walks and comparison tree reads it counted, and its exit, for
+// tools/pull-merge-work-test.py. The pull's own output is left as it is.
+use refcmd
+use wiregit
+
+fn main() -> int {
+    var args = ["pull"]
+    for arg in env_args() { (mut args).push(copy arg) }
+    var work = refcmd.merge_work()
+    let code = wiregit.pull_counted(args, mut work)
+    eprint("scans={work.scans} walks={work.walks} reads={work.reads} exit={code}")
+    code
+}
