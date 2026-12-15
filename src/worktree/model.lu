@@ -569,20 +569,28 @@ pub fn flatten_tree(repo: repository.Repo, id: oid.Oid) -> List[FlatEntry] ! Wor
     flatten_walk(repo, id, mut reads, false, mut roots, List[FlatEntry]())?
 }
 
-/// Flatten a comparison's endpoints, counting directory object reads. For a
-/// pair, remember the first tree's top-level directory names and ids. Only
-/// after that walk validates the entire tree may the second reuse its leaves.
+/// Flatten a comparison's endpoints, counting directory object reads. Remember
+/// the first tree's top-level directory names and ids. Only after that walk
+/// validates the entire tree may each later one reuse its leaves: a merge's
+/// theirs and base as a fast-forward's second tree (each walk read every tree
+/// of all three endpoints, 15,003 reads for a 12,000-file merging pull).
 pub fn flatten_compared(
     repo: repository.Repo,
     ids: List[oid.Oid],
     mut reads: int,
 ) -> List[List[FlatEntry]] ! WorkErrors {
     var roots = List[FlatEntry](), trees = List[List[FlatEntry]]()
-    if ids.len == 2 {
+    if ids.len >= 2 {
         let first = flatten_walk(repo, ids[0], mut reads, true, mut roots, List[FlatEntry]())?
-        let second = flatten_walk(repo, ids[1], mut reads, false, mut roots, first)?
+        var later = List[List[FlatEntry]]()
+        for id in ids[1..] {
+            (mut later).push(flatten_walk(repo, id, mut reads, false, mut roots, first)?)
+        }
         (mut trees).push(take first)
-        (mut trees).push(take second)
+        for i in 0..later.len {
+            (mut trees).push(take later[i])
+            later[i] = List[FlatEntry]()
+        }
     } else {
         for id in ids {
             (mut trees).push(
