@@ -71,6 +71,18 @@ pub fn build_trees(value: Index) -> TreeAssembly ! IndexErrors {
 /// it and every deeper one, and a new directory is made and opened; no closed
 /// directory comes back.
 pub fn build_trees_counted(value: Index, mut compares: int) -> TreeAssembly ! IndexErrors {
+    var moves = 0
+    build_trees_work(value, mut compares, mut moves)?
+}
+
+/// build_trees_counted, also counting child positions appended to a cache
+/// list, copied when growing one explicitly or shifted to keep it in order.
+/// Allocator work inside a list push is not counted.
+pub fn build_trees_work(
+    value: Index,
+    mut compares: int,
+    mut moves: int,
+) -> TreeAssembly ! IndexErrors {
     check_version(value.version)?
     validate_entries(value.entries)?
     validate_extensions(value.extensions)?
@@ -107,10 +119,13 @@ pub fn build_trees_counted(value: Index, mut compares: int) -> TreeAssembly ! In
                     // Cache children sort by component (cache_before), not by
                     // the index's slash-aware position among full path strings.
                     var children = copy dirs[parent].children
+                    moves += children.len
                     (mut children).push(found)
+                    moves += 1
                     var at = children.len - 1
                     while at > 0 && cache_before(component, dirs[children[at - 1]].component) {
                         children[at] = children[at - 1]
+                        moves += 1
                         at -= 1
                     }
                     children[at] = found
