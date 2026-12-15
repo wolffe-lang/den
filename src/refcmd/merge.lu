@@ -283,21 +283,30 @@ fn tree_list(
     [tree_objects(ctx, files)?]
 }
 
+/// A true merge's one scan of the work tree before its writes, pushed onto out
+/// for its region (see merge_command_with). value is as worktree.read_index
+/// parsed it, so the scan makes no validation pass.
+fn merge_scan(
+    ctx: worktree.Context,
+    value: index.Index,
+    mut out: List[worktree.Snapshot],
+) -> () ! worktree.WorkErrors {
+    let snapshot = worktree.scan_index_held(ctx, value, true)?
+    (mut out).push(snapshot)
+}
+
 /// Whether the scan finds a local change (untracked and ignored paths are not).
-/// value is as worktree.read_index parsed it, so the scan makes no validation
-/// pass.
-fn locally_changed(ctx: worktree.Context, value: index.Index) -> bool ! worktree.WorkErrors {
-    for row in worktree.scan_index_held(ctx, value, true)?.rows {
+fn locally_changed(snapshot: worktree.Snapshot) -> bool {
+    for row in snapshot.rows {
         if !row.untracked && !row.ignored && (row.x != " " || row.y != " ") { return true }
     }
     false
 }
 
-/// The staged paths a merge would overwrite, one indented line each. value is
-/// as worktree.read_index parsed it, so the scan makes no validation pass.
-fn staged_paths(ctx: worktree.Context, value: index.Index) -> str ! worktree.WorkErrors {
+/// The staged paths a merge would overwrite, one indented line each.
+fn staged_paths(snapshot: worktree.Snapshot) -> str ! worktree.WorkErrors {
     var staged = ""
-    for row in worktree.scan_index_held(ctx, value, true)?.rows {
+    for row in snapshot.rows {
         if !row.untracked && !row.ignored && row.x != " " {
             staged += "  {str_from_utf8(row.path)?}\n"
         }
@@ -611,20 +620,26 @@ fn merge_command_with(
     // over again until the merge ended (den#145).
     var plan = mergetree.Plan { files: [], stages: [], messages: [], conflicts: [] }
     if fast { plan.files = copy inputs[1] }
-    if !fast && !upto {
-        var dirty = false, scan_failed = false
-        work.scans += 1
-        region dirt {
-            dirty = locally_changed(ctx, held.value) else |_| {
-                scan_failed = true
-                false
-            }
+    // A true merge's dirt check, its staged check and its first transition read
+    // one scan of the work tree: nothing writes the work tree between them, and
+    // the transition takes the scan only when the lock keeps the index value it
+    // was made from. Each scan listed every directory and read the status of
+    // every tracked file; a merging pull made five (den#193).
+    var scan_failed = false
+    if !fast && !upto { work.scans += 1 }
+    var dirt = copy region {
+        var one = List[worktree.Snapshot]()
+        if !fast && !upto {
+            merge_scan(ctx, held.value, mut one) else |_| { scan_failed = true }
         }
+        one
+    }
+    if !fast && !upto {
         if scan_failed {
             work.scans += 1
-            dirty = locally_changed(ctx, held.value)?
+            dirt = [worktree.scan_index_held(ctx, held.value, true)?]
         }
-        if dirty { return Unsupported("merge dirty recursive recovery") }
+        if locally_changed(dirt[0]) { return Unsupported("merge dirty recursive recovery") }
         let style = ctx.repo.config["merge.conflictstyle"] else "merge"
         plan = mergetree.plan_with_policy(
             ctx,
@@ -651,19 +666,7 @@ fn merge_command_with(
         print("Updating {abbrev(ctx.repo,head.commits[0])?}..{abbrev(ctx.repo,target)?}")
     }
     if !fast {
-        var staged = "", scan_failed = false
-        work.scans += 1
-        region staging {
-            let found = staged_paths(ctx, held.value) else |_| {
-                scan_failed = true
-                ""
-            }
-            staged = copy found
-        }
-        if scan_failed {
-            work.scans += 1
-            staged = staged_paths(ctx, held.value)?
-        }
+        let staged = staged_paths(dirt[0])?
         if staged != "" {
             eprint(
                 "error: Your local changes to the following files would be overwritten by merge:\n{staged}Merge with strategy ort failed.",
@@ -671,7 +674,8 @@ fn merge_command_with(
             return 2
         }
     }
-    var tx = index_start_from(ctx, take held) else |e| match e {
+    var parses = 0
+    var tx = index_start_from(ctx, take held, mut parses) else |e| match e {
         Fatal(text) => {
             eprint("error: {text}")
             if fast { return 1 }
@@ -683,35 +687,45 @@ fn merge_command_with(
     defer index.abort(mut tx)
     let flat = flat_files(plan.files)
     if !fast {
-        // tx.value is as index.begin parsed it.
-        transition_released(
-            ctx,
-            mut tx.value,
-            flat_files(inputs[0]),
-            List[worktree.Snapshot](),
-            true,
-            mut work.scans,
-        )?
+        // tx.value is as index.begin parsed it: at no parse, the value the dirt
+        // check scanned, whose scan the transition takes.
+        if parses == 0 {
+            transition_released(
+                ctx,
+                mut tx.value,
+                flat_files(inputs[0]),
+                dirt,
+                true,
+                mut work.scans,
+            )?
+        } else {
+            transition_released(
+                ctx,
+                mut tx.value,
+                flat_files(inputs[0]),
+                List[worktree.Snapshot](),
+                true,
+                mut work.scans,
+            )?
+        }
     }
     var assembled = List[index.TreeAssembly]()
     if !fast { (mut assembled).push(assembled_trees(ctx, plan.files)?) }
     if !fast { read_changed_trees(ctx, head.commits[0], assembled[0].root)? }
-    // A fast-forward writes nothing between its checks and its transition, so
-    // the transition takes the checks' scan of the work tree.
+    // Nothing writes the work tree between the safety check and the transition
+    // (a merge writes only AUTO_MERGE, under .git), so the transition takes the
+    // check's scan of the work tree.
     var refused = false, scanned = List[worktree.Snapshot]()
     work.scans += 1
     region safety {
-        if fast {
-            // tx.value is as index.begin parsed it (a fast-forward makes no
-            // transition before this one).
-            let found = worktree.merge_check_scan(ctx, tx.value, flat, true) else |_| {
-                refused = true
-                List[worktree.Snapshot]()
-            }
-            if !refused { scanned = copy found }
-        } else {
-            worktree.merge_check(ctx, tx.value, flat) else |_| { refused = true }
+        // A fast-forward's tx.value is as index.begin parsed it (it makes no
+        // transition before this one); a merge's first transition made its own,
+        // which the scan validates.
+        let found = worktree.merge_check_scan(ctx, tx.value, flat, fast) else |_| {
+            refused = true
+            List[worktree.Snapshot]()
         }
+        if !refused { scanned = copy found }
     }
     if refused {
         work.scans += 1
