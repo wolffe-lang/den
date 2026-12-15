@@ -146,6 +146,12 @@ fn main() -> int {
     let args = env_args()
     if args.len == 0 { eprint("usage: stash-client MODE"); return 2 }
     let mode = args[0]
+    if mode == "push-work" {
+        var reads = 0
+        let status = stash.run_counted(["stash", "push", "-q"], mut reads)
+        print("reads={reads}")
+        return status
+    }
     if mode == "construct" {
         print(construct(if args.len > 1 then args[1] else ""))
     } else if mode == "records" {
