@@ -284,15 +284,16 @@ fn tree_list(
 }
 
 /// A true merge's one scan of the work tree before its writes, pushed onto out
-/// for its region (see merge_command_with). value is as worktree.read_index
-/// parsed it, so the scan makes no validation pass.
+/// for its region (see merge_command_with) as its checks and its first
+/// transition read it (worktree.transition_view). value is as
+/// worktree.read_index parsed it, so the scan makes no validation pass.
 fn merge_scan(
     ctx: worktree.Context,
     value: index.Index,
     mut out: List[worktree.Snapshot],
 ) -> () ! worktree.WorkErrors {
     let snapshot = worktree.scan_index_held(ctx, value, true)?
-    (mut out).push(snapshot)
+    (mut out).push(worktree.transition_view(snapshot))
 }
 
 /// Whether the scan finds a local change (untracked and ignored paths are not).
@@ -637,7 +638,7 @@ fn merge_command_with(
     if !fast && !upto {
         if scan_failed {
             work.scans += 1
-            dirt = [worktree.scan_index_held(ctx, held.value, true)?]
+            dirt = [worktree.transition_view(worktree.scan_index_held(ctx, held.value, true)?)]
         }
         if locally_changed(dirt[0]) { return Unsupported("merge dirty recursive recovery") }
         let style = ctx.repo.config["merge.conflictstyle"] else "merge"
@@ -725,7 +726,10 @@ fn merge_command_with(
             refused = true
             List[worktree.Snapshot]()
         }
-        if !refused { scanned = copy found }
+        if !refused {
+            let view = [worktree.transition_view(found[0])]
+            scanned = copy view
+        }
     }
     if refused {
         work.scans += 1

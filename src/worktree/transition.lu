@@ -84,6 +84,32 @@ pub fn merge_check(ctx: Context, value: index.Index, target: List[FlatEntry]) ->
     merge_check_supplied(ctx, value, target, Map[str, List[byte]]())?
 }
 
+/// A scan as a transition reads it, for a caller that holds a scan from its
+/// checks until its transition: HEAD's entries, the files and the rows,
+/// without the scan's copy of the index or its directories, which a
+/// transition never reads (prepare). A merge holds two scans until it ends;
+/// held whole, they raised a 12,000-file merging pull's peak by 11%.
+pub fn transition_view(snapshot: Snapshot) -> Snapshot {
+    Snapshot {
+        context: copy snapshot.context,
+        head: copy snapshot.head,
+        index: index.Index {
+            version: snapshot.index.version,
+            entries: List[index.Entry](),
+            extensions: List[index.Extension](),
+        },
+        head_entries: copy snapshot.head_entries,
+        files: copy snapshot.files,
+        directories: List[List[byte]](),
+        rows: copy snapshot.rows,
+        walk_lookups: no_lookups(),
+        row_lookups: no_lookups(),
+        merge_counts: no_lookups(),
+        sort_counts: no_lookups(),
+        validations: snapshot.validations,
+    }
+}
+
 /// merge_check, answering the scan its checks read: a fast-forward passes it
 /// to transition_scanned, which makes the same checks again from it before
 /// any write, so the work tree is scanned once (each of two scans hashed
