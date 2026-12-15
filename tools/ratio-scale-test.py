@@ -80,12 +80,14 @@ NEAR_GIT = 2.0
 RATCHET = {'cpu': 1.10, 'peak': 1.05}
 # The known excesses, each listed with the ratio of the first record that read it, to two decimals (den#193's
 # discovery take, release build, both binaries evicted, the least of three takes). Status CPU read 1.84x cold and
-# 1.87x warm, inside the band, so it is not listed.
+# 1.87x warm, inside the band, so it is not listed. Diff and quiet diff on the warm checkout were listed at 2.85x and
+# 2.81x CPU; keeping clean paths out of the whole-worktree comparison brought them to 1.64x and 1.57x, at or under the
+# band over the ratchet, so their CPU listings are removed and only their peaks stay listed.
 KNOWN = {
     'ratio-status-cold': {'peak': 6.53},
     'ratio-status-warm': {'peak': 5.89},
-    'ratio-diff-warm': {'cpu': 2.85, 'peak': 8.53},
-    'ratio-diff-quiet-warm': {'cpu': 2.81, 'peak': 8.42},
+    'ratio-diff-warm': {'peak': 8.53},
+    'ratio-diff-quiet-warm': {'peak': 8.42},
     'ratio-diff-changed': {'cpu': 5.62, 'peak': 12.58},
     'ratio-diff-quiet-changed': {'cpu': 4.86, 'peak': 12.78},
     'ratio-pull-ff': {'cpu': 7.01, 'peak': 8.87},
