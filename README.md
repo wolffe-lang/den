@@ -302,6 +302,21 @@ pull that changes 60 of 1,000 top-level directories. The comparison reads
 The test compares both complete file lists and the resulting checkout with
 Git. These are object counts, not a claim of near-Git speed.
 
+A merging pull did the same work over again in three places. The merge
+compared three trees (ours, theirs and their base) without that reuse; it now
+reads each later tree's unchanged top-level subtrees from the first. It
+scanned the whole work tree five times: for the check that nothing is
+changed, for the check that nothing is staged, for two transitions of the
+index and for the safety check between them. It now scans twice: once for
+both checks and the first transition, and once for the safety check and the
+second, as a fast-forward already did, since nothing writes the work tree in
+between. And the merge walked for the merge base the pull had just found; it
+now takes the pull's. `tools/pull-merge-work-test.py` counts all three on the
+same 12,000-file layout with one local commit: 2 scans (from 5), 1 walk (from
+2) and 5,303 tree reads (from 15,003: 5,001 for ours, 301 for theirs and 1 for
+the base), and checks the pull against Git's. These too are work counts, not
+speed claims.
+
 The warm `diff --quiet` row of the native build rose from 6.5 to 7 for the
 spread between takes on a row whose Git side is about 0.6 ms of CPU: three
 takes on two core sets read 4.89 and 5.57 (den at 54dc6c8 and at 4f73a20) and
