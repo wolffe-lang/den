@@ -81,7 +81,11 @@ fn write_assembly(ctx: worktree.Context, value: index.Index) -> oid.Oid ! commit
 // it. The write only checked that each tree exists;
 // here each tree of the index tree is read once, in a region of its own, and a
 // read that fails runs again outside, where its error leaves.
-fn read_index_trees(ctx: worktree.Context, root: oid.Oid, mut reads: int) -> () ! commit.CommitErrors {
+fn read_index_trees(
+    ctx: worktree.Context,
+    root: oid.Oid,
+    mut reads: int,
+) -> () ! commit.CommitErrors {
     var reader = object.reader_batch(ctx.repo)
     defer object.release(mut reader)
     var pending = [copy root]
