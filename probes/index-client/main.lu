@@ -128,7 +128,7 @@ fn padded(n: int, width: int) -> str {
 // trees-compares FILES: build_trees over a generated index in the pull rows'
 // fixture shape (tools/pull-scale-test.py): file i at d{i % 1000}/s{(i / 1000) % 4}/f{i}.txt,
 // zero-padded, every blob the same, in index order. Prints the files, their depth,
-// the directories built, the directory comparisons made and the root tree's id.
+// the directories built, directory comparisons, child moves and the root tree's id.
 fn trees_compares(files: int) -> () ! index.IndexErrors {
     let blob = object.identify("blob", "x".bytes())?
     var value = index.empty(2)?
@@ -151,10 +151,10 @@ fn trees_compares(files: int) -> () ! index.IndexErrors {
             }
         }
     }
-    var compares = 0
-    let trees = index.build_trees_counted(value, mut compares)?
+    var compares = 0, moves = 0
+    let trees = index.build_trees_work(value, mut compares, mut moves)?
     print(
-        "trees-compares files={value.entries.len} depth=2 directories={trees.objects.len - 1} compares={compares} root={oid.hex(trees.root)?}",
+        "trees-compares files={value.entries.len} depth=2 directories={trees.objects.len - 1} compares={compares} moves={moves} root={oid.hex(trees.root)?}",
     )
 }
 
