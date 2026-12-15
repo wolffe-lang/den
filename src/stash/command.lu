@@ -87,7 +87,7 @@ fn held_without_gitlinks(ctx: worktree.Context) -> index.Held ! commit.CommitErr
     held
 }
 
-fn push(args: List[str], start: int, mode: str) -> int ! commit.CommitErrors {
+fn push(args: List[str], start: int, mode: str, mut reads: int) -> int ! commit.CommitErrors {
     var quiet = false, keep = false, literal = false
     var message = List[byte](), words = List[str]()
     var at = start
@@ -177,7 +177,7 @@ fn push(args: List[str], start: int, mode: str) -> int ! commit.CommitErrors {
             if row.x == "D" { return Unsupported("stash keep-index staged deletion") }
         }
     }
-    let entry = construct(ctx, scan, message)?
+    let entry = construct_counted(ctx, scan, message, mut reads)?
     publish(ctx, entry) else |e| match e {
         exists => { eprint("Cannot save the current status"); return 1 },
         _ => { return Fatal("cannot update refs/stash: {e}") },
@@ -388,11 +388,11 @@ fn locked(ctx: worktree.Context, kind: str, label: str) -> int {
     128
 }
 
-fn dispatch(args: List[str]) -> int ! commit.CommitErrors {
-    if args.len == 1 { return push(args, 1, "bare")? }
+fn dispatch(args: List[str], mut reads: int) -> int ! commit.CommitErrors {
+    if args.len == 1 { return push(args, 1, "bare", mut reads)? }
     let sub = args[1]
-    if sub == "push" { return push(args, 2, "push")? }
-    if sub == "save" { return push(args, 2, "save")? }
+    if sub == "push" { return push(args, 2, "push", mut reads)? }
+    if sub == "save" { return push(args, 2, "save", mut reads)? }
     if sub == "list" { return list(args)? }
     if sub == "show" { return show(args)? }
     if sub == "apply" { return recover(args, false)? }
@@ -412,17 +412,25 @@ fn dispatch(args: List[str]) -> int ! commit.CommitErrors {
     if sub == "branch" || sub == "create" || sub == "store" || sub == "export" || sub == "import" {
         return Unsupported("stash {sub}")
     }
-    if sub.starts_with("-") { return push(args, 1, "bare")? }
+    if sub.starts_with("-") { return push(args, 1, "bare", mut reads)? }
     Fatal("subcommand wasn't specified; 'push' can't be assumed due to unexpected token '{sub}'")
 }
 
 /// CLI boundary: measured output or an explicit unsupported feature.
 pub fn run(args: List[str]) -> int {
+    var reads = 0
+    run_counted(args, mut reads)
+}
+
+/// Run the stash command, adding to reads for every tree read to validate
+/// the assembled index tree during a push, including retries on error.
+/// Reads during the initial HEAD walk and the reset are not counted.
+pub fn run_counted(args: List[str], mut reads: int) -> int {
     repository.check_config(".") else |e| match e {
         ConfigDiagnostic(message) => { eprint(message); return 128 },
         _ => {},
     }
-    dispatch(args) else |e| match e {
+    dispatch(args, mut reads) else |e| match e {
         Fatal(message) => { eprint("fatal: {message}"); 128 },
         Failure(message) => { eprint("error: {message}"); 1 },
         Unsupported(message) => { eprint("den: not yet implemented: {message}"); 2 },
