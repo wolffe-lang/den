@@ -15,6 +15,7 @@ for tier in native release; do
     "$WOLF" build $flag --deny-warnings probes/stash-client/main.lu -o "target/$tier/stash-client"
     tools/env python3 -I tools/stash-api-test.py --tier "$tier"
     tools/env python3 -I tools/stash-test.py --tier "$tier"
+    tools/env python3 -I tools/stash-tree-work-test.py --tier "$tier"
 done
 "$WOLF" conform-run src/stash_test.lu --checked --json > target/stash-checked.json
 cat target/stash-checked.json
