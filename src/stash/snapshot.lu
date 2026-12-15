@@ -162,7 +162,7 @@ fn construct_counted(
     message: List[byte],
     mut reads: int,
 ) -> Snapshot ! commit.CommitErrors {
-    construct_checked(ctx, snapshot, message, true, mut reads)?
+    construct_checked(ctx, snapshot, message, false, mut reads)?
 }
 
 fn construct_checked(
