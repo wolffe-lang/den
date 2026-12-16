@@ -1670,6 +1670,7 @@ fn scan_for_commit(
     var ignores = ignore.cache()
     var misses = List[int](), policy = false
     let direct = refresh_only &&
+        with_rows &&
         (refresh_positions(ctx, value, written, mut misses, mut policy, mut work) else false)
     let walked = if direct {
         var files = List[FileState]()
