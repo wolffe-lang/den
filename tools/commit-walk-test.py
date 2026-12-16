@@ -118,7 +118,7 @@ def warm():
     attr = last.parent / '.gitattributes'
     attr.write_bytes(b'# no rules\n')
     listings, _, _, _, kept = parity(repo, dirty)
-    row('late-untracked-attributes', listings > 0 and kept == 100,
+    row('late-untracked-attributes', listings == 0 and kept == 100,
         f'fallback={listings > 0} records={kept}')
     git(repo, 'add', str(attr.relative_to(repo)))
     future = attr.stat().st_mtime_ns + 3_000_000_000
@@ -161,6 +161,27 @@ def replaced_parent(shape):
     row('parent-' + shape, listings > 0 and probes == 0, f'fallback={listings > 0} probes={probes}')
 
 
+def active_rule(rule, reason):
+    # An untracked rule on an ancestor applies when refresh reads the file.
+    # The terminal directory has no attributes file of its own.
+    repo, sub = staged_file('active-' + rule)
+    inner = sub / 'inner'
+    inner.mkdir()
+    leaf = inner / 'a'
+    leaf.write_bytes(b'initial\n')
+    git(repo, 'add', 'd/inner/a')
+    t = leaf.stat().st_mtime_ns + 3_000_000_000
+    os.utime(repo / '.git/index', ns=(t, t))
+    before = state(repo)
+    (sub / '.gitattributes').write_text('a ' + rule + '\n')
+    leaf.write_bytes(b'unstaged edit\r\n')
+    counts, code, err = counted(repo)
+    expected = ('den: not yet implemented: worktree attributes: ' + reason + '\n').encode()
+    ok = (counts[0] == 0 and code == 2 and err == expected and before == state(repo)
+          and not list((repo / '.git').rglob('*.lock')))
+    row('active-' + rule, ok, f'fallback={counts[0] > 0} exit={code} error={err!r}')
+
+
 def guard(shape):
     repo, sub = staged_file(shape)
     attr = sub / '.gitattributes'
@@ -193,6 +214,8 @@ def guard(shape):
     row('guard-' + shape, ok, f'fallback={counts[0] > 0} exit={code} error={err!r}')
 
 
+active_rule('ident', 'ident at d/inner/a')
+active_rule('text', 'text at d/inner/a (CR-LF conversion)')
 for shape in ('symlink', 'file', 'missing'):
     replaced_parent(shape)
 for shape in ('regular', 'dangling', 'directory', 'indexed', 'denied'):
