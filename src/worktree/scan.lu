@@ -1639,6 +1639,7 @@ fn refresh_positions(
         }
         region file_check {
             let path = absolute(ctx, value.entries[pos].path)?
+            let _ = refresh_stat(path, mut work)?
             let info = refresh_stat(path, mut work)?
             if info.len != 20 || info[0] != 0 { return false }
             let mode = entry_disk_mode(info, value.entries[pos].stat[6], filemode, symlinks)
