@@ -403,11 +403,25 @@ fn stat_text(
     diff.render_with_index(ctx, diff.changes(before, after, options)?, options, value)?
 }
 
-fn merge_command(args: List[str]) -> int ! commit.CommitErrors {
-    merge_command_with(args, "", "")?
+/// An optional endpoint census: tree object reads and parsed common entries.
+pub struct EndpointWork { observed: bool, reads: int, common: int }
+
+/// Start an endpoint census; unobserved calls do not keep tree entry traces.
+pub fn endpoint_work(observed: bool) -> EndpointWork {
+    EndpointWork { observed: observed, reads: 0, common: 0 }
 }
 
-fn merge_command_with(args: List[str], reflog: str, label: str) -> int ! commit.CommitErrors {
+fn merge_command(args: List[str]) -> int ! commit.CommitErrors {
+    var work = endpoint_work(false)
+    merge_command_with(args, "", "", mut work)?
+}
+
+fn merge_command_with(
+    args: List[str],
+    reflog: str,
+    label: str,
+    mut work: EndpointWork,
+) -> int ! commit.CommitErrors {
     let ctx = worktree.discover(".")?
     controls(ctx, "merge")?
     if worktree.config_bool(ctx, "commit.gpgsign", false)? { return Unsupported("merge signing") }
@@ -569,15 +583,33 @@ fn merge_command_with(args: List[str], reflog: str, label: str) -> int ! commit.
     var input_ids = [copy head.commits[0], copy target]
     if !fast { (mut input_ids).push(copy bases[0]) }
     let bodies = !fast || stat && !quiet
-    var inputs = List[List[diff.File]](), compare_failed = false
+    var inputs = List[List[diff.File]](), compare_failed = false, reads = 0, common = 0
     region comparing {
-        let found = mergetree.compared(ctx.repo, input_ids, bodies) else |_| {
+        let found = mergetree.compared_work(
+            ctx.repo,
+            input_ids,
+            bodies,
+            mut reads,
+            work.observed,
+            mut common,
+        ) else |_| {
             compare_failed = true
             List[List[diff.File]]()
         }
         inputs = copy found
     }
-    if compare_failed { inputs = mergetree.compared(ctx.repo, input_ids, bodies)? }
+    if compare_failed {
+        inputs = mergetree.compared_work(
+            ctx.repo,
+            input_ids,
+            bodies,
+            mut reads,
+            work.observed,
+            mut common,
+        )?
+    }
+    work.reads += reads
+    work.common += common
     if !fast && !upto && !stop && !squash && !noedit {
         return Unsupported("merge editor execution")
     }

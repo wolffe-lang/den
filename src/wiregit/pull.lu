@@ -21,7 +21,11 @@ fn pull_option(repo: repository.Repo, key: str) -> List[str] {
     [copy value]
 }
 
-fn perform_pull(args: List[str], mut observer: observe.Observer) -> int ! object.StoreErrors {
+fn perform_pull(
+    args: List[str],
+    mut observer: observe.Observer,
+    mut work: refcmd.EndpointWork,
+) -> int ! object.StoreErrors {
     let repo = repository.discover(".")?
     let branch = remote.current_branch(repo)?
     if branch == "" { return Unsupported("pull while detached") }
@@ -190,7 +194,7 @@ fn perform_pull(args: List[str], mut observer: observe.Observer) -> int ! object
         (mut merge_args).push("--ff")
     }
     (mut merge_args).push(copy upstream)
-    refcmd.run_pull(merge_args, action, upstream, quiet)
+    refcmd.run_pull_endpoints(merge_args, action, upstream, quiet, mut work)
 }
 
 /// Whether a pull is a fast-forward (HEAD an ancestor of upstream) and whether
@@ -268,7 +272,22 @@ pub fn pull_command(args: List[str]) -> int {
 
 /// The result and failures of `pull_command`, with caller-owned observation.
 pub fn pull_command_observed(args: List[str], mut observer: observe.Observer) -> int {
-    perform_pull(args, mut observer) else |e| match e {
+    var work = refcmd.endpoint_work(false)
+    pull_with_work(args, mut observer, mut work)
+}
+
+/// Run a real pull and report the caller's endpoint work without progress output.
+pub fn pull_endpoints(args: List[str], mut work: refcmd.EndpointWork) -> int {
+    var observer = observe.disabled()
+    pull_with_work(args, mut observer, mut work)
+}
+
+fn pull_with_work(
+    args: List[str],
+    mut observer: observe.Observer,
+    mut work: refcmd.EndpointWork,
+) -> int {
+    perform_pull(args, mut observer, mut work) else |e| match e {
         Unsupported(message) => {
             observe.clear(mut observer)
             if startup_diagnostic(message) { return 1 }
