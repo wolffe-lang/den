@@ -18,6 +18,7 @@ for tier in native release; do
     tools/env python3 -I tools/commit-oracle.py --tier "$tier"
     tools/env python3 -I tools/commit-head-test.py --tier "$tier"
     tools/env python3 -I tools/commit-stat-test.py --tier "$tier"
+    tools/env python3 -I tools/commit-walk-test.py --tier "$tier"
     tools/env python3 -I tools/commit-ref-test.py --tier "$tier"
     tools/env python3 -I tools/rename-scope-test.py --tier "$tier"
     # Identity shapes (den#75) read, checked, received, replayed and written as
