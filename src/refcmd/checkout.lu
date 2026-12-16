@@ -25,17 +25,18 @@ fn index_start(ctx: worktree.Context) -> index.Transaction ! commit.CommitErrors
     }
 }
 
-/// index_start for a caller that has read the index already (den#193): the
-/// same lock, at the same point, with the same messages.
-fn index_start_from(
+// Take the original lock and record whether its held bytes were kept.
+fn index_start_from_counted(
     ctx: worktree.Context,
     take held: index.Held,
+    mut parses: int,
 ) -> index.Transaction ! commit.CommitErrors {
-    index.begin_from(
+    index.begin_from_counted(
         ctx.repo,
         1000000000,
         worktree.index_version(ctx)?,
         take held,
+        mut parses,
     ) else |e| match e {
         exists => {
             return Fatal(
