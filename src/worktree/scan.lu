@@ -1570,17 +1570,35 @@ fn refresh_stat(path: str, mut work: RefreshWork) -> List[int] ! WorkErrors {
     fs_lstat(path)?
 }
 
-// Prove that the ordinary walk would leave no file observations for
-// refresh. The index has already been validated. Visit parents before
-// children, keeping only the shared prefixes of consecutive index paths.
-// On any doubt the existing walk owns all diagnostics and file reads.
-fn clean_refresh(
+// Disqualify the entire index before looking up even the first path. A
+// tracked attributes source can affect refresh even if missing on disk.
+fn refresh_candidate(value: index.Index, written: List[int]) -> bool ! WorkErrors {
+    if written.len != 2 || written[0] < 0 || value.entries.len > 1000000 { return false }
+    for entry in value.entries {
+        let prior = entry.stat[6]
+        if index.stage(entry) != 0 ||
+            entry.flags & 0x8000 != 0 ||
+            entry.extended != 0 ||
+            entry.stat[2] >= written[0] ||
+            prior != 0o100644 && prior != 0o100755 ||
+            is_attributes_path(entry.path)? {
+            return false
+        }
+    }
+    true
+}
+
+// Visit parents before children. The validated index keeps each parent's
+// entries contiguous. Save positions only: do not read a single file until
+// we know the whole walk can use the ordinary regular-file hash path.
+fn refresh_positions(
     ctx: Context,
     value: index.Index,
     written: List[int],
+    mut misses: List[int],
     mut work: RefreshWork,
 ) -> bool ! WorkErrors {
-    if written.len != 2 || written[0] < 0 || value.entries.len > 1000000 { return false }
+    if !refresh_candidate(value, written)? { return false }
     fs.access(ctx.root, 5) else |_| { return false }
     // ensure_filters has checked these sources. Leave their policy, and
     // the index fallback for a missing tracked source, to the full walk.
@@ -1590,24 +1608,16 @@ fn clean_refresh(
     let filemode = config_bool(ctx, "core.filemode", true)?
     let symlinks = config_bool(ctx, "core.symlinks", true)?
     var parents = List[List[byte]](), directories = 0
-    for entry in value.entries {
-        let prior = entry.stat[6]
-        if index.stage(entry) != 0 ||
-            entry.flags & 0x8000 != 0 ||
-            entry.extended != 0 ||
-            prior != 0o100644 && prior != 0o100755 ||
-            is_attributes_path(entry.path)? {
-            return false
-        }
-        while parents.len > 0 && !beneath(entry.path, parents[parents.len - 1]) {
+    for pos in 0..value.entries.len {
+        while parents.len > 0 && !beneath(value.entries[pos].path, parents[parents.len - 1]) {
             let _ = (mut parents).pop() else |_| { return false }
         }
         let start = if parents.len > 0 then parents[parents.len - 1].len + 1 else 0
-        for i in start..entry.path.len {
-            if entry.path[i] != 47 as byte { continue }
+        for i in start..value.entries[pos].path.len {
+            if value.entries[pos].path[i] != 47 as byte { continue }
             directories += 1
             if directories > 1000000 { return false }
-            let prefix = entry.path[0..i]
+            let prefix = value.entries[pos].path[0..i]
             region parent_check {
                 let directory = absolute(ctx, prefix)?
                 let info = refresh_stat(directory, mut work)?
@@ -1617,11 +1627,11 @@ fn clean_refresh(
             (mut parents).push(prefix)
         }
         region file_check {
-            let path = absolute(ctx, entry.path)?
+            let path = absolute(ctx, value.entries[pos].path)?
             let info = refresh_stat(path, mut work)?
             if info.len != 20 || info[0] != 0 { return false }
-            let mode = entry_disk_mode(info, prior, filemode, symlinks)
-            if !stat_clean(entry, info, mode, written) { return false }
+            let mode = entry_disk_mode(info, value.entries[pos].stat[6], filemode, symlinks)
+            if !stat_clean(value.entries[pos], info, mode, written) { (mut misses).push(pos) }
         }
     }
     true
@@ -1647,10 +1657,22 @@ fn scan_for_commit(
     ensure_filters(ctx)?
     var observer = observe.disabled()
     var ignores = ignore.cache()
-    let clean = refresh_only && (clean_refresh(ctx, value, written, mut work) else false)
-    let walked = if clean {
+    var misses = List[int]()
+    let direct = refresh_only &&
+        (refresh_positions(ctx, value, written, mut misses, mut work) else false)
+    let walked = if direct {
+        var files = List[FileState]()
+        if misses.len > 0 {
+            let filemode = config_bool(ctx, "core.filemode", true)?
+            let symlinks = config_bool(ctx, "core.symlinks", true)?
+            (mut files).reserve(misses.len)
+            for pos in misses {
+                let read = tracked_read(ctx, value.entries[pos], filemode, symlinks, false)?
+                (mut files).push(take read.state)
+            }
+        }
         Walk {
-            files: List[FileState](),
+            files: files,
             directories: List[List[byte]](),
             lookups: no_lookups(),
             sorted: no_lookups(),
