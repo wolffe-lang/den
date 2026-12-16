@@ -52,7 +52,7 @@ def state(repo):
                                                'logs/HEAD', 'logs/refs/heads/main')]
 
 
-def parity(repo):
+def parity(repo, dirty=()):
     backup = repo.parent / 'backup'
     shutil.copytree(repo / '.git', backup)
     expected = fixture['observe'](repo, os.environ['DEN_GIT'])
@@ -67,6 +67,8 @@ def parity(repo):
             counts, code, err = counted(repo)
             assert code == 0 and not err, (code, err)
         assert wanted == state(repo) and not list((repo / '.git').rglob('*.lock'))
+        if dirty:
+            assert git(repo, 'diff', '--name-only').decode().splitlines() == list(dirty)
     shutil.rmtree(repo / '.git')
     backup.rename(repo / '.git')
     return counts
@@ -90,12 +92,35 @@ def warm():
         row('stat-budget' + suffix, stats == len(files) + len(directories), f'stats={stats} expected=17000')
         row('attribute-probes' + suffix, probes == len(directories), f'probes={probes} expected=5000')
         row('walk-parity' + suffix, kept == 0, f'records={kept} expected=0')
-    # Even a late miss needs the real refresh, preserving its original index.
+    # A stat-only mismatch in the last directory must not restart the walk.
     last = repo / files[-1]
-    t = last.stat().st_mtime_ns - 3_000_000_000
+    t = last.stat().st_mtime_ns
+    os.utime(last, ns=(t-3_000_000_000, t-3_000_000_000))
+    listings, _, stats, probes, kept = parity(repo)
+    row('late-mismatch', listings == 0 and kept == 1 and stats == 17000 and probes == 5000,
+        f'listings={listings} records={kept} stats={stats} probes={probes}')
     os.utime(last, ns=(t, t))
-    listings, _, _, _, kept = parity(repo)
-    row('late-mismatch', listings > 0 and kept == 1, f'fallback={listings > 0} records={kept}')
+    # Restore the seed's stat cache after changing the last file's ctime.
+    git(repo, 'update-index', '-q', '--refresh')
+    changed = set()
+    for n in (1, 10, 100):
+        dirty = files[len(files)//n-1::len(files)//n]
+        assert len(dirty) == n and dirty[-1] == files[-1]
+        for path in set(dirty) - changed:
+            with (repo / path).open('ab') as body:
+                body.write(b'unstaged change\n')
+        changed = set(dirty)
+        listings, _, stats, probes, kept = parity(repo, dirty)
+        row('dirty-' + str(n), listings == 0 and kept == n and stats == 17000 and probes == 5000,
+            f'listings={listings} records={kept} stats={stats} probes={probes}')
+    # The final indexed directory has a source absent from the worktree.
+    # A preflight can detect this without probing any earlier directory.
+    attr = last.parent / '.gitattributes'
+    attr.write_bytes(b'# no rules\n')
+    git(repo, 'add', str(attr.relative_to(repo)))
+    attr.unlink()
+    listings, _, _, probes, kept = parity(repo, sorted([*dirty, str(attr.relative_to(repo))]))
+    row('indexed-preflight', listings > 0 and probes == 0, f'fallback={listings > 0} probes={probes}')
 
 
 def staged_file(shape):
