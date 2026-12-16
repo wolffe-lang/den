@@ -88,7 +88,7 @@ pub fn verified_pull_spans(value: Index) -> Map[str, PullCacheSpan] ! IndexError
     for node in recorded {
         if node.count <= 0 || node.path.len == 0 { continue }
         let name = str_from_utf8(node.path) else |_| { continue }
-        if byte_compare(node.id, rebuilt[name] else List[byte]()) != 0 { continue }
+        if byte_compare(node.id, copy rebuilt[name] else List[byte]()) != 0 { continue }
         let first = pull_span_first(value, node.path)
         spans[name] = PullCacheSpan {
             id: oid.from_bytes("sha1", node.id)?,
@@ -130,7 +130,7 @@ pub fn finish_pull_cache(
                 continue
             }
             let name = str_from_utf8(node.path) else |_| { append(mut out, node.raw); continue }
-            let span = preserved[name] else { append(mut out, node.raw); continue }
+            let span = copy preserved[name] else { append(mut out, node.raw); continue }
             append(
                 mut out,
                 cache_record(node.component, span.last - span.first, node.children, span.id.bytes),
