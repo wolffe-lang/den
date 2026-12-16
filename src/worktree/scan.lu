@@ -538,6 +538,7 @@ fn walk_submodules(
     mut warnings: List[str],
 ) -> Walk ! WorkErrors {
     var observer = observe.disabled()
+    var work = refresh_work()
     walk_submodules_observed(
         ctx,
         value,
@@ -550,10 +551,21 @@ fn walk_submodules(
         transition,
         if status || transition then index_time(ctx) else List[int](),
         false,
+        mut work,
         mut ignores,
         mut warnings,
         mut observer,
     )?
+}
+
+/// Actual operations in the first worktree walk for commit: directory
+/// listing requests, names returned, path stats and attribute name probes.
+/// These counts exclude repository metadata and any later diagnostic scan.
+pub struct RefreshWork { listings: int, names: int, stats: int, probes: int }
+
+/// No work observed yet.
+pub fn refresh_work() -> RefreshWork {
+    RefreshWork { listings: 0, names: 0, stats: 0, probes: 0 }
 }
 
 fn walk_submodules_observed(
@@ -568,6 +580,7 @@ fn walk_submodules_observed(
     transition: bool,
     written: List[int],
     refresh_only: bool,
+    mut work: RefreshWork,
     mut ignores: ignore.Cache,
     mut warnings: List[str],
     mut observer: observe.Observer,
@@ -627,6 +640,7 @@ fn walk_submodules_observed(
         var listed = true
         // The listing's own rows live in a region; only the visits are kept.
         var visits = copy region {
+            work.listings += 1
             let items = fs.entries(absolute(ctx, parent)?) else |e| match e {
                 denied => {
                     if parent.len == 0 { return denied }
@@ -636,6 +650,7 @@ fn walk_submodules_observed(
                 not_found => { return not_found },
                 io => { return io },
             }
+            work.names += items.len
             var listing = List[Visit]()
             (mut listing).reserve(items.len)
             for item in items {
@@ -719,6 +734,7 @@ fn walk_submodules_observed(
             // reads (its refresh writes the record); full walks keep every
             // file's.
             let info = copy region {
+                work.stats += 1
                 let record = fs_lstat(absolute(ctx, path)?) else |e| match e {
                     not_found => {
                         gone = true
@@ -1533,7 +1549,8 @@ pub fn scan_index_with_warnings(
     include_untracked: bool,
     mut warnings: List[str],
 ) -> Snapshot ! WorkErrors {
-    scan_for_commit(ctx, value, include_untracked, true, [], false, mut warnings)?
+    var work = refresh_work()
+    scan_for_commit(ctx, value, include_untracked, true, [], false, mut work, mut warnings)?
 }
 
 fn scan_for_commit(
@@ -1543,6 +1560,7 @@ fn scan_for_commit(
     with_rows: bool,
     written: List[int],
     refresh_only: bool,
+    mut work: RefreshWork,
     mut warnings: List[str],
 ) -> Snapshot ! WorkErrors {
     var validations = 0
@@ -1569,6 +1587,7 @@ fn scan_for_commit(
         false,
         written,
         refresh_only,
+        mut work,
         mut ignores,
         mut warnings,
         mut observer,
@@ -1647,7 +1666,17 @@ pub fn scan_commit_at(
     written: List[int],
     mut warnings: List[str],
 ) -> Snapshot ! WorkErrors {
-    scan_commit_mode(ctx, value, include_untracked, with_rows, written, false, mut warnings)?
+    var work = refresh_work()
+    scan_commit_mode(
+        ctx,
+        value,
+        include_untracked,
+        with_rows,
+        written,
+        false,
+        mut work,
+        mut warnings,
+    )?
 }
 
 /// The first scan of a quiet commit that needs only index refresh, not
@@ -1659,7 +1688,19 @@ pub fn scan_commit_refresh(
     written: List[int],
     mut warnings: List[str],
 ) -> Snapshot ! WorkErrors {
-    scan_commit_mode(ctx, value, false, false, written, true, mut warnings)?
+    var work = refresh_work()
+    scan_commit_refresh_counted(ctx, value, written, mut work, mut warnings)?
+}
+
+/// scan_commit_refresh with counts from the walk it runs.
+pub fn scan_commit_refresh_counted(
+    ctx: Context,
+    value: index.Index,
+    written: List[int],
+    mut work: RefreshWork,
+    mut warnings: List[str],
+) -> Snapshot ! WorkErrors {
+    scan_commit_mode(ctx, value, false, false, written, true, mut work, mut warnings)?
 }
 
 fn scan_commit_mode(
@@ -1669,6 +1710,7 @@ fn scan_commit_mode(
     with_rows: bool,
     written: List[int],
     refresh_only: bool,
+    mut work: RefreshWork,
     mut warnings: List[str],
 ) -> Snapshot ! WorkErrors {
     if written.len != 0 && written.len != 2 { return invalid }
@@ -1682,6 +1724,7 @@ fn scan_commit_mode(
             with_rows,
             written,
             refresh_only,
+            mut work,
             mut found_warnings,
         ) else |_| {
             failed = true
@@ -1727,6 +1770,7 @@ fn scan_commit_mode(
             with_rows,
             written,
             refresh_only,
+            mut work,
             mut warnings,
         )?
     }
@@ -1740,6 +1784,7 @@ fn scan_listed(
     with_rows: bool,
     written: List[int],
     refresh_only: bool,
+    mut work: RefreshWork,
     mut warnings: List[str],
 ) -> List[Snapshot] ! WorkErrors {
     [
@@ -1750,6 +1795,7 @@ fn scan_listed(
             with_rows,
             written,
             refresh_only,
+            mut work,
             mut warnings,
         )?,
     ]
@@ -1805,6 +1851,7 @@ pub fn scan_status_ignoring_observed(
     }
     ensure_filters(ctx)?
     var ignores = ignore.cache()
+    var work = refresh_work()
     let walked = walk_submodules_observed(
         ctx,
         value,
@@ -1817,6 +1864,7 @@ pub fn scan_status_ignoring_observed(
         false,
         index_time(ctx),
         false,
+        mut work,
         mut ignores,
         mut warnings,
         mut observer,
