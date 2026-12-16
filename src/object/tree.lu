@@ -42,15 +42,53 @@ fn same_name(a: List[byte], b: List[byte]) -> bool {
     true
 }
 
-fn before(a: TreeEntry, b: TreeEntry) -> bool {
+fn before_key(a: TreeEntry, name: List[byte], end: int) -> bool {
     var i = 0
-    while i < a.name.len && i < b.name.len {
-        if a.name[i] != b.name[i] { return a.name[i] as int < b.name[i] as int }
+    while i < a.name.len && i < name.len {
+        if a.name[i] != name[i] { return a.name[i] as int < name[i] as int }
         i += 1
     }
     let x = if i < a.name.len then a.name[i] as int else if a.mode == 0o40000 then 47 else 0
-    let y = if i < b.name.len then b.name[i] as int else if b.mode == 0o40000 then 47 else 0
+    let y = if i < name.len then name[i] as int else end
     x < y
+}
+
+fn before(a: TreeEntry, b: TreeEntry) -> bool {
+    before_key(a, b.name, if b.mode == 0o40000 then 47 else 0)
+}
+
+// The accepted prefix is strictly sorted. Look up the chosen virtual key
+// without decoding the basename or constructing a second tree entry.
+fn name_at_key(entries: List[TreeEntry], name: List[byte], end: int, mut comparisons: int) -> bool {
+    var lo = 0, hi = entries.len
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        comparisons += 1
+        if before_key(entries[mid], name, end) { lo = mid + 1 } else { hi = mid }
+    }
+    if lo == entries.len { return false }
+    comparisons += 1
+    same_name(entries[lo].name, name)
+}
+
+fn prior_name(
+    entries: List[TreeEntry],
+    entry: TreeEntry,
+    ordered: bool,
+    mut comparisons: int,
+) -> bool {
+    if ordered {
+        // Only a directory can order after a prior entry of the same name.
+        // A non-directory's key ends in NUL; a directory's ends in '/'.
+        if entry.mode != 0o40000 { return false }
+        comparisons += 1
+        if before_key(entries[entries.len - 1], entry.name, 0) { return false }
+        return name_at_key(entries, entry.name, 0, mut comparisons)
+    }
+    // For an out-of-order entry a duplicate anywhere in the prefix wins
+    // over invalid order, including a collision with the other suffix.
+    name_at_key(entries, entry.name, 0, mut comparisons) ||
+        name_at_key(entries, entry.name, 47, mut comparisons)
 }
 
 /// Parse canonical entries, validating mode, width, names, order and duplicates.
@@ -95,11 +133,11 @@ pub fn parse_tree_counted(
             name: name,
             id: oid.from_bytes(algorithm, data[pos..pos + width])?,
         }
-        for previous in entries {
-            comparisons += 1
-            if same_name(previous.name, entry.name) { return duplicate_name }
+        let ordered = entries.len == 0 || before(entries[entries.len - 1], entry)
+        if entries.len > 0 && prior_name(entries, entry, ordered, mut comparisons) {
+            return duplicate_name
         }
-        if entries.len > 0 && !before(entries[entries.len - 1], entry) { return invalid_tree }
+        if !ordered { return invalid_tree }
         (mut entries).push(entry)
         pos += width
     }
