@@ -135,6 +135,16 @@ pub fn compared_work(
     mut common: int,
 ) -> List[List[diff.File]] ! worktree.WorkErrors {
     let trees = worktree.flatten_compared_work(repo, ids, mut reads, observed, mut common)?
+    compared_leaves(repo, trees, bodies)?
+}
+
+/// Read the bodies needed for already sorted endpoint leaves, preserving the
+/// same per-endpoint limits and contents as the full comparison.
+pub fn compared_leaves(
+    repo: repository.Repo,
+    trees: List[List[worktree.FlatEntry]],
+    bodies: bool,
+) -> List[List[diff.File]] ! worktree.WorkErrors {
     var reader = object.reader_batch(repo)
     defer object.release(mut reader)
     var result = List[List[diff.File]]()
