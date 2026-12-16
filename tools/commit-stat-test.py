@@ -132,6 +132,8 @@ def main():
     p.add_argument('--tier', choices=('native', 'release'), required=True)
     p.add_argument('--den', type=Path)
     p.add_argument('--library', type=Path)
+    p.add_argument('--refresh-only', action='store_true',
+                   help='run the refresh count cases and their body and state checks')
     args = p.parse_args()
     den = (args.den or ROOT / 'target' / args.tier / 'den').resolve()
     client = den.with_name('commit-client')
@@ -168,34 +170,35 @@ def main():
     _, diff, reads, kept = compare(repo, den, library, unknown=True, probe=client)
     retention('unknown', kept, 2)
     row('unknown', diff, reads, ['a', 'b'])
-    repo, _ = case('summary')
-    _, diff, reads = compare(repo, den, library, quiet=False)
-    row('summary', diff, reads, [])
-    repo, t = case('refresh')
-    date(repo / 'a', t + NS)
-    oracle, diff, reads = compare(repo, den, library)
-    assert entries(oracle['index'])[0]['words'][2] == t // NS + 1
-    row('refresh', diff, reads, ['a'])
-    for name, staged, racy in [('blind', False, False), ('racy', False, True), ('racy-staged', True, True)]:
-        repo, t = case(name, staged, True)
-        if racy:
-            date(repo / '.git/index', t + NS // 2)
-        oracle, diff, reads = compare(repo, den, library, staged=staged, statuses=True)
-        dirty = b' M a\n' if racy else b''
-        assert oracle['before'] == (0, dirty + (b'M  b\n' if staged else b''), b'')
-        assert oracle['after'] == (0, dirty, b'')
-        if staged:
-            # Otherwise writing a newer index would make this edit disappear.
-            assert entries(oracle['index'])[0]['words'][9] == 0
-        else:
-            assert (b'modified:   a' in oracle['result'][1]) == racy
-        row(name, diff, reads, ['a'] * (1 if staged else 2) if racy else [])
-        if not racy:
-            date(repo / 'a', t + 2*NS)
-            oracle, diff, reads = compare(repo, den, library, staged=False, statuses=True)
-            assert oracle['before'] == oracle['after'] == (0, b' M a\n', b'')
-            assert b'modified:   a' in oracle['result'][1]
-            row('visible', diff, reads, ['a', 'a'])
+    if not args.refresh_only:
+        repo, _ = case('summary')
+        _, diff, reads = compare(repo, den, library, quiet=False)
+        row('summary', diff, reads, [])
+        repo, t = case('refresh')
+        date(repo / 'a', t + NS)
+        oracle, diff, reads = compare(repo, den, library)
+        assert entries(oracle['index'])[0]['words'][2] == t // NS + 1
+        row('refresh', diff, reads, ['a'])
+        for name, staged, racy in [('blind', False, False), ('racy', False, True), ('racy-staged', True, True)]:
+            repo, t = case(name, staged, True)
+            if racy:
+                date(repo / '.git/index', t + NS // 2)
+            oracle, diff, reads = compare(repo, den, library, staged=staged, statuses=True)
+            dirty = b' M a\n' if racy else b''
+            assert oracle['before'] == (0, dirty + (b'M  b\n' if staged else b''), b'')
+            assert oracle['after'] == (0, dirty, b'')
+            if staged:
+                # Otherwise writing a newer index would make this edit disappear.
+                assert entries(oracle['index'])[0]['words'][9] == 0
+            else:
+                assert (b'modified:   a' in oracle['result'][1]) == racy
+            row(name, diff, reads, ['a'] * (1 if staged else 2) if racy else [])
+            if not racy:
+                date(repo / 'a', t + 2*NS)
+                oracle, diff, reads = compare(repo, den, library, staged=False, statuses=True)
+                assert oracle['before'] == oracle['after'] == (0, b' M a\n', b'')
+                assert b'modified:   a' in oracle['result'][1]
+                row('visible', diff, reads, ['a', 'a'])
     # A stat-clean nested attributes file still has to be checked, even
     # though refresh has no use for the file record itself.
     repo, t = case('nested-attributes')
