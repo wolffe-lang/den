@@ -425,7 +425,7 @@ fn paired_merge(
     mut common: int,
 ) -> List[PairedMerge] ! worktree.WorkErrors {
     let trees = worktree.paired_endpoints(ctx.repo, left, right, value, mut reads, mut common)?
-    if bodies && trees.target.len > 100000 { return [] }
+    if bodies && trees.target.len > 100000 { return List[PairedMerge]() }
     let stat = mergetree.compared_leaves(ctx.repo, [copy trees.before, copy trees.after], bodies)?
     [PairedMerge { trees: trees, stat: stat }]
 }
@@ -629,10 +629,10 @@ fn merge_command_with(
                 mut reads,
                 work.observed,
                 mut common,
-            )
-        } else |_| {
-            compare_failed = true
-            List[List[diff.File]]()
+            ) else |_| {
+                compare_failed = true
+                List[List[diff.File]]()
+            }
         }
         inputs = copy found
     }
