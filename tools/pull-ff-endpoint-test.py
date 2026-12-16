@@ -52,6 +52,7 @@ def measure(root, git, probe, stream, moved):
         g(work, 'update-index', '--refresh')
         p = run(exe, work, 'pull' if exe == git else '--no-rebase',
                 *(['--no-rebase'] if exe == git else []), 'origin', 'main', check=False)
+        assert p.returncode == 0, (exe, p.returncode, p.stdout, p.stderr)
         err = re.sub(rb'^endpoint reads=\d+ common=\d+\n', b'', p.stderr, flags=re.M)
         records = re.findall(rb'^endpoint reads=(\d+) common=(\d+)$', p.stderr, re.M)
         snapshots = [g(work, 'rev-parse', name) for name in ('HEAD', 'ORIG_HEAD', 'FETCH_HEAD', 'refs/remotes/origin/main')]
@@ -69,6 +70,10 @@ def main():
     args = ap.parse_args()
     probe = ROOT/'target'/args.tier/'pull-endpoint-client'
     git = Path(os.environ['DEN_GIT']).resolve()
+    for role in ('AUTHOR', 'COMMITTER'):
+        os.environ[f'GIT_{role}_NAME'] = 'Den Tester'
+        os.environ[f'GIT_{role}_EMAIL'] = 'den@example.invalid'
+        os.environ[f'GIT_{role}_DATE'] = '1700000000 +0000'
     import_stream = runpy.run_path(str(ROOT/'tools/pull-scale-test.py'))['import_stream']
     root = ROOT/'target'
     failures = 0
