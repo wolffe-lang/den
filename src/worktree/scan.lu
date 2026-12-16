@@ -1631,7 +1631,8 @@ fn refresh_positions(
                 if !absent_attributes(directory, mut work)? {
                     // Even a clean subtree must reject an invalid source.
                     // Only the files actually read need a per-path policy.
-                    if attributes_directory(ctx, prefix, value)? { policy = true }
+                    let applies = attributes_directory(ctx, prefix, value) else |_| { return false }
+                    if applies { policy = true }
                 }
             }
             (mut parents).push(prefix)
