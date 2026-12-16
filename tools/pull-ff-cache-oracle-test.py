@@ -10,6 +10,7 @@ import struct
 import subprocess
 import tempfile
 import time
+import traceback
 import zlib
 
 PIN = 'c4848492938c4ebfffbefe1fbbaa68b9af90c86d1f6a20e76816c5ff37fcfa60'
@@ -18,6 +19,8 @@ KEEP = COMMON + '/keep.txt'
 CHANGED = 'group/edit/change.txt'
 CASES = ('clean', 'shared-missing', 'shared-missing-invalid-tree', 'shared-malformed',
          'shared-staged-valid-tree', 'shared-staged-invalid-tree')
+DEN_CASES = ('clean', 'shared-staged-valid-tree', 'shared-staged-invalid-tree')
+CASE_EVIDENCE = ('before.index', 'after.index', 'before.stage', 'after.stage', 'stdout', 'stderr', 'state.json')
 TRACKED_REFS = ('HEAD', 'ORIG_HEAD', 'FETCH_HEAD', 'refs/heads/main', 'refs/remotes/origin/main')
 PULL = ('pull', '--no-rebase', 'origin', 'main')
 
@@ -116,23 +119,62 @@ def check_row(case, row, old, new, common):
     print(f'PASS pull-ff-cache-oracle-{case} exit={row["exit"]}', flush=True)
 
 
+def publish_evidence(root, destination):
+    # The GitHub upload runs outside the test container. Copy data, not modes,
+    # and never include the fixture repositories, environment, or scratch HOME.
+    previous_umask = os.umask(0o022)
+    try:
+        destination.mkdir(parents=True)
+        for name in ('summary.json', 'failure.txt'):
+            path = root/name
+            if path.is_file():
+                (destination/name).write_bytes(path.read_bytes())
+        for case in (*CASES, *(f'den-{case}' for case in DEN_CASES)):
+            files = [name for name in CASE_EVIDENCE if (root/case/name).is_file()]
+            if files:
+                (destination/case).mkdir()
+                for name in files:
+                    (destination/case/name).write_bytes((root/case/name).read_bytes())
+    finally:
+        os.umask(previous_umask)
+
+
+def record_take(target, output, run):
+    scratch = target/'tmp/pull-ff-cache-oracle'
+    scratch.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='take-', dir=scratch) as tmp:
+        root = Path(tmp)
+        destination = output or target/'runs/pull-ff-cache-oracle'/root.name
+        if destination.exists():
+            raise FileExistsError(destination)
+        try:
+            run(root)
+        except Exception:
+            (root/'failure.txt').write_bytes(normalize(traceback.format_exc().encode(), root))
+            raise
+        finally:
+            publish_evidence(root, destination)
+            print(f'fast-forward cache evidence: {destination}', flush=True)
+    return destination
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--git', default=os.environ.get('DEN_GIT'), required='DEN_GIT' not in os.environ, type=Path)
-    ap.add_argument('--out', type=Path)
+    ap.add_argument('--out', type=Path, help='new directory for the exported evidence')
     ap.add_argument('--den', type=Path, help='also check the compatible pull transition cases')
     args = ap.parse_args()
     git = args.git.resolve()
     git_sha = digest(git.read_bytes())
     assert git_sha == PIN, f'unpinned Git: {git_sha}'
     os.umask(0o022)
-    if args.out:
-        root = args.out.resolve()
-        root.mkdir(parents=True)
-    else:
-        base = Path(__file__).resolve().parents[1]/'target/runs/pull-ff-cache-oracle'
-        base.mkdir(parents=True, exist_ok=True)
-        root = Path(tempfile.mkdtemp(prefix='take-', dir=base))
+    target = Path(__file__).resolve().parents[1]/'target'
+    den = args.den.resolve() if args.den else None
+    output = args.out.resolve() if args.out else None
+    record_take(target, output, lambda root: exercise(root, git, git_sha, den))
+
+
+def exercise(root, git, git_sha, den):
     for name in ('home', 'xdg', 'hooks', 'template'):
         (root/name).mkdir()
     cfg = root/'gitconfig'
@@ -268,9 +310,9 @@ def main():
         rows[case] = row
         # Receiver fetch diagnostics are a separate boundary. Compare ordinary
         # pull transitions here only on inputs that reach the transition.
-        if args.den and (case == 'clean' or case.startswith('shared-staged-')):
+        if den is not None and case in DEN_CASES:
             d, work, obj, before = prepare(case, 'den-')
-            actual = subprocess.run([args.den.resolve(), *PULL], cwd=work, env=env, capture_output=True, timeout=45)
+            actual = subprocess.run([den, *PULL], cwd=work, env=env, capture_output=True, timeout=45)
             result = record(d, work, obj, before, actual)
             for key in ('exit', 'stdout', 'stderr'):
                 assert row[key] == result[key], (case, key, row[key], result[key])
