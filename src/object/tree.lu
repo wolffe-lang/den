@@ -77,6 +77,13 @@ fn prior_name(
     ordered: bool,
     mut comparisons: int,
 ) -> bool {
+    if entries.len > 0 {
+        for previous in entries {
+            comparisons += 1
+            if same_name(previous.name, entry.name) { return true }
+        }
+        return false
+    }
     if ordered {
         // Only a directory can order after a prior entry of the same name.
         // A non-directory's key ends in NUL; a directory's ends in '/'.
