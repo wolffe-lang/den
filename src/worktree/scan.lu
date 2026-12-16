@@ -1554,16 +1554,17 @@ pub fn scan_index_with_warnings(
     scan_for_commit(ctx, value, include_untracked, true, [], false, mut work, mut warnings)?
 }
 
-// Only a missing name proves there is no worktree attributes file. A
-// readlink does not follow the final link, so a dangling one, a regular
-// file (invalid) and a denied lookup all go through the full walk.
-fn absent_attributes(directory: str, mut work: RefreshWork) -> bool {
+// Only a missing name proves absence. A non-link needs the directory's
+// ordinary source checks. A link (even dangling) or a lookup error leaves
+// the entire decision to the original walk.
+fn absent_attributes(directory: str, mut work: RefreshWork) -> bool ! WorkErrors {
     work.probes += 1
     let _ = fs.read_link("{directory}/.gitattributes") else |e| match e {
         not_found => { return true },
-        _ => { return false },
+        invalid => { return false },
+        _ => { return invalid },
     }
-    false
+    return invalid
 }
 
 fn refresh_stat(path: str, mut work: RefreshWork) -> List[int] ! WorkErrors {
@@ -1575,6 +1576,7 @@ fn refresh_stat(path: str, mut work: RefreshWork) -> List[int] ! WorkErrors {
 // tracked attributes source can affect refresh even if missing on disk.
 fn refresh_candidate(value: index.Index, written: List[int]) -> bool ! WorkErrors {
     if written.len != 2 || written[0] < 0 || value.entries.len > 1000000 { return false }
+    let length = ".gitattributes".len
     for entry in value.entries {
         let prior = entry.stat[6]
         if index.stage(entry) != 0 ||
@@ -1582,7 +1584,9 @@ fn refresh_candidate(value: index.Index, written: List[int]) -> bool ! WorkError
             entry.extended != 0 ||
             entry.stat[2] >= written[0] ||
             prior != 0o100644 && prior != 0o100755 ||
-            is_attributes_path(entry.path)? {
+            entry.path.len >= length &&
+                entry.path[entry.path.len - length] == 46 as byte &&
+                is_attributes_path(entry.path)? {
             return false
         }
     }
@@ -1597,6 +1601,7 @@ fn refresh_positions(
     value: index.Index,
     written: List[int],
     mut misses: List[int],
+    mut policy: bool,
     mut work: RefreshWork,
 ) -> bool ! WorkErrors {
     if !refresh_candidate(value, written)? { return false }
@@ -1623,7 +1628,11 @@ fn refresh_positions(
                 let directory = absolute(ctx, prefix)?
                 let info = refresh_stat(directory, mut work)?
                 if info.len != 20 || info[0] != 1 || info[4] & 0o444 == 0 { return false }
-                if !absent_attributes(directory, mut work) { return false }
+                if !absent_attributes(directory, mut work)? {
+                    // Even a clean subtree must reject an invalid source.
+                    // Only the files actually read need a per-path policy.
+                    if attributes_directory(ctx, prefix, value)? { policy = true }
+                }
             }
             (mut parents).push(prefix)
         }
@@ -1658,17 +1667,27 @@ fn scan_for_commit(
     ensure_filters(ctx)?
     var observer = observe.disabled()
     var ignores = ignore.cache()
-    var misses = List[int]()
+    var misses = List[int](), policy = false
     let direct = refresh_only &&
-        (refresh_positions(ctx, value, written, mut misses, mut work) else false)
+        (refresh_positions(ctx, value, written, mut misses, mut policy, mut work) else false)
     let walked = if direct {
         var files = List[FileState]()
         if misses.len > 0 {
             let filemode = config_bool(ctx, "core.filemode", true)?
             let symlinks = config_bool(ctx, "core.symlinks", true)?
+            var modes = directory_modes()
+            var identities = List[AttributeCache]()
             (mut files).reserve(misses.len)
             for pos in misses {
-                let read = tracked_read(ctx, value.entries[pos], filemode, symlinks, false)?
+                var text_check = false
+                if policy {
+                    let flags = path_modes(ctx, value.entries[pos].path, value, mut modes)?
+                    text_check = flags[0]
+                    if flags[1] {
+                        check_path_identity(ctx, value.entries[pos].path, value, mut identities)?
+                    }
+                }
+                let read = tracked_read(ctx, value.entries[pos], filemode, symlinks, text_check)?
                 (mut files).push(take read.state)
             }
         }
