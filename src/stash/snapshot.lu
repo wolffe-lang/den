@@ -44,10 +44,10 @@ pub fn title(ctx: worktree.Context, id: oid.Oid) -> List[byte] ! commit.CommitEr
 
 // Keep the tree id from the same commit the title reads. The walk follows
 // the required first header, not any extra header also named tree.
-fn title_and_tree(
-    ctx: worktree.Context,
-    id: oid.Oid,
-) -> (List[byte], oid.Oid) ! commit.CommitErrors {
+fn title_and_tree(ctx: worktree.Context, id: oid.Oid) -> (
+    List[byte],
+    oid.Oid,
+) ! commit.CommitErrors {
     let minimum = worktree.abbrev_start(ctx.repo)?
     let item = walk.read(ctx.repo, id)?
     var out = owned("{history.abbreviate(ctx.repo, id, minimum)?} ")
