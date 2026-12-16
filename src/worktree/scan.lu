@@ -1659,7 +1659,7 @@ pub fn scan_commit_refresh(
     written: List[int],
     mut warnings: List[str],
 ) -> Snapshot ! WorkErrors {
-    scan_commit_mode(ctx, value, false, false, written, true, mut warnings)?
+    scan_commit_mode(ctx, value, false, false, written, false, mut warnings)?
 }
 
 fn scan_commit_mode(
