@@ -68,33 +68,50 @@ pub fn parsed_root_counted(value: Index, mut records: int) -> List[oid.Oid] ! In
 /// A verified contiguous index slice and the tree object its entries encode.
 pub struct PullCacheSpan { id: oid.Oid, first: int, last: int }
 
+/// A raw-path span table indexed by UTF-8 prefix, with non-UTF-8 prefixes
+/// conservatively absent. The map holds only scalar ordinal positions.
+pub struct PullCacheSpans { slots: Map[str, int], values: List[PullCacheSpan] }
+
+/// Start a cache span table without holding any index entries.
+pub fn pull_cache_spans() -> PullCacheSpans {
+    PullCacheSpans { slots: Map[str, int](), values: [] }
+}
+
+/// Record a verified cache span for a prefix not yet in this table.
+pub fn add_pull_span(mut table: PullCacheSpans, name: str, span: PullCacheSpan) {
+    table.slots[name] = table.values.len
+    (mut table.values).push(copy span)
+}
+
 /// Recompute cache IDs from the held entries, without touching the object store.
 /// A parsed TREE record alone attests to its span, not to its entry contents;
 /// only exact matches with recomputed IDs can stand in for a shared endpoint.
-pub fn verified_pull_spans(value: Index) -> Map[str, PullCacheSpan] ! IndexErrors {
+pub fn verified_pull_spans(value: Index) -> PullCacheSpans ! IndexErrors {
     var recorded = List[CacheNode]()
     for extension in value.extensions {
         if extension.signature == "TREE" { recorded = parse_cache(extension.data)? }
     }
-    var spans = Map[str, PullCacheSpan]()
+    var spans = pull_cache_spans()
     if recorded.len == 0 { return spans }
     let built = build_trees(value)?
-    var rebuilt = Map[str, List[byte]]()
-    for node in parse_cache(built.cache)? {
-        if node.count < 0 { continue }
-        let name = str_from_utf8(node.path) else |_| { continue }
-        rebuilt[name] = copy node.id
+    let fresh = parse_cache(built.cache)?
+    var rebuilt = Map[str, int]()
+    for i in 0..fresh.len {
+        if fresh[i].count < 0 { continue }
+        let name = str_from_utf8(fresh[i].path) else |_| { continue }
+        rebuilt[name] = i
     }
     for node in recorded {
         if node.count <= 0 || node.path.len == 0 { continue }
         let name = str_from_utf8(node.path) else |_| { continue }
-        if byte_compare(node.id, copy rebuilt[name] else List[byte]()) != 0 { continue }
+        let at = rebuilt[name] else { continue }
+        if byte_compare(node.id, fresh[at].id) != 0 { continue }
         let first = pull_span_first(value, node.path)
-        spans[name] = PullCacheSpan {
+        add_pull_span(mut spans, name, PullCacheSpan {
             id: oid.from_bytes("sha1", node.id)?,
             first: first,
             last: first + node.count,
-        }
+        })
     }
     spans
 }
@@ -111,7 +128,7 @@ fn pull_span_first(value: Index, path: List[byte]) -> int {
 /// transaction and supplies only spans from the byte-identical locked index.
 pub fn finish_pull_cache(
     value: Index,
-    preserved: Map[str, PullCacheSpan],
+    preserved: PullCacheSpans,
     absent: List[List[byte]],
 ) -> Index ! IndexErrors {
     for extension in value.extensions {
@@ -130,7 +147,8 @@ pub fn finish_pull_cache(
                 continue
             }
             let name = str_from_utf8(node.path) else |_| { append(mut out, node.raw); continue }
-            let span = copy preserved[name] else { append(mut out, node.raw); continue }
+            let at = preserved.slots[name] else { append(mut out, node.raw); continue }
+            let span = copy preserved.values[at]
             append(
                 mut out,
                 cache_record(node.component, span.last - span.first, node.children, span.id.bytes),

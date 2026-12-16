@@ -11,7 +11,7 @@ pub struct PairedEndpoints {
     after: List[FlatEntry],
     target: List[FlatEntry],
     absent: List[List[byte]],
-    preserved: Map[str, index.PullCacheSpan],
+    preserved: index.PullCacheSpans,
     missing: str,
 }
 
@@ -62,14 +62,14 @@ pub fn paired_endpoints(
     mut common: int,
 ) -> PairedEndpoints ! WorkErrors {
     let spans = copy region {
-        index.verified_pull_spans(value) else |_| { Map[str, index.PullCacheSpan]() }
+        index.verified_pull_spans(value) else |_| { index.pull_cache_spans() }
     }
     var pair = PairedEndpoints {
         before: [],
         after: [],
         target: [],
         absent: [],
-        preserved: Map[str, index.PullCacheSpan](),
+        preserved: index.pull_cache_spans(),
         missing: "",
     }
     var stack = [
@@ -83,12 +83,9 @@ pub fn paired_endpoints(
         let equal = oid.equal(node.left, node.right)
         if equal {
             let name = text(node.path)?
-            let span = copy spans[name] else index.PullCacheSpan {
-                id: copy node.left,
-                first: 0,
-                last: 0,
-            }
-            if span.first < span.last && oid.equal(span.id, node.left) {
+            let at = spans.slots[name] else -1
+            if at >= 0 && oid.equal(spans.values[at].id, node.left) {
+                let span = copy spans.values[at]
                 if !object.contains(mut reader, node.left)? {
                     (mut pair.absent).push(copy node.path)
                 }
@@ -102,9 +99,7 @@ pub fn paired_endpoints(
                 }
                 continue
             }
-            if span.first < span.last {
-                pair.preserved[name] = copy span
-            }
+            if at >= 0 { index.add_pull_span(mut pair.preserved, name, spans.values[at]) }
             if !object.contains(mut reader, node.left)? {
                 pair.missing = oid.hex(node.left)?
                 return pair

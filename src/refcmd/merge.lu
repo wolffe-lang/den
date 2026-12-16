@@ -805,7 +805,8 @@ fn merge_command_with(
     // validated the first transition's index, and a fast-forward's held
     // index.begin's parse.
     transition_released(ctx, mut tx.value, flat, scanned, true)?
-    if paired.len == 1 && (paired[0].trees.absent.len > 0 || paired[0].trees.preserved.len > 0) {
+    if paired.len == 1 &&
+        (paired[0].trees.absent.len > 0 || paired[0].trees.preserved.values.len > 0) {
         tx.value = index.finish_pull_cache(
             tx.value,
             paired[0].trees.preserved,
