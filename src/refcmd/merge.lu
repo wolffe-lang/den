@@ -17,11 +17,14 @@ use worktree
 /// The work a merge does that a merging pull's rows count
 /// (tools/pull-merge-work-test.py): the work-tree scans it starts, the
 /// merge-base walks it makes and the tree objects its comparison reads. A
-/// merging pull adds the walk it makes before the merge.
-pub struct MergeWork { scans: int, walks: int, reads: int }
+/// merging pull adds the walk it makes before the merge. The endpoint probe
+/// can also ask for parsed common entries, without retaining a trace otherwise.
+pub struct MergeWork { scans: int, walks: int, reads: int, observed: bool, common: int }
 
 /// Nothing counted yet.
-pub fn merge_work() -> MergeWork { MergeWork { scans: 0, walks: 0, reads: 0 } }
+pub fn merge_work() -> MergeWork {
+    MergeWork { scans: 0, walks: 0, reads: 0, observed: false, common: 0 }
+}
 
 /// The merge bases a pull's own walk found for ours and theirs (walked), for
 /// the merge it runs to take instead of walking for them again.
@@ -621,18 +624,33 @@ fn merge_command_with(
     var input_ids = [copy head.commits[0], copy target]
     if !fast { (mut input_ids).push(copy bases[0]) }
     let bodies = !fast || stat && !quiet
-    var inputs = List[List[diff.File]](), compare_failed = false, reads = 0
+    var inputs = List[List[diff.File]](), compare_failed = false, reads = 0, common = 0
     region comparing {
-        let found = mergetree.compared_counted(ctx.repo, input_ids, bodies, mut reads) else |_| {
+        let found = mergetree.compared_work(
+            ctx.repo,
+            input_ids,
+            bodies,
+            mut reads,
+            work.observed,
+            mut common,
+        ) else |_| {
             compare_failed = true
             List[List[diff.File]]()
         }
         inputs = copy found
     }
     if compare_failed {
-        inputs = mergetree.compared_counted(ctx.repo, input_ids, bodies, mut reads)?
+        inputs = mergetree.compared_work(
+            ctx.repo,
+            input_ids,
+            bodies,
+            mut reads,
+            work.observed,
+            mut common,
+        )?
     }
     work.reads += reads
+    work.common += common
     if !fast && !upto && !stop && !squash && !noedit {
         return Unsupported("merge editor execution")
     }

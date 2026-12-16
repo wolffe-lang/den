@@ -1,0 +1,13 @@
+// Run the real pull dispatcher, leaving its output and exit as they were.
+use refcmd
+use wiregit
+
+fn main() -> int {
+    var args = ["pull"]
+    for arg in env_args() { (mut args).push(copy arg) }
+    var work = refcmd.merge_work()
+    work.observed = true
+    let code = wiregit.pull_counted(args, mut work)
+    eprint("endpoint reads={work.reads} common={work.common}")
+    code
+}
