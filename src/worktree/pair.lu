@@ -83,7 +83,7 @@ pub fn paired_endpoints(
         let equal = oid.equal(node.left, node.right)
         if equal {
             let name = text(node.path)?
-            let span = spans[name] else index.PullCacheSpan {
+            let span = copy spans[name] else index.PullCacheSpan {
                 id: copy node.left,
                 first: 0,
                 last: 0,
@@ -93,12 +93,11 @@ pub fn paired_endpoints(
                     (mut pair.absent).push(copy node.path)
                 }
                 for i in span.first..span.last {
-                    let entry = value.entries[i]
-                    if !paired_leaf_mode(entry.stat[6]) { return invalid_tree }
+                    if !paired_leaf_mode(value.entries[i].stat[6]) { return invalid_tree }
                     (mut pair.target).push(FlatEntry {
-                        path: copy entry.path,
-                        id: copy entry.id,
-                        mode: entry.stat[6],
+                        path: copy value.entries[i].path,
+                        id: copy value.entries[i].id,
+                        mode: value.entries[i].stat[6],
                     })
                 }
                 continue
@@ -116,7 +115,7 @@ pub fn paired_endpoints(
         let next = if equal then copy old else paired_read(mut reader, node.right, mut reads)?
         if old.len != next.len { return invalid_tree }
         for i in 0..old.len {
-            let a = old[i], b = next[i]
+            let a = copy old[i], b = copy next[i]
             if compare(a.name, b.name) != 0 || compare(a.name, ".git".bytes()) == 0 {
                 return invalid_tree
             }
