@@ -5,7 +5,7 @@ export DEN_ROOT
 cd "$DEN_ROOT"
 . tools/lib-toolchain.sh
 mkdir -p target/objects
-for test in object_test objects_test; do
+for test in object_test objects_test tree_parse_test; do
     "$WOLF" build --deny-warnings "src/$test.lu" -o "target/$test"
     "target/$test"
     "$WOLF" build --release --deny-warnings "src/$test.lu" -o "target/$test-release"
