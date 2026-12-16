@@ -109,13 +109,28 @@ pub fn clipped(text: str, columns: int) -> str {
     text[0..end]
 }
 
+/// Build a repaint (or, for empty text, an erase) without touching a terminal.
+/// The previous width and the current column count are in screen cells.
+pub fn repaint(text: str, columns: int, previous: int) -> (str, int) {
+    let limit = columns - 1
+    let shown = clipped(text, limit)
+    let encoded = shown.bytes()
+    var width = 0
+    for b in encoded { if b as int & 192 != 128 { width += 1 } }
+    var line = "\r{shown}"
+    let erase_width = if previous < limit then previous else limit
+    for _ in width..erase_width { line += " " }
+    line += "\r"
+    (line, width)
+}
+
 fn label(phase: int) -> str {
     match phase {
         1 => "Preparing transfer",
         2 => "Copying objects",
         3 => "Counting objects",
         4 => "Compressing objects",
-        5 => "Receiving objects",
+        5 | 13 => "Receiving objects",
         6 => "Writing objects",
         7 => "Verifying objects",
         8 => "Resolving deltas",
@@ -172,7 +187,8 @@ fn write_frame(bytes: List[byte], terminal: bool) -> bool {
     true
 }
 
-// Context: terminal, modern, start, last, delay, frame, active width, sink failed.
+// Context: terminal, flags, start, last, delay, frame, active width, sink failed.
+// Flags: bit 0 = modern glyphs, bit 1 = display receive heartbeats.
 // Eight integers: independent of object count, input bytes and file paths.
 fn context(state: List[int], last: int, frame: int, width: int, failed: int) -> (
     int,
@@ -198,18 +214,16 @@ fn render_operation_progress(state: List[int], phase: int, done: int, total: int
     int,
 ) {
     if state.len != 8 { return (0, 0, 0, 0, 0, 0, 0, 1) }
-    if state[7] != 0 { return context(state, state[3], state[5], state[6], state[7]) }
+    if state[7] != 0 || phase == observe.receive_wait() && state[1] < 2 {
+        return context(state, state[3], state[5], state[6], state[7])
+    }
     let terminal = state[0] != 0
     if phase == 0 {
         var failed = 0
         if terminal && state[6] > 0 {
             region erase {
-                var text = "\r"
-                let limit = columns() - 1
-                let erase_width = if state[6] < limit then state[6] else limit
-                for _ in 0..erase_width { text += " " }
-                text += "\r"
-                if !write_frame(text.bytes(), true) { failed = 1 }
+                let (line, _) = repaint("", columns(), state[6])
+                if !write_frame(line.bytes(), true) { failed = 1 }
             }
         }
         return context(state, state[3], state[5], 0, failed)
@@ -220,7 +234,7 @@ fn render_operation_progress(state: List[int], phase: int, done: int, total: int
     }
     var width = 0, failed = false
     region frame {
-        let modern = terminal && state[1] != 0
+        let modern = terminal && state[1] % 2 != 0
         var text = "den: {glyph(state[5], modern)} {label(phase)}"
         if total > 0 {
             let bounded = if done < 0 then 0 else if done > total then total else done
@@ -239,14 +253,8 @@ fn render_operation_progress(state: List[int], phase: int, done: int, total: int
         let elapsed = (now - state[2]) / 1000000000
         if elapsed > 0 { text += " {elapsed}s" }
         if terminal {
-            let limit = columns() - 1
-            text = clipped(text, limit)
-            let encoded = text.bytes()
-            for b in encoded { if b as int & 192 != 128 { width += 1 } }
-            var line = "\r{text}"
-            let erase_width = if state[6] < limit then state[6] else limit
-            for _ in width..erase_width { line += " " }
-            line += "\r"
+            let (line, active) = repaint(text, columns(), state[6])
+            width = active
             failed = !write_frame(line.bytes(), true)
         } else {
             failed = !write_frame("{text}\n".bytes(), false)
@@ -269,26 +277,16 @@ pub fn begin(args: List[str]) -> (List[str], observe.Observer) {
                 locale.contains("utf8") ||
                 locale.contains("UTF8")
         )
-    let transfer = args[0] == "clone" ||
-        args[0] == "fetch" ||
-        args[0] == "pull" ||
-        args[0] == "push"
+    let receive = args[0] == "clone" || args[0] == "fetch"
+    let transfer = receive || args[0] == "pull" || args[0] == "push"
     let now = time.monotonic_ns()
     let delay = if selected.forced || transfer then 0 else 250000000
+    let flags = (if modern then 1 else 0) + (if receive then 2 else 0)
     (
         selected.words,
         observe.Observer {
             enabled: true,
-            state: [
-                if terminal then 1 else 0,
-                if modern then 1 else 0,
-                now,
-                now - 100000000,
-                delay,
-                0,
-                0,
-                0,
-            ],
+            state: [if terminal then 1 else 0, flags, now, now - 100000000, delay, 0, 0, 0],
             notify: render_operation_progress,
         },
     )

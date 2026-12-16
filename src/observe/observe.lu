@@ -92,3 +92,14 @@ pub fn scanning() -> int { 11 }
 
 /// Stable token for walking history; total and free of I/O.
 pub fn history() -> int { 12 }
+
+/// A receive heartbeat: no new payload bytes were written. Carries only the
+/// cumulative byte count, not the keepalive or sideband contents.
+pub fn receive_wait() -> int { 13 }
+
+/// Check the receive loop's existing clock sample before notifying a sink.
+/// Idle notices cannot crowd out work in a stream that is still delivering data.
+pub fn receive_wait_due(now: int, last_data: int, last_notice: int) -> bool {
+    now >= last_data && now - last_data >= 100000000 &&
+        now >= last_notice && now - last_notice >= 100000000
+}

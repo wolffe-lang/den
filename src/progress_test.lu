@@ -57,6 +57,23 @@ fn main() -> int {
     assert(progress.clipped("abc", 2) == "ab")
     assert(progress.clipped("⠹ xyz", 3) == "⠹ x")
     assert(progress.clipped("⠹ xyz", 0) == "")
+    // An injected clock: keepalives do not touch the latest data timestamp.
+    let last_data = 1000000000, last_notice = 1100000000
+    assert(!observe.receive_wait_due(1199999999, last_data, last_notice))
+    assert(observe.receive_wait_due(1200000000, last_data, last_notice))
+    assert(!observe.receive_wait_due(1200000000, 1150000000, last_notice))
+    assert(!observe.receive_wait_due(0, last_data, last_notice))
+    // A fake terminal at two widths: replacing a frame pads old cells,
+    // a resize reserves the final column, and clearing leaves no glyphs.
+    let (line, width) = progress.repaint("⠹ abc", 8, 0)
+    assert(line == "\r⠹ abc\r" && width == 5)
+    let (shorter, used) = progress.repaint("x", 8, width)
+    assert(shorter == "\rx    \r" && used == 1)
+    let (clipped, resized) = progress.repaint("⠹ abc", 4, width)
+    assert(clipped == "\r⠹ a\r" && resized == 3)
+    let (cleared, empty) = progress.repaint("", 4, width)
+    assert(cleared == "\r   \r" && empty == 0)
+    print("PASS progress-receive-clock-terminal")
     print("PASS progress-refresh-cap")
     print("PASS progress-display-width")
     print("PASS progress-policy")
