@@ -604,7 +604,14 @@ fn merge_command_with(
     let bodies = !fast || stat && !quiet
     var inputs = List[List[diff.File]](), compare_failed = false, reads = 0, common = 0
     var paired = List[PairedMerge]()
-    if fast && reflog != "" && !squash {
+    let exercise_pair = if fast && reflog != "" && !squash {
+        let cached = index.parsed_root(held.value)?
+        let original = walk.read(ctx.repo, head.commits[0])?
+        cached.len != 1 || !oid.equal(cached[0], original.tree)
+    } else {
+        false
+    }
+    if exercise_pair {
         region pair_walk {
             let candidate = paired_merge(
                 ctx,
