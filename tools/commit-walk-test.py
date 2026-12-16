@@ -98,7 +98,7 @@ def warm():
     row('late-mismatch', listings > 0 and kept == 1, f'fallback={listings > 0} records={kept}')
 
 
-def guard(shape):
+def staged_file(shape):
     repo = out / shape
     git(out, 'init', '-q', '-b', 'main', repo)
     git(repo, 'config', 'gc.auto', '0')
@@ -111,6 +111,28 @@ def guard(shape):
     git(repo, 'commit', '-q', '-m', 'first')
     file.write_bytes(b'staged edit\n')
     git(repo, 'add', 'd/f')
+    t = file.stat().st_mtime_ns + 3_000_000_000
+    os.utime(repo / '.git/index', ns=(t, t))
+    return repo, sub
+
+
+def replaced_parent(shape):
+    repo, sub = staged_file(shape)
+    other = repo / 'elsewhere'
+    sub.rename(other)
+    if shape == 'symlink':
+        # The formerly tracked file still has the same inode and metadata.
+        # Do not examine any attributes through the replacement link.
+        (other / '.gitattributes').write_bytes(b'[attr]custom text\n')
+        sub.symlink_to('elsewhere')
+    elif shape == 'file':
+        sub.write_bytes(b'not a directory\n')
+    listings, _, _, probes, _ = parity(repo)
+    row('parent-' + shape, listings > 0 and probes == 0, f'fallback={listings > 0} probes={probes}')
+
+
+def guard(shape):
+    repo, sub = staged_file(shape)
     attr = sub / '.gitattributes'
     reason = 'worktree attributes: not a regular file'
     if shape in ('regular', 'indexed'):
@@ -123,9 +145,6 @@ def guard(shape):
         reason = 'worktree tracked path d/f: Permission denied'
     else:
         attr.symlink_to('missing' if shape == 'dangling' else '.')
-    index = repo / '.git/index'
-    t = file.stat().st_mtime_ns + 3_000_000_000
-    os.utime(index, ns=(t, t))
     before = state(repo)
     if shape == 'denied':
         if os.geteuid() == 0:
@@ -144,6 +163,8 @@ def guard(shape):
     row('guard-' + shape, ok, f'fallback={counts[0] > 0} exit={code} error={err!r}')
 
 
+for shape in ('symlink', 'file', 'missing'):
+    replaced_parent(shape)
 for shape in ('regular', 'dangling', 'directory', 'indexed', 'denied'):
     guard(shape)
 warm()
