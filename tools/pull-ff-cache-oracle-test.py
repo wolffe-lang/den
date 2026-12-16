@@ -120,6 +120,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--git', default=os.environ.get('DEN_GIT'), required='DEN_GIT' not in os.environ, type=Path)
     ap.add_argument('--out', type=Path)
+    ap.add_argument('--den', type=Path, help='also check the compatible pull transition cases')
     args = ap.parse_args()
     git = args.git.resolve()
     git_sha = digest(git.read_bytes())
@@ -200,9 +201,8 @@ def main():
         return dict(index_sha256=digest(idx), tree=index_tree(idx), stage=saved(stage), refs=refs,
                     show_ref=saved(show), worktree=work, common_loose=digest(obj.read_bytes()) if obj.exists() else None)
 
-    rows = {}
-    for case in CASES:
-        d = root/case
+    def prepare(case, prefix=''):
+        d = root/(prefix+case)
         d.mkdir()
         work = d/'work'
         ok(root, 'clone', '--no-hardlinks', '-q', seed, work)
@@ -244,7 +244,9 @@ def main():
         else:
             assert before['tree'][COMMON]['oid'] == common
         assert before['refs']['refs/heads/main'] == old+'\n'
-        p = run(work, *PULL)
+        return d, work, obj, before
+
+    def record(d, work, obj, before, p):
         (d/'stdout').write_bytes(p.stdout)
         (d/'stderr').write_bytes(p.stderr)
         after = shot(work, obj, d, 'after')
@@ -255,9 +257,26 @@ def main():
         rec = dict(exit=p.returncode, stdout=saved(normalize(p.stdout, root)), stderr=saved(normalize(p.stderr, root)),
                    before=before, after=after, after_kind_exit=after_kind.returncode,
                    after_tree_display_exit=after_pretty.returncode, after_tree_display_stderr=saved(after_pretty.stderr))
-        rows[case] = rec
         (d/'state.json').write_text(json.dumps(rec, indent=2)+'\n')
-        check_row(case, rec, old, new, common)
+        return rec
+
+    rows = {}
+    for case in CASES:
+        d, work, obj, before = prepare(case)
+        row = record(d, work, obj, before, run(work, *PULL))
+        check_row(case, row, old, new, common)
+        rows[case] = row
+        # Receiver fetch diagnostics are a separate boundary. Compare ordinary
+        # pull transitions here only on inputs that reach the transition.
+        if args.den and (case == 'clean' or case.startswith('shared-staged-')):
+            d, work, obj, before = prepare(case, 'den-')
+            actual = subprocess.run([args.den.resolve(), *PULL], cwd=work, env=env, capture_output=True, timeout=45)
+            result = record(d, work, obj, before, actual)
+            for key in ('exit', 'stdout', 'stderr'):
+                assert row[key] == result[key], (case, key, row[key], result[key])
+            for key in ('tree', 'stage', 'refs', 'worktree'):
+                assert row['after'][key] == result['after'][key], (case, key, row['after'][key], result['after'][key])
+            print(f'PASS pull-ff-cache-transition-{case}', flush=True)
     assert rows['clean']['exit'] == 0 and rows['clean']['after']['refs']['refs/heads/main'] == new+'\n'
     (root/'summary.json').write_text(json.dumps(dict(git=saved(ver), git_sha256=git_sha, pinned=git_sha==PIN,
                                                  old=old, new=new, shared=common, cases=rows), indent=2)+'\n')
