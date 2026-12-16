@@ -99,12 +99,16 @@ fn attributes_file(full: str) -> () ! WorkErrors {
     let _ = attributes_data(full)?
 }
 
+fn is_attributes_path(path: List[byte]) -> bool ! WorkErrors {
+    let name = text(path)?
+    name == ".gitattributes" || name.ends_with("/.gitattributes")
+}
+
 /// Every .gitattributes a walk listed, checked as attributes_file checks it.
 fn supported_attributes(ctx: Context, files: List[FileState]) -> () ! WorkErrors {
     for file in files {
         if file.kind == 1 { continue }
-        let path = text(file.path)?
-        if path != ".gitattributes" && !path.ends_with("/.gitattributes") { continue }
+        if !is_attributes_path(file.path)? { continue }
         attributes_file(absolute(ctx, file.path)?)?
     }
 }
