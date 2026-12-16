@@ -121,7 +121,20 @@ pub fn compared_counted(
     bodies: bool,
     mut reads: int,
 ) -> List[List[diff.File]] ! worktree.WorkErrors {
-    let trees = worktree.flatten_compared(repo, ids, mut reads)?
+    var common = 0
+    compared_work(repo, ids, bodies, mut reads, false, mut common)?
+}
+
+/// The comparison, with optional counts of parsed entries in shared trees.
+pub fn compared_work(
+    repo: repository.Repo,
+    ids: List[oid.Oid],
+    bodies: bool,
+    mut reads: int,
+    observed: bool,
+    mut common: int,
+) -> List[List[diff.File]] ! worktree.WorkErrors {
+    let trees = worktree.flatten_compared_work(repo, ids, mut reads, observed, mut common)?
     var reader = object.reader_batch(repo)
     defer object.release(mut reader)
     var result = List[List[diff.File]]()
