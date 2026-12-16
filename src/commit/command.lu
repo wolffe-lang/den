@@ -216,6 +216,7 @@ fn dispatch(
     fail: str,
     fast_revert: bool,
     replay_action: str,
+    mut refreshed_files: int,
 ) -> int ! CommitErrors {
     if fail != "" && fail != "index-write" && fail != "index-sync" { return invalid }
     let value = options(args)?
@@ -316,6 +317,7 @@ fn dispatch(
             return Fatal("HEAD changed during commit")
         }
     }
+    refreshed_files += snapshot.files.len
     let racy = refresh_observed(mut tx.value, snapshot.files, written.len > 0)?
     let trees = index.build_trees(tx.value)?
     prepare_commit_index(ctx, mut tx, trees, fail, !value.all, snapshot.index, racy)?
@@ -521,7 +523,14 @@ fn dispatch(
 /// Run the commit porcelain; args[0] is commit. No editor, hook, signing or Git
 /// subprocess is ever run. Summary/failure strings await parent oracle proof.
 pub fn run(args: List[str]) -> int {
-    command_run(args, "", false, "")
+    var records = 0
+    run_counted(args, mut records)
+}
+
+/// Run the ordinary command, counting the file records passed to index
+/// refresh. A record is counted even when refresh leaves the entry alone.
+pub fn run_counted(args: List[str], mut records: int) -> int {
+    command_counted(args, "", false, "", mut records)
 }
 
 /// Complete an automatic no-editor revert, preserving COMMIT_EDITMSG on the
@@ -554,11 +563,22 @@ pub fn run_rebase_action(args: List[str], continuing: bool, action: str) -> int 
 }
 
 fn command_run(args: List[str], fail: str, fast_revert: bool, replay_action: str) -> int {
+    var records = 0
+    command_counted(args, fail, fast_revert, replay_action, mut records)
+}
+
+fn command_counted(
+    args: List[str],
+    fail: str,
+    fast_revert: bool,
+    replay_action: str,
+    mut records: int,
+) -> int {
     repository.check_config(".") else |e| match e {
         ConfigDiagnostic(message) => { eprint(message); return 128 },
         _ => {},
     }
-    dispatch(args, fail, fast_revert, replay_action) else |e| match e {
+    dispatch(args, fail, fast_revert, replay_action, mut records) else |e| match e {
         Unsupported(feature) => {
             // A named bound is a fatal error, as Git reports its own.
             if feature.starts_with("limit: ") { eprint("fatal: {feature}"); return 128 }
