@@ -30,6 +30,8 @@ for tier in native release; do
     "$WOLF" build $flag --deny-warnings probes/mergetree-client/main.lu -o "target/$tier/mergetree-client"
     python3 -I tools/mergetree-at-test.py --tier "$tier"
     tools/env python3 -I tools/pull-ff-tree-test.py --tier "$tier"
+    "$WOLF" build $flag --deny-warnings probes/pull-endpoint-client/main.lu -o "target/$tier/pull-endpoint-client"
+    tools/env python3 -I tools/pull-ff-endpoint-test.py --tier "$tier"
 done
 for unit in mergebase mergefile mergeundo; do
     "$WOLF" conform-run "src/${unit}_test.lu" --checked --json > "target/${unit}-checked.json"
