@@ -560,7 +560,8 @@ fn walk_submodules(
 
 /// Actual operations in the first worktree walk for commit: directory
 /// listing requests, names returned, path stats and attribute name probes.
-/// These counts exclude repository metadata and any later diagnostic scan.
+/// Stats count walk visits, not the additional checks made while hashing a
+/// file. Repository metadata and a later diagnostic scan are excluded.
 pub struct RefreshWork { listings: int, names: int, stats: int, probes: int }
 
 /// No work observed yet.

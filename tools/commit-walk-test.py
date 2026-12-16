@@ -117,7 +117,12 @@ def warm():
     # A preflight can detect this without probing any earlier directory.
     attr = last.parent / '.gitattributes'
     attr.write_bytes(b'# no rules\n')
+    listings, _, _, _, kept = parity(repo, dirty)
+    row('late-untracked-attributes', listings > 0 and kept == 100,
+        f'fallback={listings > 0} records={kept}')
     git(repo, 'add', str(attr.relative_to(repo)))
+    future = attr.stat().st_mtime_ns + 3_000_000_000
+    os.utime(index, ns=(future, future))
     attr.unlink()
     listings, _, _, probes, kept = parity(repo, sorted([*dirty, str(attr.relative_to(repo))]))
     row('indexed-preflight', listings > 0 and probes == 0, f'fallback={listings > 0} probes={probes}')
