@@ -56,6 +56,17 @@ fn before(a: TreeEntry, b: TreeEntry) -> bool {
 /// Parse canonical entries, validating mode, width, names, order and duplicates.
 /// No basename undergoes a UTF-8 conversion. Input is not retained.
 pub fn parse_tree(data: List[byte], algorithm: str) -> List[TreeEntry] ! TreeErrors {
+    var comparisons = 0
+    parse_tree_counted(data, algorithm, mut comparisons)?
+}
+
+/// Parse a tree, counting name comparisons made specifically for duplicate
+/// detection. The independent canonical order check is not counted.
+pub fn parse_tree_counted(
+    data: List[byte],
+    algorithm: str,
+    mut comparisons: int,
+) -> List[TreeEntry] ! TreeErrors {
     let width = oid.width(algorithm)?
     var entries = List[TreeEntry]()
     var pos = 0
@@ -85,6 +96,7 @@ pub fn parse_tree(data: List[byte], algorithm: str) -> List[TreeEntry] ! TreeErr
             id: oid.from_bytes(algorithm, data[pos..pos + width])?,
         }
         for previous in entries {
+            comparisons += 1
             if same_name(previous.name, entry.name) { return duplicate_name }
         }
         if entries.len > 0 && !before(entries[entries.len - 1], entry) { return invalid_tree }
