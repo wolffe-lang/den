@@ -568,7 +568,6 @@ pub fn receive_pack_observed(
     // still be preparing the pack.
     let bound = transport.stall_seconds()
     var last = time.monotonic_ns(), started = false, state = 0
-    var last_notice = last
     while state != 2 {
         region packet {
             state = receive_packet(mut s, mut receiver)?
@@ -581,10 +580,6 @@ pub fn receive_pack_observed(
         } else if state == 0 {
             let allowed = if started then bound else 4 * bound
             if now - last > allowed * 1000000000 { return Unsupported(stalled(bound, started)) }
-            if observer.enabled && observe.receive_wait_due(now, last, last_notice) {
-                last_notice = now
-                observe.event(mut observer, observe.receive_wait(), 0, -1, receiver.written)
-            }
         }
     }
     pack.received_index_observed(mut receiver, mut observer)?
