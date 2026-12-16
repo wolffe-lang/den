@@ -217,6 +217,7 @@ fn dispatch(
     fast_revert: bool,
     replay_action: str,
     mut refreshed_files: int,
+    mut work: worktree.RefreshWork,
 ) -> int ! CommitErrors {
     if fail != "" && fail != "index-write" && fail != "index-sync" { return invalid }
     let value = options(args)?
@@ -292,7 +293,7 @@ fn dispatch(
     // installed between observing the worktree and checking committability.
     let written = if ordinary then worktree.index_written(ctx) else List[int]()
     var snapshot = if selective {
-        worktree.scan_commit_refresh(ctx, tx.value, written, mut warnings)?
+        worktree.scan_commit_refresh_counted(ctx, tx.value, written, mut work, mut warnings)?
     } else {
         worktree.scan_commit_at(ctx, tx.value, false, true, written, mut warnings)?
     }
@@ -534,7 +535,14 @@ pub fn run(args: List[str]) -> int {
 /// Run the ordinary command, counting the file records passed to index
 /// refresh. A record is counted even when refresh leaves the entry alone.
 pub fn run_counted(args: List[str], mut records: int) -> int {
-    command_counted(args, "", false, "", mut records)
+    var work = worktree.refresh_work()
+    run_with_walk(args, mut records, mut work)
+}
+
+/// run_counted, including the first worktree walk's operations for a
+/// quiet staged commit. Other forms do not use this refresh-only scan.
+pub fn run_with_walk(args: List[str], mut records: int, mut work: worktree.RefreshWork) -> int {
+    command_counted(args, "", false, "", mut records, mut work)
 }
 
 /// Complete an automatic no-editor revert, preserving COMMIT_EDITMSG on the
@@ -568,7 +576,8 @@ pub fn run_rebase_action(args: List[str], continuing: bool, action: str) -> int 
 
 fn command_run(args: List[str], fail: str, fast_revert: bool, replay_action: str) -> int {
     var records = 0
-    command_counted(args, fail, fast_revert, replay_action, mut records)
+    var work = worktree.refresh_work()
+    command_counted(args, fail, fast_revert, replay_action, mut records, mut work)
 }
 
 fn command_counted(
@@ -577,12 +586,13 @@ fn command_counted(
     fast_revert: bool,
     replay_action: str,
     mut records: int,
+    mut work: worktree.RefreshWork,
 ) -> int {
     repository.check_config(".") else |e| match e {
         ConfigDiagnostic(message) => { eprint(message); return 128 },
         _ => {},
     }
-    dispatch(args, fail, fast_revert, replay_action, mut records) else |e| match e {
+    dispatch(args, fail, fast_revert, replay_action, mut records, mut work) else |e| match e {
         Unsupported(feature) => {
             // A named bound is a fatal error, as Git reports its own.
             if feature.starts_with("limit: ") { eprint("fatal: {feature}"); return 128 }

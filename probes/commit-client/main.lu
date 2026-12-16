@@ -199,6 +199,13 @@ fn main() -> int {
         print("refresh-records {records}")
         return code
     }
+    if args.len >= 2 && args[0] == "walk-count" && args[1] == "commit" {
+        var records = 0
+        var counts = worktree.refresh_work()
+        let code = commit.run_with_walk(args[1..], mut records, mut counts)
+        print("walk {counts.listings} {counts.names} {counts.stats} {counts.probes} {records}")
+        return code
+    }
     // injected index-write|index-sync commit ... explicitly tests that failed
     // index preparation cannot advance refs/reflogs; never reads a fail envvar.
     if args.len >= 3 && args[0] == "injected" { return commit.run_injected(args[2..], args[1]) }
