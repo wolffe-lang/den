@@ -442,6 +442,25 @@ fn stat_text(
     diff.render_with_index(ctx, diff.changes(before, after, options)?, options, value)?
 }
 
+struct PairedMerge { trees: worktree.PairedEndpoints, stat: List[List[diff.File]] }
+
+// If this is not the ordinary paired layout, the original comparison owns
+// failures, roles and diagnostic order. Do not keep complete diff endpoints.
+fn paired_merge(
+    ctx: worktree.Context,
+    left: oid.Oid,
+    right: oid.Oid,
+    value: index.Index,
+    bodies: bool,
+    mut reads: int,
+    mut common: int,
+) -> List[PairedMerge] ! worktree.WorkErrors {
+    let trees = worktree.paired_endpoints(ctx.repo, left, right, value, mut reads, mut common)?
+    if bodies && trees.target.len > 100000 { return [] }
+    let stat = mergetree.compared_leaves(ctx.repo, [copy trees.before, copy trees.after], bodies)?
+    [PairedMerge { trees: trees, stat: stat }]
+}
+
 fn merge_command(args: List[str]) -> int ! commit.CommitErrors {
     var work = merge_work()
     merge_command_with(args, "", "", no_bases(), mut work)?
@@ -625,15 +644,34 @@ fn merge_command_with(
     if !fast { (mut input_ids).push(copy bases[0]) }
     let bodies = !fast || stat && !quiet
     var inputs = List[List[diff.File]](), compare_failed = false, reads = 0, common = 0
+    var paired = List[PairedMerge]()
+    if fast && reflog != "" && !squash {
+        region pair_walk {
+            let candidate = paired_merge(
+                ctx,
+                head.commits[0],
+                target,
+                held.value,
+                bodies,
+                mut reads,
+                mut common,
+            ) else |_| { List[PairedMerge]() }
+            paired = copy candidate
+        }
+    }
     region comparing {
-        let found = mergetree.compared_work(
-            ctx.repo,
-            input_ids,
-            bodies,
-            mut reads,
-            work.observed,
-            mut common,
-        ) else |_| {
+        let found = if paired.len == 1 {
+            copy paired[0].stat
+        } else {
+            mergetree.compared_work(
+                ctx.repo,
+                input_ids,
+                bodies,
+                mut reads,
+                work.observed,
+                mut common,
+            )
+        } else |_| {
             compare_failed = true
             List[List[diff.File]]()
         }
@@ -713,6 +751,7 @@ fn merge_command_with(
             return 2
         }
     }
+    let compared_count = held.value.entries.len
     var parses = 0
     var tx = index_start_from(ctx, take held, mut parses) else |e| match e {
         Fatal(text) => {
@@ -724,7 +763,25 @@ fn merge_command_with(
         _ => { return Fatal("cannot lock index: {e}") },
     }
     defer index.abort(mut tx)
-    let flat = flat_files(plan.files)
+    if paired.len == 1 && (parses != 0 || tx.value.entries.len != compared_count) {
+        paired = List[PairedMerge]()
+        var retry_reads = 0, retry_common = 0
+        inputs = mergetree.compared_work(
+            ctx.repo,
+            input_ids,
+            bodies,
+            mut retry_reads,
+            work.observed,
+            mut retry_common,
+        )?
+        work.reads += retry_reads
+        work.common += retry_common
+        plan.files = copy inputs[1]
+    }
+    if paired.len == 1 && paired[0].trees.missing != "" {
+        return Fatal("unable to read tree ({paired[0].trees.missing})")
+    }
+    let flat = if paired.len == 1 then copy paired[0].trees.target else flat_files(plan.files)
     if !fast {
         // tx.value is as index.begin parsed it: at no parse, the value the dirt
         // check scanned, whose scan the transition takes.
@@ -807,6 +864,13 @@ fn merge_command_with(
     // validated the first transition's index, and a fast-forward's held
     // index.begin's parse.
     transition_released(ctx, mut tx.value, flat, scanned, true, mut work.scans)?
+    if paired.len == 1 && (paired[0].trees.absent.len > 0 || paired[0].trees.preserved.len > 0) {
+        tx.value = index.finish_pull_cache(
+            tx.value,
+            paired[0].trees.preserved,
+            paired[0].trees.absent,
+        )?
+    }
     conflict_index(mut tx.value, plan.stages)?
     index.commit(mut tx)?
     for line in plan.messages { print(line) }
