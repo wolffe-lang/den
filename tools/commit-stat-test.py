@@ -8,6 +8,7 @@ cases are one staged edit, 12,000 paths, 5,000 commits and the original pack.
 import argparse
 from pathlib import Path
 import os
+import re
 import runpy
 import shutil
 import subprocess
@@ -42,23 +43,36 @@ def command(repo, tool, args, library=None):
     return (p.returncode, p.stdout, p.stderr), sorted(lines)
 
 
-def compare(repo, den, library, *, staged=True, quiet=True, unknown=False, statuses=False):
+def compare(repo, den, library, *, staged=True, quiet=True, unknown=False, statuses=False, probe=None):
     save = repo.parent / 'save'
     shutil.copytree(repo / '.git', save)
     variants = []
-    for tool in [GIT, den]:
-        if tool == den:
+    for tool in [GIT, den] + ([probe] if probe else []):
+        if tool != GIT:
             shutil.rmtree(repo / '.git')
-            save.rename(repo / '.git')
+            if probe and tool == den:
+                shutil.copytree(save, repo / '.git')
+            else:
+                save.rename(repo / '.git')
         gitdir = repo / '.git'
         status = ['status', '--porcelain']
         before = command(repo, tool, status)[0] if statuses else None
-        if unknown and tool == den:
+        if unknown and tool != GIT:
             original = (gitdir / 'index').read_bytes()
             (gitdir / 'observe-missing-time').touch()
         argv = ['commit'] + (['-q'] if quiet else []) + ['-m', 'ratio']
-        result, reads = command(repo, tool, argv, library if tool == den else None)
-        if unknown and tool == den:
+        if tool == probe:
+            # The client dispatches the same quiet command and reports only
+            # its counter. Keep the unmodified CLI comparison independent.
+            assert quiet and not statuses and staged
+            argv.insert(0, 'refresh-count')
+        result, reads = command(repo, tool, argv, library if tool != GIT else None)
+        if tool == probe:
+            count = re.fullmatch(rb'refresh-records ([0-9]+)\n', result[1])
+            assert count, result
+            kept = int(count[1])
+            result = result[0], b'', result[2]
+        if unknown and tool != GIT:
             assert reads.count('unknown') == 1 and (gitdir / 'held-by-census').read_bytes() == original
             reads.remove('unknown')
         after = command(repo, tool, status)[0] if statuses else None
@@ -66,11 +80,16 @@ def compare(repo, den, library, *, staged=True, quiet=True, unknown=False, statu
                  ['HEAD', 'refs/heads/main', 'index', 'COMMIT_EDITMSG', 'logs/HEAD', 'logs/refs/heads/main']}
         state.update(result=result, before=before, after=after, commit=git(repo, 'cat-file', 'commit', 'HEAD'),
                      locks=sorted(str(p) for p in gitdir.rglob('*.lock')))
+        if tool == den:
+            actual_reads = reads
         variants.append(state)
-    expected, actual = variants
+    expected, actual = variants[:2]
     assert expected['result'][0] == (0 if staged else 1) and not expected['locks']
     differences = [k for k in expected if expected[k] != actual[k]]
-    return expected, differences, reads
+    if probe:
+        assert actual_reads == reads and actual == variants[2], 'counted command differs from den'
+        return expected, differences, actual_reads, kept
+    return expected, differences, actual_reads
 
 
 def small(root, staged, hidden):
@@ -115,6 +134,7 @@ def main():
     p.add_argument('--library', type=Path)
     args = p.parse_args()
     den = (args.den or ROOT / 'target' / args.tier / 'den').resolve()
+    client = den.with_name('commit-client')
     out = ROOT / 'target/runs' / ('commit-stat-' + args.tier)
     if out.exists():
         shutil.rmtree(out)
@@ -132,13 +152,21 @@ def main():
               f'bodies={len(reads)} expected={len(want)} differences={differences}', flush=True)
         failures += int(not ok)
 
+    def retention(name, kept, want):
+        nonlocal failures
+        ok = kept == want
+        print('PASS' if ok else 'FAIL', 'commit-refresh-kept-' + name,
+              f'records={kept} expected={want}', flush=True)
+        failures += int(not ok)
+
     def case(name, staged=True, hidden=False):
         folder = out / name
         folder.mkdir()
         return small(folder, staged, hidden)
 
     repo, _ = case('unknown')
-    _, diff, reads = compare(repo, den, library, unknown=True)
+    _, diff, reads, kept = compare(repo, den, library, unknown=True, probe=client)
+    retention('unknown', kept, 2)
     row('unknown', diff, reads, ['a', 'b'])
     repo, _ = case('summary')
     _, diff, reads = compare(repo, den, library, quiet=False)
@@ -168,6 +196,24 @@ def main():
             assert oracle['before'] == oracle['after'] == (0, b' M a\n', b'')
             assert b'modified:   a' in oracle['result'][1]
             row('visible', diff, reads, ['a', 'a'])
+    # A stat-clean nested attributes file still has to be checked, even
+    # though refresh has no use for the file record itself.
+    repo, t = case('nested-attributes')
+    attrs = repo / 'nested/.gitattributes'
+    attrs.parent.mkdir()
+    attrs.write_bytes(b'[attr]custom text\n')
+    date(attrs, t)
+    git(repo, 'add', 'nested/.gitattributes')
+    idx = repo / '.git/index'
+    date(idx, t + 4*NS)
+    before = idx.read_bytes(), git(repo, 'rev-parse', 'HEAD')
+    result, _ = command(repo, den, ['commit', '-q', '-m', 'ratio'])
+    after = idx.read_bytes(), git(repo, 'rev-parse', 'HEAD')
+    ok = (result == (2, b'', b'den: not yet implemented: worktree attributes: macro definition\n')
+          and before == after and not (repo / '.git/index.lock').exists())
+    print('PASS' if ok else 'FAIL', 'commit-stat-nested-attributes', result, flush=True)
+    failures += int(not ok)
+
     repo = fixture['staged'](out)
     first = 'd000/s0/f00000.txt'
     paths = git(repo, 'ls-files').decode().splitlines()
@@ -184,8 +230,9 @@ def main():
         date(idx, written)
         racy = [e['name'].decode() for e in entries(idx.read_bytes()) if e['words'][2] >= written // NS]
         assert racy == want, (name, len(racy))
-        _, diff, reads = compare(repo, den, library)
+        _, diff, reads, kept = compare(repo, den, library, probe=client)
         row(name, diff, reads, want)
+        retention(name, kept, len(want))
     return int(failures != 0)
 
 
