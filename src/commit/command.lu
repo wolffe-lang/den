@@ -291,7 +291,11 @@ fn dispatch(
     // The diagnostic pass must judge against the same index, not the one
     // installed between observing the worktree and checking committability.
     let written = if ordinary then worktree.index_written(ctx) else List[int]()
-    var snapshot = worktree.scan_commit_at(ctx, tx.value, false, !selective, written, mut warnings)?
+    var snapshot = if selective {
+        worktree.scan_commit_refresh(ctx, tx.value, written, mut warnings)?
+    } else {
+        worktree.scan_commit_at(ctx, tx.value, false, true, written, mut warnings)?
+    }
     if snapshot.head.reference != expected.reference { return Fatal("HEAD changed during commit") }
     var baseline = List[worktree.FlatEntry]()
     if value.amend {

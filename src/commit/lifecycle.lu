@@ -32,6 +32,7 @@ fn refresh_observed(
     observed: bool,
 ) -> List[int] ! CommitErrors {
     var racy = List[int]()
+    if observed && files.len == 0 { return racy }
     let entries = owned_entries(value.entries)
     var disk = 0
     for pos in 0..entries.len {
