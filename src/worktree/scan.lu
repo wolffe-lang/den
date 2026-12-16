@@ -1553,6 +1553,80 @@ pub fn scan_index_with_warnings(
     scan_for_commit(ctx, value, include_untracked, true, [], false, mut work, mut warnings)?
 }
 
+// Only a missing name proves there is no worktree attributes file. A
+// readlink does not follow the final link, so a dangling one, a regular
+// file (invalid) and a denied lookup all go through the full walk.
+fn absent_attributes(directory: str, mut work: RefreshWork) -> bool {
+    work.probes += 1
+    let _ = fs.read_link("{directory}/.gitattributes") else |e| match e {
+        not_found => { return true },
+        _ => { return false },
+    }
+    false
+}
+
+fn refresh_stat(path: str, mut work: RefreshWork) -> List[int] ! WorkErrors {
+    work.stats += 1
+    fs_lstat(path)?
+}
+
+// Prove that the ordinary walk would leave no file observations for
+// refresh. The index has already been validated. Visit parents before
+// children, keeping only the shared prefixes of consecutive index paths.
+// On any doubt the existing walk owns all diagnostics and file reads.
+fn clean_refresh(
+    ctx: Context,
+    value: index.Index,
+    written: List[int],
+    mut work: RefreshWork,
+) -> bool ! WorkErrors {
+    if written.len != 2 || written[0] < 0 || value.entries.len > 1000000 { return false }
+    fs.access(ctx.root, 5) else |_| { return false }
+    // ensure_filters has checked these sources. Leave their policy, and
+    // the index fallback for a missing tracked source, to the full walk.
+    if fs.exists("{ctx.repo.gitdir}/info/attributes") || fs.exists("{ctx.root}/.gitattributes") {
+        return false
+    }
+    let filemode = config_bool(ctx, "core.filemode", true)?
+    let symlinks = config_bool(ctx, "core.symlinks", true)?
+    var parents = List[List[byte]](), directories = 0
+    for entry in value.entries {
+        let prior = entry.stat[6]
+        if index.stage(entry) != 0 ||
+            entry.flags & 0x8000 != 0 ||
+            entry.extended != 0 ||
+            prior != 0o100644 && prior != 0o100755 ||
+            is_attributes_path(entry.path)? {
+            return false
+        }
+        while parents.len > 0 && !beneath(entry.path, parents[parents.len - 1]) {
+            let _ = (mut parents).pop() else |_| { return false }
+        }
+        let start = if parents.len > 0 then parents[parents.len - 1].len + 1 else 0
+        for i in start..entry.path.len {
+            if entry.path[i] != 47 as byte { continue }
+            directories += 1
+            if directories > 1000000 { return false }
+            let prefix = entry.path[0..i]
+            region parent_check {
+                let directory = absolute(ctx, prefix)?
+                let info = refresh_stat(directory, mut work)?
+                if info.len != 20 || info[0] != 1 || info[4] & 0o444 == 0 { return false }
+                if !absent_attributes(directory, mut work) { return false }
+            }
+            (mut parents).push(prefix)
+        }
+        region file_check {
+            let path = absolute(ctx, entry.path)?
+            let info = refresh_stat(path, mut work)?
+            if info.len != 20 || info[0] != 0 { return false }
+            let mode = entry_disk_mode(info, prior, filemode, symlinks)
+            if !stat_clean(entry, info, mode, written) { return false }
+        }
+    }
+    true
+}
+
 fn scan_for_commit(
     ctx: Context,
     value: index.Index,
@@ -1573,25 +1647,35 @@ fn scan_for_commit(
     ensure_filters(ctx)?
     var observer = observe.disabled()
     var ignores = ignore.cache()
-    // Use status's stat and hash path without changing commit's rules for
-    // submodules, errors, ignored paths or untracked directories.
-    let walked = walk_submodules_observed(
-        ctx,
-        value,
-        include_untracked,
-        [],
-        false,
-        false,
-        "",
-        false,
-        false,
-        written,
-        refresh_only,
-        mut work,
-        mut ignores,
-        mut warnings,
-        mut observer,
-    )?
+    let clean = refresh_only && (clean_refresh(ctx, value, written, mut work) else false)
+    let walked = if clean {
+        Walk {
+            files: List[FileState](),
+            directories: List[List[byte]](),
+            lookups: no_lookups(),
+            sorted: no_lookups(),
+        }
+    } else {
+        // Use status's stat and hash path without changing commit's rules for
+        // submodules, errors, ignored paths or untracked directories.
+        walk_submodules_observed(
+            ctx,
+            value,
+            include_untracked,
+            [],
+            false,
+            false,
+            "",
+            false,
+            false,
+            written,
+            refresh_only,
+            mut work,
+            mut ignores,
+            mut warnings,
+            mut observer,
+        )?
+    }
     supported_attributes(ctx, walked.files)?
     // value was validated above: the rows make no second pass (status_rows).
     var row_lookups = no_lookups()
