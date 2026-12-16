@@ -1642,7 +1642,10 @@ fn refresh_positions(
             let info = refresh_stat(path, mut work)?
             if info.len != 20 || info[0] != 0 { return false }
             let mode = entry_disk_mode(info, value.entries[pos].stat[6], filemode, symlinks)
-            if !stat_clean(value.entries[pos], info, mode, written) { (mut misses).push(pos) }
+            if !stat_clean(value.entries[pos], info, mode, written) {
+                (mut misses).push(pos)
+                return false
+            }
         }
     }
     true
