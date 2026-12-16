@@ -34,6 +34,8 @@ for tier in native release; do
     # walks and three-way tree reads, and the pull checked against Git.
     "$WOLF" build $flag --deny-warnings probes/pull-work-client/main.lu -o "target/$tier/pull-work-client"
     tools/env python3 -I tools/pull-merge-work-test.py --tier "$tier"
+    "$WOLF" build $flag --deny-warnings probes/pull-endpoint-client/main.lu -o "target/$tier/pull-endpoint-client"
+    tools/env python3 -I tools/pull-ff-endpoint-test.py --tier "$tier"
 done
 for unit in mergebase mergefile mergeundo; do
     "$WOLF" conform-run "src/${unit}_test.lu" --checked --json > "target/${unit}-checked.json"
