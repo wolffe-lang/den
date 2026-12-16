@@ -1,0 +1,149 @@
+// Paired path walk for an ordinary fast-forward's otherwise equal layout.
+use index
+use object
+use oid
+use repository
+
+/// The changed endpoint leaves, full target membership, and cache retention
+/// work for the same held index. missing is a strict read refusal, not a plan.
+pub struct PairedEndpoints {
+    before: List[FlatEntry],
+    after: List[FlatEntry],
+    target: List[FlatEntry],
+    absent: List[List[byte]],
+    preserved: Map[str, index.PullCacheSpan],
+    missing: str,
+}
+
+struct TreePair { path: List[byte], left: oid.Oid, right: oid.Oid, depth: int }
+
+fn paired_path(parent: List[byte], name: List[byte]) -> List[byte] {
+    var out = copy parent
+    if out.len > 0 { (mut out).push(47 as byte) }
+    bytes_add(mut out, name)
+    out
+}
+
+fn paired_leaf_mode(mode: int) -> bool {
+    mode == 0o100644 || mode == 0o100755 || mode == 0o120000 || mode == 0o160000
+}
+
+fn paired_read(
+    mut reader: object.Reader,
+    id: oid.Oid,
+    mut reads: int,
+) -> List[object.TreeEntry] ! WorkErrors {
+    reads += 1
+    let stored = object.read_cached(mut reader, id, 1000000000)?
+    if stored.kind != "tree" { return invalid_tree }
+    object.parse_tree(stored.data, "sha1")?
+}
+
+fn paired_order(entries: List[FlatEntry]) -> List[FlatEntry] {
+    var paths = List[List[byte]]()
+    (mut paths).reserve(entries.len)
+    for entry in entries { (mut paths).push(copy entry.path) }
+    var sorted = List[FlatEntry]()
+    (mut sorted).reserve(entries.len)
+    for i in path_order(paths) { (mut sorted).push(copy entries[i]) }
+    sorted
+}
+
+/// Walk two endpoint trees in lockstep. Equal trees with a reverified index
+/// span need no body read. Without that span, read each shared tree once. If
+/// the path layout differs or a normal check fails, the caller uses the original
+/// comparator for its wider policy and diagnostic ordering.
+pub fn paired_endpoints(
+    repo: repository.Repo,
+    left: oid.Oid,
+    right: oid.Oid,
+    value: index.Index,
+    mut reads: int,
+    mut common: int,
+) -> PairedEndpoints ! WorkErrors {
+    let spans = copy region {
+        index.verified_pull_spans(value) else |_| { Map[str, index.PullCacheSpan]() }
+    }
+    var pair = PairedEndpoints {
+        before: [],
+        after: [],
+        target: [],
+        absent: [],
+        preserved: Map[str, index.PullCacheSpan](),
+        missing: "",
+    }
+    var stack = [
+        TreePair { path: [], left: tree_id(repo, left)?, right: tree_id(repo, right)?, depth: 1 },
+    ]
+    var reader = object.reader_batch(repo)
+    defer object.release(mut reader)
+    while stack.len > 0 {
+        let node = (mut stack).pop() else |_| { return invalid_tree }
+        if node.depth > 1024 { return invalid_tree }
+        let equal = oid.equal(node.left, node.right)
+        if equal {
+            let name = text(node.path)?
+            let span = spans[name] else index.PullCacheSpan {
+                id: copy node.left,
+                first: 0,
+                last: 0,
+            }
+            if span.first < span.last && oid.equal(span.id, node.left) {
+                if !object.contains(mut reader, node.left)? {
+                    (mut pair.absent).push(copy node.path)
+                }
+                for i in span.first..span.last {
+                    let entry = value.entries[i]
+                    if !paired_leaf_mode(entry.stat[6]) { return invalid_tree }
+                    (mut pair.target).push(FlatEntry {
+                        path: copy entry.path,
+                        id: copy entry.id,
+                        mode: entry.stat[6],
+                    })
+                }
+                continue
+            }
+            if span.first < span.last {
+                pair.preserved[name] = copy span
+            }
+            if !object.contains(mut reader, node.left)? {
+                pair.missing = oid.hex(node.left)?
+                return pair
+            }
+        }
+        let old = paired_read(mut reader, node.left, mut reads)?
+        if equal { common += old.len }
+        let next = if equal then copy old else paired_read(mut reader, node.right, mut reads)?
+        if old.len != next.len { return invalid_tree }
+        for i in 0..old.len {
+            let a = old[i], b = next[i]
+            if compare(a.name, b.name) != 0 || compare(a.name, ".git".bytes()) == 0 {
+                return invalid_tree
+            }
+            let path = paired_path(node.path, a.name)
+            if a.mode == 0o40000 && b.mode == 0o40000 {
+                (mut stack).push(TreePair {
+                    path: path,
+                    left: copy a.id,
+                    right: copy b.id,
+                    depth: node.depth + 1,
+                })
+            } else {
+                if !paired_leaf_mode(a.mode) || !paired_leaf_mode(b.mode) { return invalid_tree }
+                (mut pair.target).push(FlatEntry { path: copy path, mode: b.mode, id: copy b.id })
+                if a.mode != b.mode || !oid.equal(a.id, b.id) {
+                    (mut pair.before).push(FlatEntry {
+                        path: copy path,
+                        mode: a.mode,
+                        id: copy a.id,
+                    })
+                    (mut pair.after).push(FlatEntry { path: path, mode: b.mode, id: copy b.id })
+                }
+            }
+        }
+    }
+    pair.before = paired_order(pair.before)
+    pair.after = paired_order(pair.after)
+    pair.target = paired_order(pair.target)
+    pair
+}
