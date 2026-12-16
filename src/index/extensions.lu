@@ -65,6 +65,82 @@ pub fn parsed_root_counted(value: Index, mut records: int) -> List[oid.Oid] ! In
     out
 }
 
+/// A verified contiguous index slice and the tree object its entries encode.
+pub struct PullCacheSpan { id: oid.Oid, first: int, last: int }
+
+/// Recompute cache IDs from the held entries, without touching the object store.
+/// A parsed TREE record alone attests to its span, not to its entry contents;
+/// only exact matches with recomputed IDs can stand in for a shared endpoint.
+pub fn verified_pull_spans(value: Index) -> Map[str, PullCacheSpan] ! IndexErrors {
+    var recorded = List[CacheNode]()
+    for extension in value.extensions {
+        if extension.signature == "TREE" { recorded = parse_cache(extension.data)? }
+    }
+    var spans = Map[str, PullCacheSpan]()
+    if recorded.len == 0 { return spans }
+    let built = build_trees(value)?
+    var rebuilt = Map[str, List[byte]]()
+    for node in parse_cache(built.cache)? {
+        if node.count < 0 { continue }
+        let name = str_from_utf8(node.path) else |_| { continue }
+        rebuilt[name] = copy node.id
+    }
+    for node in recorded {
+        if node.count <= 0 || node.path.len == 0 { continue }
+        let name = str_from_utf8(node.path) else |_| { continue }
+        if byte_compare(node.id, rebuilt[name] else List[byte]()) != 0 { continue }
+        let first = pull_span_first(value, node.path)
+        spans[name] = PullCacheSpan {
+            id: oid.from_bytes("sha1", node.id)?,
+            first: first,
+            last: first + node.count,
+        }
+    }
+    spans
+}
+
+fn pull_span_first(value: Index, path: List[byte]) -> int {
+    var prefix = owned_path(path)
+    (mut prefix).push(47 as byte)
+    first_from(value.entries, prefix)
+}
+
+/// Update the new cache for a paired pull: invalidate ancestors of absent
+/// shared trees and keep verified cache records in shared subtrees whose
+/// staged entries the transition did not replace. The caller holds the index
+/// transaction and supplies only spans from the byte-identical locked index.
+pub fn finish_pull_cache(
+    value: Index,
+    preserved: Map[str, PullCacheSpan],
+    absent: List[List[byte]],
+) -> Index ! IndexErrors {
+    for extension in value.extensions {
+        if extension.signature != "TREE" { continue }
+        var out = List[byte]()
+        for node in parse_cache(extension.data)? {
+            var invalidated = false
+            for path in absent {
+                if byte_compare(node.path, path) == 0 || parent_of(node.path, path) {
+                    invalidated = true
+                    break
+                }
+            }
+            if invalidated {
+                append(mut out, cache_record(node.component, -1, node.children, List[byte]()))
+                continue
+            }
+            let name = str_from_utf8(node.path) else |_| { append(mut out, node.raw); continue }
+            let span = preserved[name] else { append(mut out, node.raw); continue }
+            append(
+                mut out,
+                cache_record(node.component, span.last - span.first, node.children, span.id.bytes),
+            )
+        }
+        return with_cache(value, out)
+    }
+    copy value
+}
+
 fn decimal(data: List[byte], mut pos: int, terminator: byte, negative: bool) -> int ! IndexErrors {
     var sign = 1
     if pos < data.len && data[pos] == 45 as byte {
