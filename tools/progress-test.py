@@ -7,9 +7,9 @@ import json
 import os
 import pathlib
 import pty
-import pwd
 import re
 import selectors
+import shlex
 import shutil
 import signal
 import struct
@@ -156,8 +156,7 @@ class Rows:
                         GIT_AUTHOR_DATE='1700000000 +0000', GIT_COMMITTER_DATE='1700000000 +0000',
                         GIT_PAGER='cat', PAGER='cat', GIT_EDITOR='/usr/bin/false',
                         TMPDIR=str(self.root), TERM='xterm-256color')
-        self.genv = dict(self.env, HOME=pwd.getpwuid(os.getuid()).pw_dir,
-                         GIT_CONFIG_COUNT='1', GIT_CONFIG_KEY_0='pack.threads',
+        self.genv = dict(self.env, GIT_CONFIG_COUNT='1', GIT_CONFIG_KEY_0='pack.threads',
                          GIT_CONFIG_VALUE_0='2')
         self.source = self.root / 'source'
         self.g(['init', '-q', '-b', 'main', str(self.source)])
@@ -416,6 +415,43 @@ class Rows:
             finally:
                 os.close(master)
                 os.close(proof_read)
+
+    def receive_wait(self):
+        # Prebuild a real pack; the upload fixture controls only packet timing.
+        oid = self.g(['rev-parse', 'HEAD'], cwd=self.source).strip()
+        pack = self.g(['pack-objects', '--stdout', '--revs'], cwd=self.source, data=oid + b'\n')
+        assert len(pack) > 16384
+        fixture = self.root / 'wire-pack'
+        fixture.write_bytes(pack)
+        helper = self.root / 'paced-upload'
+        helper.write_text('#!/bin/sh\nexec ' + ' '.join(map(shlex.quote, [
+            sys.executable, '-I', str(pathlib.Path(__file__).resolve()),
+            '--paced-upload', oid.decode('ascii'), str(fixture)])) + '\n')
+        helper.chmod(0o755)
+        env = {'DEN_UPLOAD_PACK': str(helper)}
+        url = self.source.as_uri()
+        okay = self.call(['clone', '--no-local', url, 'received'], tty=True, extra=env)
+        cold = self.root / 'cold'
+        self.g(['init', '-q', '-b', 'main', str(cold)])
+        self.g(['remote', 'add', 'origin', url], cwd=cold)
+        fetched = self.call(['fetch', '--progress', 'origin'], cwd=cold, extra=env)
+        fail = self.call(['clone', '--no-local', url, 'failed'], tty=True,
+                         extra=dict(env, DEN_TEST_RECEIVE_FAIL='1'))
+        quiet = self.call(['clone', '--no-local', '--quiet', '--progress', url, 'quiet'],
+                          tty=True, extra=env)
+        off = self.call(['clone', '--no-local', url, 'redirected'], extra=env)
+        for row in (okay, fetched, fail, quiet, off):
+            assert b'ignored remote text' not in row[2] and b'\x1b' not in row[2], row
+        assert okay[0:2] == (0, b''), okay
+        assert fetched[0:2] == (0, b''), fetched
+        for row in (okay, fetched):
+            assert re.search(rb'Receiving objects [1-9]\d*s[\r\n ]', row[2]), row
+            assert re.search(rb'Receiving objects 8\.0 KiB', row[2]), row
+        assert b'\r' not in fetched[2], fetched
+        assert fail[0] != 0 and fail[1] == b'' and not (self.root / 'failed').exists(), fail
+        assert re.search(rb'Receiving objects [1-9]\d*s\r\r +\rden: wire:', fail[2]), fail
+        assert quiet == (0, b'', b''), quiet
+        assert off[0:2] == (0, b'') and not progress(off[2]), off
 
     def quiet(self):
         for tty in [False, True]:
@@ -1009,6 +1045,7 @@ def reuse_verdict(readings, bound):
 ROWS = {'progress-bytes-exits': 'parity', 'progress-nontty-silent': 'nontty',
         'progress-auto-pty': 'terminal', 'progress-fd2-gate': 'fd2',
         'progress-quiet-veto': 'quiet', 'progress-interrupt-pty': 'interrupt',
+        'progress-receive-wait': 'receive_wait',
         'maint-repack-pipe-parity': 'repack_parity', 'maint-repack-same-result': 'repack_same',
         'maint-repack-auto-pty': 'repack_terminal', 'maint-repack-force-pipe': 'repack_forced',
         'maint-repack-quiet-veto': 'repack_quiet', 'maint-repack-refusals-kept': 'repack_refusals',
@@ -1037,5 +1074,65 @@ def main():
     return 0
 
 
+def paced_upload(oid, fixture):
+    out = sys.stdout.buffer
+    source = sys.stdin.buffer
+
+    def pkt(payload):
+        out.write(f'{len(payload) + 4:04x}'.encode('ascii') + payload)
+        out.flush()
+
+    def request():
+        lines = []
+        while True:
+            size = int(source.read(4), 16)
+            if size == 0:
+                return lines
+            if size > 4:
+                payload = source.read(size - 4)
+                assert len(payload) == size - 4
+                lines.append(payload)
+
+    def keepalives():
+        for _ in range(11):
+            time.sleep(0.12)
+            pkt(b'\x02ignored remote text\x1b\r')
+            pkt(b'\x01')
+
+    oid = oid.encode('ascii')
+    for line in (b'version 2\n', b'ls-refs\n', b'fetch\n', b'object-format=sha1\n'):
+        pkt(line)
+    out.write(b'0000')
+    out.flush()
+    refs = request()
+    assert refs[0] == b'command=ls-refs\n', refs
+    tags_only = b'ref-prefix refs/tags/\n' in refs and b'ref-prefix HEAD\n' not in refs
+    if not tags_only:
+        pkt(oid + b' HEAD symref-target:refs/heads/main\n')
+        pkt(oid + b' refs/heads/main\n')
+    out.write(b'0000')
+    out.flush()
+    cmd = request()
+    if not cmd:
+        return
+    assert cmd[0] == b'command=fetch\n', cmd
+    pkt(b'packfile\n')
+    keepalives()
+    if os.environ.get('DEN_TEST_RECEIVE_FAIL') == '1':
+        pkt(b'\x03fixture fatal band')
+        return
+    data = pathlib.Path(fixture).read_bytes()
+    pkt(b'\x01' + data[:8192])
+    keepalives()
+    for at in range(8192, len(data), 8192):
+        pkt(b'\x01' + data[at:at + 8192])
+    out.write(b'0000')
+    out.flush()
+    assert source.read(4) == b'0000'
+
+
 if __name__ == '__main__':
-    raise SystemExit(main())
+    if len(sys.argv) >= 2 and sys.argv[1] == '--paced-upload':
+        paced_upload(*sys.argv[2:4])
+    else:
+        raise SystemExit(main())
