@@ -1,0 +1,141 @@
+// Path checkout and stash apply already have a private index under index.lock.
+// Keep existing slots in place. Only inserted paths and conflict stages need
+// new storage. Finish once, before serializing or publishing the index.
+use oid
+
+/// Marks refer to the original ordered slots: 0 unchanged or stat only,
+/// 1 a different tree entry, 2 a removal. Never renumber slots during edits.
+pub struct Replacements { marks: List[byte], added: List[Entry] }
+
+/// Begin a disjoint set of stage-zero replacements, insertions and removals.
+/// Higher stages may be added only in place of a removed or absent path.
+pub fn replacements(value: Index) -> Replacements ! IndexErrors {
+    check_version(value.version)?
+    validate_entries(value.entries)?
+    validate_extensions(value.extensions)?
+    var marks = List[byte]()
+    (mut marks).reserve(value.entries.len)
+    for _ in 0..value.entries.len { (mut marks).push(0 as byte) }
+    Replacements { marks: marks, added: [] }
+}
+
+/// Queue removal of an existing stage-zero path, never resolve higher stages.
+pub fn omit(mut changes: Replacements, value: Index, path: List[byte]) -> () ! IndexErrors {
+    if changes.marks.len != value.entries.len || !valid_path(path) { return invalid_index }
+    let at = first_from(value.entries, path)
+    if at == value.entries.len || byte_compare(value.entries[at].path, path) != 0 { return }
+    if stage(value.entries[at]) != 0 { return unmerged }
+    changes.marks[at] = 2 as byte
+}
+
+/// Apply one edit. The caller can drop its file and replacement immediately.
+/// As in replace_entry, stat-only changes leave valid cache records untouched.
+pub fn put_replacement(
+    mut changes: Replacements,
+    mut value: Index,
+    next: Entry,
+) -> () ! IndexErrors {
+    validate_entry(next)?
+    if changes.marks.len != value.entries.len { return invalid_index }
+    let at = first_from(value.entries, next.path)
+    if at == value.entries.len || byte_compare(value.entries[at].path, next.path) != 0 {
+        (mut changes.added).push(copy next)
+        return
+    }
+    if stage(value.entries[at]) != 0 { return unmerged }
+    if changes.marks[at] == 2 as byte {
+        if stage(next) == 0 { return invalid_index }
+        (mut changes.added).push(copy next)
+        return
+    }
+    if stage(next) != 0 { return unmerged }
+    validate_entry(value.entries[at])?
+    if value.entries[at].stat[6] != next.stat[6] ||
+        !oid.equal(value.entries[at].id, next.id) ||
+        value.entries[at].extended & 0x2000 != next.extended & 0x2000 {
+        changes.marks[at] = 1 as byte
+    }
+    for j in 0..10 { value.entries[at].stat[j] = next.stat[j] }
+    for j in 0..20 { value.entries[at].id.bytes[j] = next.id.bytes[j] }
+    value.entries[at].flags = next.flags
+    value.entries[at].extended = next.extended
+}
+
+// A cache-tree directory holds a contiguous range of the sorted edits. The
+// removed names are still in the old table when this runs.
+fn edited_tree(nodes: List[CacheNode], changes: Replacements, value: Index) -> List[byte] {
+    var touched = List[List[byte]](), added = List[List[byte]]()
+    for i in 0..changes.marks.len {
+        if changes.marks[i] != 0 as byte { (mut touched).push(copy value.entries[i].path) }
+    }
+    for entry in changes.added { (mut added).push(copy entry.path) }
+    var data = List[byte]()
+    for node in nodes {
+        if holds_any(touched, node.path) || holds_any(added, node.path) {
+            append(mut data, cache_record(node.component, -1, node.children, List[byte]()))
+        } else {
+            append(mut data, node.raw)
+        }
+    }
+    data
+}
+
+/// Merge structural edits once. Unrelated higher stages and REUC survive
+/// verbatim: neither restore nor stash resolves an unmerged index entry.
+pub fn finish_replacements(mut changes: Replacements, mut value: Index) -> () ! IndexErrors {
+    if changes.marks.len != value.entries.len { return invalid_index }
+    var structural = changes.added.len > 0, touched = structural
+    for mark in changes.marks {
+        if mark != 0 as byte { touched = true }
+        if mark == 2 as byte { structural = true }
+        if mark > 2 as byte { return invalid_index }
+    }
+    if !touched { return }
+    // Insertions and conflict stages each arrive in path order, but can
+    // interleave. Preserve the caller's stage order within a path.
+    var ordered = true
+    for i in 1..changes.added.len {
+        if byte_compare(changes.added[i - 1].path, changes.added[i].path) > 0 {
+            ordered = false
+            break
+        }
+    }
+    if !ordered {
+        var names = List[List[byte]](), sorted = List[Entry]()
+        for entry in changes.added { (mut names).push(copy entry.path) }
+        (mut sorted).reserve(changes.added.len)
+        for i in byte_order(names) { (mut sorted).push(copy changes.added[i]) }
+        changes.added = sorted
+    }
+    validate_entries(changes.added)?
+    var failed = 0, at = -1, parses = 0
+    region rewrite {
+        let checked = check_extensions(value.extensions, mut parses)
+        failed = checked.failed
+        at = checked.at
+        if failed == 0 {
+            for i in 0..value.extensions.len {
+                if value.extensions[i].signature == "TREE" {
+                    let data = edited_tree(checked.nodes, changes, value)
+                    value.extensions[i].data = copy data
+                }
+            }
+        }
+    }
+    raise_checked(value.extensions, failed, at)?
+    if !structural { return }
+    var out = List[Entry](), j = 0
+    (mut out).reserve(value.entries.len + changes.added.len)
+    for i in 0..value.entries.len {
+        if changes.marks[i] == 2 as byte { continue }
+        while j < changes.added.len &&
+            byte_compare(changes.added[j].path, value.entries[i].path) < 0 {
+            (mut out).push(copy changes.added[j])
+            j += 1
+        }
+        (mut out).push(copy value.entries[i])
+    }
+    while j < changes.added.len { (mut out).push(copy changes.added[j]); j += 1 }
+    validate_entries(out)?
+    value.entries = out
+}

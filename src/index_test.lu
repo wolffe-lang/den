@@ -405,6 +405,11 @@ fn main() -> int ! index.IndexErrors {
             ),
         )
     }
+    for version in [2, 3, 4] {
+        var start = copy conflicted
+        start.version = version
+        check_replacements(start)?
+    }
     let undone = index.stage_all(conflicted, edits, removals)?
     assert(undone.extensions.len == 2 && undone.extensions[1].signature == "REUC")
     var twice = false
@@ -423,6 +428,46 @@ fn main() -> int ! index.IndexErrors {
         "PASS index versions, raw paths, flags, malformed data, extensions, nested trees, subtree order, stat mapping, one-pass staging",
     )
     0
+}
+
+// Restore differs from add: a stat-only edit must not invalidate the cache.
+// Compare the complete bytes including TREE, unrelated stages and REUC.
+fn check_replacements(start: index.Index) -> () ! index.IndexErrors {
+    var actual = copy start
+    var changes = index.replacements(actual)?
+    var refreshed = fixture("b/x".bytes(), 0)?
+    refreshed.stat[9] = 19
+    refreshed.flags = 0x8000
+    index.put_replacement(mut changes, mut actual, refreshed)?
+    index.finish_replacements(mut changes, mut actual)?
+    var expected = index.replace_entry(start, refreshed)?
+    assert(same(index.serialize(actual)?, index.serialize(expected)?))
+    changes = index.replacements(actual)?
+    var mode = fixture("b/y".bytes(), 0)?
+    mode.stat[6] = 0o100755
+    var content = fixture("k/m".bytes(), 0)?
+    content.id = object.identify("blob", "new".bytes())?
+    var intent = fixture("a".bytes(), 0)?
+    intent.extended = 0x2000
+    for edit in [mode, content, intent, fixture("z/new".bytes(), 0)?] {
+        index.put_replacement(mut changes, mut actual, edit)?
+        expected = index.replace_entry(expected, edit)?
+    }
+    for path in ["z/q", "missing", "d"] {
+        index.omit(mut changes, actual, path.bytes())?
+        expected = index.remove_path(expected, path.bytes())?
+    }
+    for n in 1..=3 {
+        let stage = fixture("d".bytes(), n)?
+        index.put_replacement(mut changes, mut actual, stage)?
+        expected = index.replace_entry(expected, stage)?
+    }
+    index.finish_replacements(mut changes, mut actual)?
+    assert(same(index.serialize(actual)?, index.serialize(expected)?))
+    var blocked = false
+    changes = index.replacements(actual)?
+    index.omit(mut changes, actual, "c".bytes()) else |_| { blocked = true }
+    assert(blocked)
 }
 
 // add's staging before den#91: replace_entry then invalidate_tree for each
