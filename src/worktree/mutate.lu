@@ -315,13 +315,11 @@ fn restore_clean(ctx: Context, old: index.Entry, entry: FlatEntry, written: List
     file.mode == entry.mode && oid.equal(file.id, entry.id)
 }
 
-// Install and read back one path. For an existing path only fixed-size fields
-// change. A new entry is returned to be owned outside the per-file region.
+// PLANT: every index entry is returned and replaced one path at a time.
 fn restore_one(
     ctx: Context,
     reader: object.Reader,
-    mut value: index.Index,
-    mut edits: index.Replacements,
+    value: index.Index,
     entry: FlatEntry,
     options: RestoreOptions,
     written: List[int],
@@ -342,11 +340,10 @@ fn restore_one(
             replacement = entry_for(file, [copy replacement], add_options())?
             replacement.stat[6] = entry.mode
         }
-        if old < 0 { return [replacement] }
-        index.put_replacement(mut edits, mut value, replacement)?
+        return [replacement]
     } else if options.worktree && options.source == "" && old >= 0 && same_entry(prior[0], entry) {
         let file = read_file(ctx, entry.path, prior)?
-        index.put_replacement(mut edits, mut value, entry_for(file, prior, add_options())?)?
+        return [entry_for(file, prior, add_options())?]
     }
     List[index.Entry]()
 }
@@ -482,21 +479,13 @@ pub fn restore_paths(
         }
     }
     if raised == 1 { return Unsupported(error_payload) }
-    var edits = index.replacements(value)?
-    // An API caller can inspect the successfully applied prefix on error.
-    // The command still aborts its lock rather than publishing that prefix.
-    var finished = false
-    defer { if !finished { index.finish_replacements(mut edits, mut value) else |_| {} } }
-    restore_selected(ctx, reader, mut value, mut edits, source, targets, options)?
-    finished = true
-    index.finish_replacements(mut edits, mut value)?
+    restore_selected(ctx, reader, mut value, source, targets, options)?
 }
 
 fn restore_selected(
     ctx: Context,
     reader: object.Reader,
     mut value: index.Index,
-    mut edits: index.Replacements,
     source: List[FlatEntry],
     targets: List[List[byte]],
     options: RestoreOptions,
@@ -507,7 +496,7 @@ fn restore_selected(
         let src = flat_at(source, path)
         if src < 0 && !options.overlay {
             if options.worktree { remove_file(ctx, path)? }
-            if options.staged { index.omit(mut edits, value, path)? }
+            if options.staged { value = index.remove_path(value, path)? }
         }
     }
     for path in targets {
@@ -518,8 +507,7 @@ fn restore_selected(
             let extra = restore_one(
                 ctx,
                 reader,
-                mut value,
-                mut edits,
+                value,
                 source[src],
                 options,
                 written,
@@ -572,7 +560,7 @@ fn restore_selected(
             }
             if extra.len != 0 { inserted = copy extra }
         }
-        if inserted.len != 0 { index.put_replacement(mut edits, mut value, inserted[0])? }
+        if inserted.len != 0 { value = index.replace_entry(value, inserted[0])? }
     }
     if raised == 1 { return Unsupported(error_payload) }
     if raised == 2 { return Pathspec(error_payload) }
