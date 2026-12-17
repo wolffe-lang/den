@@ -18,9 +18,10 @@ import termios
 import time
 
 SAVED = b'Saved working directory and index state On main: census\n'
-FRAME = re.compile(rb'^den: [|/\\-] Hashing files ([1-9][0-9]*) *$')
-ROWS = ('add-hash-pty', 'stash-push-hash-pty', 'add-redirect', 'stash-push-redirect',
-        'add-quiet-refusal', 'stash-push-quiet', 'commit-1900-census')
+FRAME = re.compile(rb'^den: [|/\\-] Writing objects ([1-9][0-9]*) *$')
+WRITES = ('add-write-pty', 'stash-push-write-pty', 'commit-all-write-pty')
+ROWS = WRITES + ('add-redirect', 'stash-push-redirect',
+                 'add-quiet-refusal', 'stash-push-quiet')
 
 
 def body(i, mark):
@@ -79,10 +80,10 @@ class FrameReader:
 
 def self_test():
     reader = FrameReader()
-    reader.add(b'noise\rden: | Hash', .249, True)
-    reader.add(b'ing files 1\r\r', .25, True)
-    reader.add(b'\rden: / Hashing files 99\n', .350, True)
-    reader.add(b'\rden: - Hashing files 100/100\r', .501, False)
+    reader.add(b'noise\rden: | Writ', .249, True)
+    reader.add(b'ing objects 1\r\r', .25, True)
+    reader.add(b'\rden: / Writing objects 99\n', .350, True)
+    reader.add(b'\rden: - Writing objects 100/100\r', .501, False)
     assert reader.frames == [(.25, 1, True), (.35, 99, True)], reader.frames
     print('PASS worktree progress receipt parser')
 
@@ -169,7 +170,7 @@ def verify(a, row, repo, n, total, receipt):
     assert receipt['exit'] == 0, receipt
     if row.startswith('add-'):
         assert output == b'' and changed(a, repo, ['--cached']) == want and changed(a, repo, []) == []
-    elif row == 'commit-1900-census':
+    elif row == 'commit-all-write-pty':
         assert b' 1900 files changed' in output, output[-1000:]
         assert changed(a, repo, ['HEAD^', 'HEAD']) == want and changed(a, repo, []) == []
     else:
@@ -238,10 +239,10 @@ def main():
         return 0
     files, edits = (305, 150) if a.smoke else (50000, 4096)
     template = setup(a, files)
-    commands = {'add-hash-pty': ['add', '-A'], 'stash-push-hash-pty': ['stash', 'push', '-m', 'census'],
+    commands = {'add-write-pty': ['add', '-A'], 'stash-push-write-pty': ['stash', 'push', '-m', 'census'],
                 'add-redirect': ['add', '-A'], 'stash-push-redirect': ['stash', 'push', '-m', 'census'],
                 'add-quiet-refusal': ['add', '--quiet', '-A'], 'stash-push-quiet': ['stash', 'push', '--quiet', '-m', 'census'],
-                'commit-1900-census': ['commit', '-a', '-m', 'census']}
+                'commit-all-write-pty': ['commit', '-a', '-m', 'census']}
     cases = ROWS[:2] if a.smoke else ROWS
     failures, expected = [], []
     for row in cases:
@@ -249,18 +250,19 @@ def main():
         shutil.copytree(template, repo)
         receipt = {}
         try:
-            n = 1900 if row == 'commit-1900-census' else edits
+            n = 1900 if row == 'commit-all-write-pty' else edits
             for i in range(n):
                 (repo / filename(i)).write_bytes(body(i, 'edit'))
-            tty = row.endswith('-pty') or row.endswith('-quiet') or row.endswith('-refusal') or row == 'commit-1900-census'
+            tty = row.endswith('-pty') or row.endswith('-quiet') or row.endswith('-refusal')
             trace = a.result / f'{row}.timing'
-            if a.timing and row.endswith('-pty'):
+            traced = a.timing and row in WRITES[:2]
+            if traced:
                 a.env['DEN_TEST_PROGRESS_TIMING'] = str(trace)
             else:
                 a.env.pop('DEN_TEST_PROGRESS_TIMING', None)
             receipt = capture(a, repo, commands[row], tty)
             tag = verify(a, row, repo, n, files, receipt)
-            if a.timing and row.endswith('-pty'):
+            if traced:
                 spans = timed_spans(trace, row)
                 receipt['spans_seconds'] = spans
                 for name, seconds in spans:
@@ -284,7 +286,7 @@ def main():
     print(f'CASES {len(cases)} expected-red={len(expected)} failed={len(failures)}', flush=True)
     if failures:
         return 1
-    return int(not (a.smoke or a.expect == 'green' or tuple(expected) == ROWS[:2]))
+    return int(not (a.smoke or a.expect == 'green' or tuple(expected) == WRITES))
 
 
 if __name__ == '__main__':
