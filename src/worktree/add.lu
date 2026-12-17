@@ -151,13 +151,12 @@ pub fn tracked_candidates_counted(
     for entry in entries {
         if !selected(entry.path, paths) { continue }
         if entry.extended & 0x4000 != 0 || entry.flags & 0x8000 != 0 { continue }
-        // Equal paths form one run even after filtering. A skipped stage
-        // must not hide the first eligible stage of that path.
-        if candidates.len > 0 {
+        var already = false
+        for path in candidates {
             comparisons += 1
-            if compare(candidates[candidates.len - 1], entry.path) == 0 { continue }
+            if compare(path, entry.path) == 0 { already = true }
         }
-        (mut candidates).push(copy entry.path)
+        if !already { (mut candidates).push(copy entry.path) }
     }
     candidates
 }
