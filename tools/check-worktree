@@ -60,6 +60,8 @@ done
 tools/env python3 -I tools/add-scale-test.py --tier release
 # Source checkout and stash apply: changing more paths must not retain more indexes.
 tools/env python3 -I tools/restore-scale-test.py
+# Full walks in add and stash push: peak, bytes per path and one large clean file.
+tools/env python3 -I tools/walk-memory-test.py
 # Plain status of 20,000 files, one in each of 20,000 directories, beside Git:
 # the walk's work per directory, bounded relative to Git's (native tier).
 tools/env python3 -I tools/status-scale-test.py --tier native
