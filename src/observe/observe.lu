@@ -1,23 +1,31 @@
 // Numeric operation events, independent of repository layout or terminal UI.
 // A caller owns the sink and its bounded context. No process-global observer,
 // extra object walk, string formatting or clock read on the disabled path.
-use std.time
+// This module reads no clock: a caller passes its own monotonic samples.
 
 /// Fixed-size progress for a local sequence of object-write calls.
 pub struct Writes { done: int, due: int }
 
-/// Start a delayed local write phase without a clock read on the disabled path.
-pub fn begin_writes(sink: Observer) -> Writes {
-    Writes { done: 0, due: if sink.enabled then time.monotonic_ns() + 250000000 else -1 }
+/// Start a delayed local write phase at the caller's sample `now`. A caller
+/// reads its clock only for an enabled sink; a disabled one ignores `now`.
+pub fn begin_writes(sink: Observer, now: int) -> Writes {
+    Writes { done: 0, due: if sink.enabled then now + 250000000 else -1 }
+}
+
+/// Whether the next write call needs a clock sample: only while an enabled
+/// phase is still inside its first 250 ms. Disabled writes never need one.
+pub fn needs_clock(writes: Writes) -> bool {
+    writes.due > 0
 }
 
 /// Count an existing successful write call, not a new loose-object publication.
 /// The number of calls is unknown before the staging and snapshot walks.
-pub fn wrote(mut sink: Observer, mut writes: Writes) {
+/// `now` is read only when needs_clock held before this call.
+pub fn wrote(mut sink: Observer, mut writes: Writes, now: int) {
     if writes.due < 0 { return }
     writes.done += 1
     if writes.due > 0 {
-        if time.monotonic_ns() < writes.due { return }
+        if now < writes.due { return }
         writes.due = 0
     }
     event(mut sink, writing(), writes.done, -1, 0)

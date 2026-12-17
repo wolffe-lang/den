@@ -1,9 +1,23 @@
 use std.fs
+use std.time
 use ignore
 use index
 use object
 use observe
 use oid
+
+/// Start an observed object-write phase. Only an enabled observer reads the
+/// monotonic clock; observe itself holds no clock and no capability for one.
+pub fn begin_object_writes(observer: observe.Observer) -> observe.Writes {
+    observe.begin_writes(observer, if observer.enabled then time.monotonic_ns() else -1)
+}
+
+/// Count one completed object-write call, reading the clock only while the
+/// write line is still inside its 250 ms delay.
+pub fn count_object_write(mut observer: observe.Observer, mut writes: observe.Writes) {
+    let now = if observe.needs_clock(writes) then time.monotonic_ns() else 0
+    observe.wrote(mut observer, mut writes, now)
+}
 
 /// Add policy independent of command parsing; chmod is -1 (unchanged), 0 or 1.
 pub struct AddOptions {
@@ -386,7 +400,7 @@ pub fn stage_paths_observed(
     var staged = List[index.Entry]()
     var removed = List[List[byte]]()
     let written = index_time(ctx)
-    var writes = observe.begin_writes(observer)
+    var writes = begin_object_writes(observer)
     defer observe.clear(mut observer)
     for path in candidates {
         let at = index_at(current.entries, path)
@@ -461,7 +475,7 @@ pub fn stage_paths_observed(
                 }
             }
         }
-        if wrote_object { observe.wrote(mut observer, mut writes) }
+        if wrote_object { count_object_write(mut observer, mut writes) }
         if staging { (mut changed).push(copy path) }
     }
     observe.clear(mut observer)
