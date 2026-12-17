@@ -108,6 +108,12 @@ def self_test():
     refused('mark outside the child', window, receipt, marks + [('late', 8000000000, 1700000016000)])
     refused('clocks disagree', agree, marks + [('stepped', 7100000000, 1700000006100)])
     print('PASS clock alignment self-test refuses three planted faults')
+    drawn = b'\rden: | Writing objects 3\r'
+    late = dict(frames=[(.3, 3, True)], stderr=(drawn + b'\r      \r').hex())
+    assert late_and_cleared(dict(frames=[], stderr='')) is False and late_and_cleared(late) is True
+    refused('frame before 250 ms', late_and_cleared, dict(late, frames=[(.2, 3, True)]))
+    refused('write line left on screen', late_and_cleared, dict(late, stderr=drawn.hex()))
+    print('PASS small-run frame rule refuses two planted faults')
 
 
 def refused(reason, check, *args):
@@ -235,6 +241,24 @@ def changed(a, repo, selector):
     return git(a, repo, *args).split(b'\0')[:-1]
 
 
+def late_and_cleared(receipt):
+    """A small run is silent, unless storage holds its writes past 250 ms.
+
+    Then it may draw, but no frame arrives before 250 ms after spawn (the
+    writes start after spawn and a receipt follows emission), stderr holds
+    only frames and erases, and the line ends erased.
+    """
+    errors = bytes.fromhex(receipt['stderr'])
+    if not receipt['frames']:
+        assert errors == b'', ('stderr without a frame', receipt)
+        return False
+    assert all(at >= .25 for at, _, _ in receipt['frames']), ('frame before 250 ms', receipt)
+    pieces = [piece for piece in re.split(rb'[\r\n]', errors) if piece]
+    assert all(FRAME.fullmatch(piece) or not piece.strip(b' ') for piece in pieces), ('stderr beyond frames', receipt)
+    assert not errors.rstrip(b'\r').rsplit(b'\r', 1)[-1].strip(b' '), ('write line left on screen', receipt)
+    return True
+
+
 def verify(a, row, repo, n, total, receipt):
     want = [filename(i).encode('ascii') for i in range(n)]
     output = bytes.fromhex(receipt['stdout'])
@@ -252,8 +276,11 @@ def verify(a, row, repo, n, total, receipt):
     else:
         assert output == (b'' if row.endswith('-quiet') else SAVED), output
         assert changed(a, repo, ['HEAD', 'refs/stash']) == want and changed(a, repo, []) == []
-    if a.smoke or not row.endswith('-pty'):
+    if not row.endswith('-pty'):
         assert not receipt['frames'] and errors == b'', receipt
+        return
+    if a.smoke:
+        late_and_cleared(receipt)
         return
     assert receipt['elapsed'] >= 1 and receipt['pty'], receipt
     if a.expect == 'red':
