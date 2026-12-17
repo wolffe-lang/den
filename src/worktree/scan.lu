@@ -462,6 +462,8 @@ fn walk(
     skip_ignored: bool,
     mut warnings: List[str],
 ) -> Walk ! WorkErrors {
+    var found_warnings = List[str]()
+    defer keep_warnings(mut warnings, found_warnings)
     var ignores = ignore.cache()
     walk_submodules(
         ctx,
@@ -474,7 +476,7 @@ fn walk(
         skip_ignored,
         false,
         mut ignores,
-        mut warnings,
+        mut found_warnings,
     )?
 }
 
