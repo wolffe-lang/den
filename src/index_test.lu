@@ -433,8 +433,19 @@ fn main() -> int ! index.IndexErrors {
 // Restore differs from add: a stat-only edit must not invalidate the cache.
 // Compare the complete bytes including TREE, unrelated stages and REUC.
 fn check_replacements(start: index.Index) -> () ! index.IndexErrors {
+    // Inserting a path and removing it again leaves the entries as they were,
+    // but one edit at a time invalidates its cache ancestors (here k).
     var actual = copy start
     var changes = index.replacements(actual)?
+    let passing = fixture("k/n".bytes(), 0)?
+    index.put_replacement(mut changes, mut actual, passing)?
+    index.omit(mut changes, actual, "k/n".bytes())?
+    index.finish_replacements(mut changes, mut actual)?
+    let unwound = index.remove_path(index.replace_entry(start, passing)?, "k/n".bytes())?
+    assert(same(index.serialize(actual)?, index.serialize(unwound)?))
+    assert(!same(index.serialize(actual)?, index.serialize(start)?))
+    actual = copy start
+    changes = index.replacements(actual)?
     var refreshed = fixture("b/x".bytes(), 0)?
     refreshed.stat[9] = 19
     refreshed.flags = 0x8000
@@ -462,6 +473,21 @@ fn check_replacements(start: index.Index) -> () ! index.IndexErrors {
         index.put_replacement(mut changes, mut actual, stage)?
         expected = index.replace_entry(expected, stage)?
     }
+    index.finish_replacements(mut changes, mut actual)?
+    assert(same(index.serialize(actual)?, index.serialize(expected)?))
+    // A queued insertion is removed as remove_path would remove it. A queued
+    // conflict stage is refused, as an indexed one is below, and kept.
+    changes = index.replacements(actual)?
+    let inserted = fixture("y/new".bytes(), 0)?
+    index.put_replacement(mut changes, mut actual, inserted)?
+    index.omit(mut changes, actual, "y/new".bytes())?
+    expected = index.remove_path(index.replace_entry(expected, inserted)?, "y/new".bytes())?
+    let queued = fixture("x".bytes(), 2)?
+    index.put_replacement(mut changes, mut actual, queued)?
+    expected = index.replace_entry(expected, queued)?
+    var kept = false
+    index.omit(mut changes, actual, "x".bytes()) else |_| { kept = true }
+    assert(kept)
     index.finish_replacements(mut changes, mut actual)?
     assert(same(index.serialize(actual)?, index.serialize(expected)?))
     var blocked = false
