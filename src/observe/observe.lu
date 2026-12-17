@@ -1,6 +1,27 @@
 // Numeric operation events, independent of repository layout or terminal UI.
 // A caller owns the sink and its bounded context. No process-global observer,
 // extra object walk, string formatting or clock read on the disabled path.
+use std.time
+
+/// Fixed-size progress for a local sequence of object-write calls.
+pub struct Writes { done: int, due: int }
+
+/// Start a delayed local write phase without a clock read on the disabled path.
+pub fn begin_writes(sink: Observer) -> Writes {
+    Writes { done: 0, due: if sink.enabled then time.monotonic_ns() + 250000000 else -1 }
+}
+
+/// Count an existing successful write call, not a new loose-object publication.
+/// The number of calls is unknown before the staging and snapshot walks.
+pub fn wrote(mut sink: Observer, mut writes: Writes) {
+    if writes.due < 0 { return }
+    writes.done += 1
+    if writes.due > 0 {
+        if time.monotonic_ns() < writes.due { return }
+        writes.due = 0
+    }
+    event(mut sink, writing(), writes.done, -1, 0)
+}
 
 /// Eight opaque integer registers belong to the callback, not the algorithms.
 /// Returning scalars avoids allocating/copying a context list on every event.
@@ -100,6 +121,8 @@ pub fn receive_wait() -> int { 13 }
 /// Check the receive loop's existing clock sample before notifying a sink.
 /// Idle notices cannot crowd out work in a stream that is still delivering data.
 pub fn receive_wait_due(now: int, last_data: int, last_notice: int) -> bool {
-    now >= last_data && now - last_data >= 100000000 &&
-        now >= last_notice && now - last_notice >= 100000000
+    now >= last_data &&
+        now - last_data >= 100000000 &&
+        now >= last_notice &&
+        now - last_notice >= 100000000
 }

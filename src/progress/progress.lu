@@ -187,7 +187,8 @@ fn write_frame(bytes: List[byte], terminal: bool) -> bool {
     true
 }
 
-// Context: terminal, flags, start, last, delay, frame, active width, sink failed.
+// Context: mode, flags, start, last, delay, frame, active width, sink failed.
+// Mode: 0 = pipe, 1 = repainting tty, 2 = plain tty.
 // Flags: bit 0 = modern glyphs, bit 1 = display receive heartbeats.
 // Eight integers: independent of object count, input bytes and file paths.
 fn context(state: List[int], last: int, frame: int, width: int, failed: int) -> (
@@ -217,10 +218,10 @@ fn render_operation_progress(state: List[int], phase: int, done: int, total: int
     if state[7] != 0 || phase == observe.receive_wait() && state[1] < 2 {
         return context(state, state[3], state[5], state[6], state[7])
     }
-    let terminal = state[0] != 0
+    let mode = state[0]
     if phase == 0 {
         var failed = 0
-        if terminal && state[6] > 0 {
+        if mode == 1 && state[6] > 0 {
             region erase {
                 let (line, _) = repaint("", columns(), state[6])
                 if !write_frame(line.bytes(), true) { failed = 1 }
@@ -229,12 +230,14 @@ fn render_operation_progress(state: List[int], phase: int, done: int, total: int
         return context(state, state[3], state[5], 0, failed)
     }
     let now = time.monotonic_ns()
-    if !tick_due(state[2], state[3], state[4], now) {
+    if !tick_due(state[2], state[3], state[4], now) || mode == 2 && now - state[3] < 1000000000 {
         return context(state, state[3], state[5], state[6], state[7])
     }
+    let width_limit = if mode == 0 then 0 else columns()
+    if width_limit == 1 { return context(state, now, state[5], state[6], state[7]) }
     var width = 0, failed = false
     region frame {
-        let modern = terminal && state[1] % 2 != 0
+        let modern = mode == 1 && state[1] % 2 != 0
         var text = "den: {glyph(state[5], modern)} {label(phase)}"
         if total > 0 {
             let bounded = if done < 0 then 0 else if done > total then total else done
@@ -252,10 +255,13 @@ fn render_operation_progress(state: List[int], phase: int, done: int, total: int
         if bytes > 0 { text += " {quantity(bytes)}" }
         let elapsed = (now - state[2]) / 1000000000
         if elapsed > 0 { text += " {elapsed}s" }
-        if terminal {
-            let (line, active) = repaint(text, columns(), state[6])
+        if mode == 1 {
+            let (line, active) = repaint(text, width_limit, state[6])
             width = active
             failed = !write_frame(line.bytes(), true)
+        } else if mode == 2 {
+            let line = clipped(text, width_limit - 1)
+            failed = !write_frame("{line}\n".bytes(), true)
         } else {
             failed = !write_frame("{text}\n".bytes(), false)
         }
@@ -266,11 +272,24 @@ fn render_operation_progress(state: List[int], phase: int, done: int, total: int
 /// Construct the CLI's observer once. Disabled observation never reads a clock.
 pub fn begin(args: List[str]) -> (List[str], observe.Observer) {
     let terminal = os_isatty(2) else false
-    let selected = policy(args, terminal)
+    // These commands keep their own option grammar. Their actual parsers veto
+    // progress for quiet forms, without interpreting an option's value here.
+    let local = args.len > 0 &&
+        (
+            args[0] == "add" ||
+                args[0] == "commit" ||
+                args[0] == "stash" && args.len > 1 && args[1] == "push"
+        )
+    let selected = if local {
+        Policy { words: copy args, enabled: terminal, forced: false, quiet: false }
+    } else {
+        policy(args, terminal)
+    }
     if !selected.enabled { return (selected.words, observe.disabled()) }
     let locale = env_get("LC_ALL") else env_get("LC_CTYPE") else env_get("LANG") else "C"
+    let dumb = (env_get("TERM") else "dumb") == "dumb"
     let modern = terminal &&
-        (env_get("TERM") else "dumb") != "dumb" &&
+        !dumb &&
         (
             locale.contains("UTF-8") ||
                 locale.contains("utf-8") ||
@@ -282,11 +301,13 @@ pub fn begin(args: List[str]) -> (List[str], observe.Observer) {
     let now = time.monotonic_ns()
     let delay = if selected.forced || transfer then 0 else 250000000
     let flags = (if modern then 1 else 0) + (if receive then 2 else 0)
+    let mode = if local && dumb then 2 else if terminal then 1 else 0
+    let interval = if mode == 2 then 1000000000 else 100000000
     (
         selected.words,
         observe.Observer {
             enabled: true,
-            state: [if terminal then 1 else 0, flags, now, now - 100000000, delay, 0, 0, 0],
+            state: [mode, flags, now, now - interval, delay, 0, 0, 0],
             notify: render_operation_progress,
         },
     )
