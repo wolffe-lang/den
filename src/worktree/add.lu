@@ -399,10 +399,9 @@ pub fn stage_paths_observed(
                             limit => { return limit },
                             trailing => { return trailing },
                             unsupported_level => { return unsupported_level },
-                            // Discovery already succeeded. A missing path here
-                            // belongs to the object store, not the worktree root.
-                            not_found | io => { raised = 3; break },
+                            not_found => { return not_found },
                             denied => { return denied },
+                            io => { return io },
                             exists => { return exists },
                             unsupported => { return unsupported },
                             Unsupported(message) => {
@@ -423,7 +422,6 @@ pub fn stage_paths_observed(
         if staging { (mut changed).push(copy path) }
     }
     observe.clear(mut observer)
-    if raised == 3 { return Fatal("unable to write loose object") }
     if raised == 1 { return Unsupported(error_payload) }
     if staged.len > 0 || removed.len > 0 { value = index.stage_all(value, staged, removed)? }
     changed
