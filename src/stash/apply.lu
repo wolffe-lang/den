@@ -101,6 +101,57 @@ pub fn status(ctx: worktree.Context) -> List[byte] ! commit.CommitErrors {
     worktree.render_status(snapshot, options)?
 }
 
+// A locked, freshly parsed index already passed the scan's validation. The
+// scan, its rows, and refresh's private entries need not outlive the refresh.
+fn refreshed_index(ctx: worktree.Context, value: index.Index) -> index.Index ! commit.CommitErrors {
+    let snapshot = worktree.scan_index_held(ctx, value, true)?
+    for entry in snapshot.index.entries {
+        if index.stage(entry) != 0 { return Unsupported("stash apply unmerged index") }
+    }
+    var refreshed = copy value
+    commit.refresh_index(mut refreshed, snapshot.files)?
+    refreshed
+}
+
+fn try_refresh(ctx: worktree.Context, value: index.Index) -> List[index.Index] {
+    let refreshed = refreshed_index(ctx, value) else |_| { return List[index.Index]() }
+    [refreshed]
+}
+
+// Reclaim both builds' scratch independently, including the merged tree's
+// synthetic zero-stat index. Only a failed read-only computation is retried
+// for its diagnostic; no object write is inside either region.
+fn apply_trees(
+    value: index.Index,
+    merged: List[worktree.FlatEntry],
+    original: bool,
+) -> index.TreeAssembly ! commit.CommitErrors {
+    if original { return index.build_trees(value)? }
+    var scratch = index.empty(2)?
+    (mut scratch.entries).reserve(merged.len)
+    for entry in merged { (mut scratch.entries).push(zero_stat(entry)?) }
+    index.build_trees(scratch)?
+}
+
+fn try_trees(
+    value: index.Index,
+    merged: List[worktree.FlatEntry],
+    original: bool,
+) -> List[index.TreeAssembly] {
+    let result = apply_trees(value, merged, original) else |_| { return List[index.TreeAssembly]() }
+    [result]
+}
+
+fn assembled(
+    value: index.Index,
+    merged: List[worktree.FlatEntry],
+    original: bool,
+) -> index.TreeAssembly ! commit.CommitErrors {
+    var saved = copy region { try_trees(value, merged, original) }
+    if saved.len == 0 { return apply_trees(value, merged, original)? }
+    (mut saved).pop() else |_| { return invalid_index }
+}
+
 /// Outcome of recovery: status 0 applied, 1 attributed content conflict,
 /// or 128 refused by the merge-safety check with a diagnostic message.
 pub struct Outcome { status: int, messages: List[str], error: str, report: bool }
@@ -131,19 +182,19 @@ pub fn apply(ctx: worktree.Context, stash: oid.Oid, name: str) -> Outcome ! comm
         _ => { return Fatal("cannot read index: {e}") },
     }
     defer index.abort(mut tx)
-    let snapshot = worktree.scan_index(ctx, tx.value)?
-    for entry in snapshot.index.entries {
-        if index.stage(entry) != 0 { return Unsupported("stash apply unmerged index") }
+    var saved = copy region { try_refresh(ctx, tx.value) }
+    tx.value = if saved.len == 0 {
+        refreshed_index(ctx, tx.value)?
+    } else {
+        (mut saved).pop() else |_| { return invalid_index }
     }
-    commit.refresh_index(mut tx.value, snapshot.files)?
     // ours is the current index tree (written as write-tree would), so staged
     // state takes part in the merge and is what changed paths return to.
-    var plain = index.empty(tx.value.version)?
-    plain.entries = copy tx.value.entries
-    let current = index.build_trees(plain)?
+    let current = assembled(tx.value, [], true)?
     let base = walk.read(ctx.repo, item.parents[0])?
     var ours = List[worktree.FlatEntry]()
-    for entry in plain.entries {
+    (mut ours).reserve(tx.value.entries.len)
+    for entry in tx.value.entries {
         (mut ours).push(worktree.
             FlatEntry { path: copy entry.path, mode: entry.stat[6], id: copy entry.id })
     }
@@ -186,9 +237,7 @@ pub fn apply(ctx: worktree.Context, stash: oid.Oid, name: str) -> Outcome ! comm
         _ => { return Unsupported("stash apply safety: {e}") },
     }
     for tree in current.objects { let _ = object.write_object(ctx.repo, "tree", tree.data)? }
-    var scratch = index.empty(2)?
-    for entry in merged { (mut scratch.entries).push(zero_stat(entry)?) }
-    let assembly = index.build_trees(scratch)?
+    let assembly = assembled(tx.value, merged, false)?
     for tree in assembly.objects { let _ = object.write_object(ctx.repo, "tree", tree.data)? }
     let path = refs.administrative(ctx.repo, "AUTO_MERGE", false)?
     let fd = fs_open_mode(path, 1)?
