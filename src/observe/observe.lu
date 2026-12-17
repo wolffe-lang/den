@@ -8,7 +8,8 @@ pub struct Writes { done: int, due: int }
 
 /// Start a delayed local write phase without a clock read on the disabled path.
 pub fn begin_writes(sink: Observer) -> Writes {
-    Writes { done: 0, due: if sink.enabled then time.monotonic_ns() + 250000000 else -1 }
+    let _ = sink.enabled
+    Writes { done: 0, due: -1 }
 }
 
 /// Count an existing successful write call, not a new loose-object publication.
