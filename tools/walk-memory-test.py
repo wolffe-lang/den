@@ -116,7 +116,7 @@ def cap():
 def measure(a, repo, argv):
     report = a.work/'usage'
     report.unlink(missing_ok=True)
-    p = subprocess.run([a.parent, report, *argv], cwd=repo, env=ENV, stdin=subprocess.DEVNULL,
+    p = subprocess.run([a.parent, '--evict', report, *argv], cwd=repo, env=ENV, stdin=subprocess.DEVNULL,
                        capture_output=True, preexec_fn=cap)
     require(p.returncode == 0, 'small parent', p.returncode, p.stderr[-400:])
     status, kib, user, system, wall = report.read_text().split()
