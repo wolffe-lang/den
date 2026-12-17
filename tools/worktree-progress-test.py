@@ -18,7 +18,7 @@ import termios
 import time
 
 SAVED = b'Saved working directory and index state On main: census\n'
-FRAME = re.compile(rb'^den: [|/\\-] Writing objects ([1-9][0-9]*) *$')
+FRAME = re.compile(rb'^den: [|/\\-] Writing objects ([1-9][0-9]*)(?: [1-9][0-9]*s)? *$')
 WRITES = ('add-write-pty', 'stash-push-write-pty', 'commit-all-write-pty')
 ROWS = WRITES + ('add-redirect', 'stash-push-redirect',
                  'add-quiet-refusal', 'stash-push-quiet')
@@ -68,6 +68,7 @@ class FrameReader:
     def __init__(self):
         self.partial = b''
         self.frames = []
+        self.erases = []
 
     def add(self, data, elapsed, live):
         pieces = re.split(rb'[\r\n]', self.partial + data)
@@ -76,6 +77,8 @@ class FrameReader:
             match = FRAME.fullmatch(text)
             if match:
                 self.frames.append((elapsed, int(match[1]), live))
+            elif text and not text.strip(b' '):
+                self.erases.append(elapsed)
 
 
 def self_test():
@@ -84,7 +87,9 @@ def self_test():
     reader.add(b'ing objects 1\r\r', .25, True)
     reader.add(b'\rden: / Writing objects 99\n', .350, True)
     reader.add(b'\rden: - Writing objects 100/100\r', .501, False)
-    assert reader.frames == [(.25, 1, True), (.35, 99, True)], reader.frames
+    reader.add(b'\rden: - Writing objects 101 1s\r\r      \r', 1.101, True)
+    assert reader.frames == [(.25, 1, True), (.35, 99, True), (1.101, 101, True)], reader.frames
+    assert reader.erases == [1.101]
     print('PASS worktree progress receipt parser')
 
 
@@ -151,6 +156,7 @@ def capture(a, repo, cmd, tty):
             os.close(master)
     return dict(exit=status, pty=tty, elapsed=time.monotonic() - start, cpu_s=cpu, maxrss=peak,
                 maxrss_unit='KiB' if sys.platform == 'linux' else 'bytes', frames=reader.frames,
+                started_s=start, erases=reader.erases,
                 stdout=bytes(outputs[1]).hex(), stderr=bytes(outputs[2]).hex())
 
 
@@ -265,6 +271,14 @@ def main():
             if traced:
                 spans = timed_spans(trace, row)
                 receipt['spans_seconds'] = spans
+                if a.expect == 'green' and not a.smoke and row == 'stash-push-write-pty':
+                    marks = dict(line.split() for line in trace.read_text().splitlines())
+                    reset = int(marks['stash-reset-begin']) / 1e9 - receipt['started_s']
+                    assert receipt['erases'], receipt
+                    # A PTY read is an upper bound on emission. Allow receipt
+                    # scheduling jitter, not a stale frame throughout reset.
+                    assert receipt['frames'][-1][0] <= receipt['erases'][-1] <= reset + .075, (reset, receipt)
+                    print('PASS stash writes clear at reset entry', flush=True)
                 for name, seconds in spans:
                     print(f'SPAN {row} {name} {seconds:.6f}s', flush=True)
             receipt.update(row=row, edits=n, files=files, verdict=tag or 'pass')
