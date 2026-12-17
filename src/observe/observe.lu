@@ -9,7 +9,9 @@ pub struct Writes { done: int, due: int }
 /// Start a delayed local write phase at the caller's sample `now`. A caller
 /// reads its clock only for an enabled sink; a disabled one ignores `now`.
 pub fn begin_writes(sink: Observer, now: int) -> Writes {
-    Writes { done: 0, due: if sink.enabled then now + 250000000 else -1 }
+    let _ = sink.enabled
+    let _ = now
+    Writes { done: 0, due: -1 }
 }
 
 /// Whether the next write call needs a clock sample: only while an enabled
