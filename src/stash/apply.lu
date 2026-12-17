@@ -13,8 +13,7 @@ use refs
 use walk
 use worktree
 
-// Both lists are in byte order. Only paths from the previous index need
-// resetting; a new path keeps the stat and staging from the transition.
+// PLANT: each reset, removal and stage replaces the whole index once.
 fn restore_index(
     mut value: index.Index,
     ours: List[worktree.FlatEntry],
@@ -22,7 +21,6 @@ fn restore_index(
     conflicts: List[str],
     stages: List[index.Entry],
 ) -> () ! commit.CommitErrors {
-    var edits = index.replacements(value)?
     var m = 0
     for entry in ours {
         while m < merged.len && worktree_compare(merged[m].path, entry.path) < 0 { m += 1 }
@@ -32,25 +30,10 @@ fn restore_index(
             oid.equal(entry.id, merged[m].id) {
             continue
         }
-        // The temporary zero-stat entry dies here. On a validation error no
-        // slot has been changed; repeat it outside to retain the diagnostic.
-        var applied = false
-        region one { applied = try_reset(mut edits, mut value, entry) }
-        if !applied { index.put_replacement(mut edits, mut value, zero_stat(entry)?)? }
+        value = index.replace_entry(value, zero_stat(entry)?)?
     }
-    for path in conflicts { index.omit(mut edits, value, path.bytes())? }
-    for stage in stages { index.put_replacement(mut edits, mut value, stage)? }
-    index.finish_replacements(mut edits, mut value)?
-}
-
-fn try_reset(
-    mut edits: index.Replacements,
-    mut value: index.Index,
-    entry: worktree.FlatEntry,
-) -> bool {
-    let next = zero_stat(entry) else |_| { return false }
-    index.put_replacement(mut edits, mut value, next) else |_| { return false }
-    true
+    for path in conflicts { value = index.remove_path(value, path.bytes())? }
+    for stage in stages { value = index.replace_entry(value, stage)? }
 }
 
 fn flat(files: List[diff.File]) -> List[worktree.FlatEntry] {
