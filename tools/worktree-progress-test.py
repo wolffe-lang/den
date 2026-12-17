@@ -1,0 +1,291 @@
+#!/usr/bin/env python3
+"""Capture the actual add and stash push commands on a private stderr PTY."""
+import argparse
+import errno
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import pty
+import re
+import selectors
+import shutil
+import struct
+import subprocess
+import sys
+import termios
+import time
+
+SAVED = b'Saved working directory and index state On main: census\n'
+FRAME = re.compile(rb'^den: [|/\\-] Hashing files ([1-9][0-9]*) *$')
+ROWS = ('add-hash-pty', 'stash-push-hash-pty', 'add-redirect', 'stash-push-redirect',
+        'add-quiet-refusal', 'stash-push-quiet', 'commit-1900-census')
+
+
+def body(i, mark):
+    raw = f'{mark}:{i:06d}'.encode()
+    return raw + b' ' + hashlib.sha256(raw).hexdigest().encode() + b'\n'
+
+
+def filename(i):
+    return f'd{i // 100:04d}/f{i:06d}'
+
+
+def git(a, cwd, *args, stdin=None):
+    p = subprocess.run([a.git, *map(str, args)], cwd=cwd, env=a.env, input=stdin,
+                       capture_output=True, timeout=180)
+    assert p.returncode == 0, (args, p.returncode, p.stderr)
+    return p.stdout
+
+
+def setup(a, files):
+    a.work.mkdir()
+    a.result.mkdir()
+    home = a.work / 'home'
+    home.mkdir()
+    who = {'NAME': 'Fixture', 'EMAIL': 'fixture@example.invalid', 'DATE': '1700000000 +0000'}
+    a.env = {f'GIT_{role}_{field}': value for role in ('AUTHOR', 'COMMITTER') for field, value in who.items()}
+    a.env.update(PATH=os.environ.get('PATH', '/usr/bin:/bin'), HOME=str(home), SHELL='/bin/sh',
+                 XDG_CONFIG_HOME=str(home / 'xdg'), TMPDIR=str(a.work), GIT_CONFIG_NOSYSTEM='1',
+                 GIT_CONFIG_GLOBAL='/dev/null', LC_ALL='C', TERM='xterm-256color', TZ='UTC')
+    origin = a.work / 'origin.git'
+    template = a.work / 'template'
+    git(a, a.work, 'init', '--bare', '--initial-branch=main', origin)
+    stream = bytearray(b'commit refs/heads/main\ncommitter Fixture <fixture@example.invalid> 1700000000 +0000\ndata 1\nx\n')
+    for i in range(files):
+        data = body(i, 'base')
+        stream += f'M 100644 inline {filename(i)}\ndata {len(data)}\n'.encode() + data + b'\n'
+    stream += b'\ndone\n'
+    git(a, origin, 'fast-import', '--quiet', stdin=stream)
+    git(a, a.work, 'clone', '--quiet', '--no-local', origin, template)
+    assert len(git(a, template, 'ls-files', '-z').split(b'\0')) - 1 == files
+    return template
+
+
+class FrameReader:
+    def __init__(self):
+        self.partial = b''
+        self.frames = []
+
+    def add(self, data, elapsed, live):
+        pieces = re.split(rb'[\r\n]', self.partial + data)
+        self.partial = pieces.pop()
+        for text in pieces:
+            match = FRAME.fullmatch(text)
+            if match:
+                self.frames.append((elapsed, int(match[1]), live))
+
+
+def self_test():
+    reader = FrameReader()
+    reader.add(b'noise\rden: | Hash', .249, True)
+    reader.add(b'ing files 1\r\r', .25, True)
+    reader.add(b'\rden: / Hashing files 99\n', .350, True)
+    reader.add(b'\rden: - Hashing files 100/100\r', .501, False)
+    assert reader.frames == [(.25, 1, True), (.35, 99, True)], reader.frames
+    print('PASS worktree progress receipt parser')
+
+
+def capture(a, repo, cmd, tty):
+    master = slave = None
+    if tty:
+        master, slave = pty.openpty()
+        settings = termios.tcgetattr(slave)
+        settings[1] &= ~termios.ONLCR
+        termios.tcsetattr(slave, termios.TCSANOW, settings)
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 80, 0, 0))
+        assert os.isatty(slave)
+        assert struct.unpack('HHHH', fcntl.ioctl(slave, termios.TIOCGWINSZ, b'\0' * 8))[:2] == (24, 80)
+    start = time.monotonic()
+    child = subprocess.Popen([a.den, *cmd], cwd=repo, env=a.env, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=slave if tty else subprocess.PIPE)
+    if tty:
+        os.close(slave)
+    reader = FrameReader()
+    outputs = {1: bytearray(), 2: bytearray()}
+    status = peak = cpu = None
+    deadline = start + a.timeout
+
+    def reap():
+        nonlocal status, peak, cpu
+        pid, raw, usage = os.wait4(child.pid, os.WNOHANG)
+        if pid:
+            status = os.waitstatus_to_exitcode(raw)
+            peak, cpu = usage.ru_maxrss, usage.ru_utime + usage.ru_stime
+            child.returncode = status
+
+    try:
+        with selectors.DefaultSelector() as sel:
+            sel.register(child.stdout, selectors.EVENT_READ, 1)
+            sel.register(master if tty else child.stderr, selectors.EVENT_READ, 2)
+            while sel.get_map() or status is None:
+                if status is None:
+                    reap()
+                assert time.monotonic() < deadline, ('command exceeded timeout', cmd, outputs, reader.frames)
+                for key, _ in sel.select(.05):
+                    try:
+                        chunk = os.read(key.fd, 65536)
+                    except OSError as exc:
+                        if not tty or key.data != 2 or exc.errno != errno.EIO:
+                            raise
+                        chunk = b''
+                    if not chunk:
+                        sel.unregister(key.fileobj)
+                        continue
+                    outputs[key.data].extend(chunk)
+                    if key.data == 2:
+                        # Receipt while still running, not a frame drained after exit.
+                        if status is None:
+                            reap()
+                        reader.add(chunk, time.monotonic() - start, status is None)
+    finally:
+        if status is None:
+            child.kill()
+            child.wait(timeout=5)
+        child.stdout.close()
+        if child.stderr is not None:
+            child.stderr.close()
+        if tty:
+            os.close(master)
+    return dict(exit=status, pty=tty, elapsed=time.monotonic() - start, cpu_s=cpu, maxrss=peak,
+                maxrss_unit='KiB' if sys.platform == 'linux' else 'bytes', frames=reader.frames,
+                stdout=bytes(outputs[1]).hex(), stderr=bytes(outputs[2]).hex())
+
+
+def changed(a, repo, selector):
+    args = ['diff', '--name-only', '-z'] + selector
+    return git(a, repo, *args).split(b'\0')[:-1]
+
+
+def verify(a, row, repo, n, total, receipt):
+    want = [filename(i).encode('ascii') for i in range(n)]
+    output = bytes.fromhex(receipt['stdout'])
+    errors = bytes.fromhex(receipt['stderr'])
+    if row == 'add-quiet-refusal':
+        assert receipt['exit'] == 2 and output == b'' and b'add --quiet' in errors and not receipt['frames']
+        assert changed(a, repo, ['--cached']) == [] and changed(a, repo, []) == want
+        return
+    assert receipt['exit'] == 0, receipt
+    if row.startswith('add-'):
+        assert output == b'' and changed(a, repo, ['--cached']) == want and changed(a, repo, []) == []
+    elif row == 'commit-1900-census':
+        assert b' 1900 files changed' in output, output[-1000:]
+        assert changed(a, repo, ['HEAD^', 'HEAD']) == want and changed(a, repo, []) == []
+    else:
+        assert output == (b'' if row.endswith('-quiet') else SAVED), output
+        assert changed(a, repo, ['HEAD', 'refs/stash']) == want and changed(a, repo, []) == []
+    if a.smoke or not row.endswith('-pty'):
+        assert not receipt['frames'] and errors == b'', receipt
+        return
+    assert receipt['elapsed'] >= 1 and receipt['pty'], receipt
+    if a.expect == 'red':
+        assert not receipt['frames'] and errors == b'', receipt
+        return 'expected-red'
+    frames = receipt['frames']
+    assert frames and any(live for _, _, live in frames), receipt
+    assert all(0 < count <= total and elapsed >= .25 for elapsed, count, _ in frames), frames
+    assert all(after[1] >= before[1] for before, after in zip(frames, frames[1:])), frames
+    assert len(frames) <= 1 + int(10 * receipt['elapsed']), frames
+    assert not errors.rstrip(b'\r').rsplit(b'\r', 1)[-1].strip(b' '), errors
+
+
+def timed_spans(path, row):
+    marks = []
+    for line in path.read_text().splitlines():
+        phase, timestamp = line.split()
+        marks.append((phase, int(timestamp)))
+    assert len(marks) >= 7 and all(b[1] >= a[1] for a, b in zip(marks, marks[1:])), marks
+    opens, spans = {}, []
+    for phase, stamp in marks:
+        if phase.endswith('-begin'):
+            stem = phase.removesuffix('-begin')
+            assert stem not in opens, marks
+            opens[stem] = stamp
+        elif phase.endswith('-end'):
+            stem = phase.removesuffix('-end')
+            spans.append((stem, (stamp - opens.pop(stem)) / 1e9))
+        else:
+            assert phase == 'walk-first-read' and 'walk' in opens, marks
+            opens['read-through-walk-end'] = stamp
+        if phase == 'walk-end' and 'read-through-walk-end' in opens:
+            spans.append(('read-through-walk-end', (stamp - opens.pop('read-through-walk-end')) / 1e9))
+    assert not opens, (opens, marks)
+    if row.startswith('add-'):
+        need = {'walk', 'read-through-walk-end', 'add-stage', 'add-index'}
+    else:
+        need = {'walk', 'read-through-walk-end', 'stash-scan', 'stash-index', 'stash-objects',
+                'stash-index-tree', 'stash-work-tree', 'stash-index-commit', 'stash-work-commit',
+                'stash-ref', 'stash-reset'}
+    assert need <= {name for name, _ in spans}, (need, marks)
+    return spans
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument('--self-test', action='store_true')
+    p.add_argument('--smoke', action='store_true')
+    p.add_argument('--timing', action='store_true')
+    p.add_argument('--expect', choices=('red', 'green'), default='red')
+    p.add_argument('--den')
+    p.add_argument('--git', default='/usr/bin/git')
+    p.add_argument('--work', type=Path)
+    p.add_argument('--result', type=Path)
+    p.add_argument('--timeout', type=int, default=120)
+    a = p.parse_args()
+    if a.self_test:
+        self_test()
+        return 0
+    files, edits = (305, 150) if a.smoke else (50000, 4096)
+    template = setup(a, files)
+    commands = {'add-hash-pty': ['add', '-A'], 'stash-push-hash-pty': ['stash', 'push', '-m', 'census'],
+                'add-redirect': ['add', '-A'], 'stash-push-redirect': ['stash', 'push', '-m', 'census'],
+                'add-quiet-refusal': ['add', '--quiet', '-A'], 'stash-push-quiet': ['stash', 'push', '--quiet', '-m', 'census'],
+                'commit-1900-census': ['commit', '-a', '-m', 'census']}
+    cases = ROWS[:2] if a.smoke else ROWS
+    failures, expected = [], []
+    for row in cases:
+        repo = a.work / row
+        shutil.copytree(template, repo)
+        receipt = {}
+        try:
+            n = 1900 if row == 'commit-1900-census' else edits
+            for i in range(n):
+                (repo / filename(i)).write_bytes(body(i, 'edit'))
+            tty = row.endswith('-pty') or row.endswith('-quiet') or row.endswith('-refusal') or row == 'commit-1900-census'
+            trace = a.result / f'{row}.timing'
+            if a.timing and row.endswith('-pty'):
+                a.env['DEN_TEST_PROGRESS_TIMING'] = str(trace)
+            else:
+                a.env.pop('DEN_TEST_PROGRESS_TIMING', None)
+            receipt = capture(a, repo, commands[row], tty)
+            tag = verify(a, row, repo, n, files, receipt)
+            if a.timing and row.endswith('-pty'):
+                spans = timed_spans(trace, row)
+                receipt['spans_seconds'] = spans
+                for name, seconds in spans:
+                    print(f'SPAN {row} {name} {seconds:.6f}s', flush=True)
+            receipt.update(row=row, edits=n, files=files, verdict=tag or 'pass')
+            if tag == 'expected-red':
+                expected.append(row)
+            print(f'{"EXPECTED RED" if tag else "PASS"} {row} elapsed={receipt["elapsed"]:.3f}s '
+                  f'cpu={receipt["cpu_s"]:.3f}s peak={receipt["maxrss"]} {receipt["maxrss_unit"]} '
+                  f'frames={len(receipt["frames"])}', flush=True)
+        except (AssertionError, OSError, subprocess.SubprocessError) as exc:
+            failures.append(row)
+            receipt.update(row=row, verdict='fail', error=repr(exc))
+            print(f'FAIL {row}: {exc!r}', flush=True)
+            for name in ('stdout', 'stderr'):
+                print(f'{row} {name} {bytes.fromhex(receipt.get(name, ""))!r}', flush=True)
+        finally:
+            (a.result / (row + '.json')).write_text(json.dumps(receipt) + '\n')
+            shutil.rmtree(repo)
+    assert {p.stem for p in a.result.glob('*.json')} == set(cases)
+    print(f'CASES {len(cases)} expected-red={len(expected)} failed={len(failures)}', flush=True)
+    if failures:
+        return 1
+    return int(not (a.smoke or a.expect == 'green' or tuple(expected) == ROWS[:2]))
+
+
+if __name__ == '__main__':
+    sys.exit(main())
