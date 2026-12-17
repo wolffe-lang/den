@@ -104,8 +104,8 @@ fn main() -> int {
             "blame" => { return blame.run(args) },
             "rev-parse" => { return revparse.run(args) },
             "notes" => { return notes.run(args) },
-            "stash" => { return stash.run(args) },
-            "commit" => { return commit.run(args) },
+            "stash" => { return stash.run_observed(args, mut observer) },
+            "commit" => { return commit.run_observed(args, mut observer) },
             "log" | "show" => { return history.run_observed(args, mut observer) },
             "diff" => { return diff.run(args) },
             "add" | "rm" | "mv" | "status" | "restore" | "check-ignore" => {

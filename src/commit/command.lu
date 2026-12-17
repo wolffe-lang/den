@@ -2,6 +2,7 @@ use std.fs
 use commit_format
 use index
 use object
+use observe
 use oid
 use refs
 use repository
@@ -218,6 +219,7 @@ fn dispatch(
     replay_action: str,
     mut refreshed_files: int,
     mut work: worktree.RefreshWork,
+    mut observer: observe.Observer,
 ) -> int ! CommitErrors {
     if fail != "" && fail != "index-write" && fail != "index-sync" { return invalid }
     let value = options(args)?
@@ -313,7 +315,16 @@ fn dispatch(
     if value.all {
         var staging = worktree.add_options()
         staging.update = true
-        let _ = worktree.stage_paths(ctx, mut tx.value, [], staging)?
+        if value.quiet { observer.enabled = false }
+        var stage_warnings = List[str]()
+        let _ = worktree.stage_paths_observed(
+            ctx,
+            mut tx.value,
+            [],
+            staging,
+            mut stage_warnings,
+            mut observer,
+        )?
         if !same_flat(preview, flat_index(tx.value)?) {
             return Failure("worktree changed while staging for commit")
         }
@@ -532,6 +543,13 @@ pub fn run(args: List[str]) -> int {
     run_counted(args, mut records)
 }
 
+/// Run ordinary commit with caller-owned observation of the staging writes.
+pub fn run_observed(args: List[str], mut observer: observe.Observer) -> int {
+    var records = 0
+    var work = worktree.refresh_work()
+    command_counted(args, "", false, "", mut records, mut work, mut observer)
+}
+
 /// Run the ordinary command, counting the file records passed to index
 /// refresh. A record is counted even when refresh leaves the entry alone.
 pub fn run_counted(args: List[str], mut records: int) -> int {
@@ -542,7 +560,8 @@ pub fn run_counted(args: List[str], mut records: int) -> int {
 /// run_counted, including the first worktree walk's operations for a
 /// quiet staged commit. Other forms do not use this refresh-only scan.
 pub fn run_with_walk(args: List[str], mut records: int, mut work: worktree.RefreshWork) -> int {
-    command_counted(args, "", false, "", mut records, mut work)
+    var observer = observe.disabled()
+    command_counted(args, "", false, "", mut records, mut work, mut observer)
 }
 
 /// Complete an automatic no-editor revert, preserving COMMIT_EDITMSG on the
@@ -577,7 +596,8 @@ pub fn run_rebase_action(args: List[str], continuing: bool, action: str) -> int 
 fn command_run(args: List[str], fail: str, fast_revert: bool, replay_action: str) -> int {
     var records = 0
     var work = worktree.refresh_work()
-    command_counted(args, fail, fast_revert, replay_action, mut records, mut work)
+    var observer = observe.disabled()
+    command_counted(args, fail, fast_revert, replay_action, mut records, mut work, mut observer)
 }
 
 fn command_counted(
@@ -587,12 +607,21 @@ fn command_counted(
     replay_action: str,
     mut records: int,
     mut work: worktree.RefreshWork,
+    mut observer: observe.Observer,
 ) -> int {
     repository.check_config(".") else |e| match e {
         ConfigDiagnostic(message) => { eprint(message); return 128 },
         _ => {},
     }
-    dispatch(args, fail, fast_revert, replay_action, mut records, mut work) else |e| match e {
+    dispatch(
+        args,
+        fail,
+        fast_revert,
+        replay_action,
+        mut records,
+        mut work,
+        mut observer,
+    ) else |e| match e {
         Unsupported(feature) => {
             // A named bound is a fatal error, as Git reports its own.
             if feature.starts_with("limit: ") { eprint("fatal: {feature}"); return 128 }

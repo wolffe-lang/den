@@ -2,6 +2,7 @@ use std.fs
 use ignore
 use index
 use object
+use observe
 use oid
 
 /// Add policy independent of command parsing; chmod is -1 (unchanged), 0 or 1.
@@ -148,6 +149,19 @@ pub fn stage_paths_with_warnings(
     paths: List[List[byte]],
     options: AddOptions,
     mut warnings: List[str],
+) -> List[List[byte]] ! WorkErrors {
+    var observer = observe.disabled()
+    stage_paths_observed(ctx, mut value, paths, options, mut warnings, mut observer)?
+}
+
+/// Stage paths with the same warnings and object writes, optionally observing writes.
+pub fn stage_paths_observed(
+    ctx: Context,
+    mut value: index.Index,
+    paths: List[List[byte]],
+    options: AddOptions,
+    mut warnings: List[str],
+    mut observer: observe.Observer,
 ) -> List[List[byte]] ! WorkErrors {
     validate_specs(paths)?
     let _ = index.serialize(value)?
@@ -372,6 +386,8 @@ pub fn stage_paths_with_warnings(
     var staged = List[index.Entry]()
     var removed = List[List[byte]]()
     let written = index_time(ctx)
+    var writes = observe.begin_writes(observer)
+    defer observe.clear(mut observer)
     for path in candidates {
         let at = index_at(current.entries, path)
         let disk = file_at(walked.files, path)
@@ -382,7 +398,7 @@ pub fn stage_paths_with_warnings(
             continue
         }
         if options.intent && at >= 0 { continue }
-        var staging = true
+        var staging = true, wrote_object = false
         region one {
             let file = copy walked.files[disk]
             // Git leaves a stat-clean entry alone: not staged again, so its
@@ -439,13 +455,16 @@ pub fn stage_paths_with_warnings(
                             ambiguous => { return ambiguous },
                             cross_device => { return cross_device },
                         }
+                        wrote_object = true
                         (mut staged).push(copy entry)
                     }
                 }
             }
         }
+        if wrote_object { observe.wrote(mut observer, mut writes) }
         if staging { (mut changed).push(copy path) }
     }
+    observe.clear(mut observer)
     if raised == 1 { return Unsupported(error_payload) }
     if staged.len > 0 || removed.len > 0 { value = index.stage_all(value, staged, removed)? }
     changed

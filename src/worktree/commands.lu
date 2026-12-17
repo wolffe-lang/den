@@ -225,7 +225,7 @@ fn entry_as_scanned(a: index.Entry, b: index.Entry) -> bool {
         same_stat(a, b)
 }
 
-fn add_command(ctx: Context, args: List[str]) -> int ! WorkErrors {
+fn add_command(ctx: Context, args: List[str], mut observer: observe.Observer) -> int ! WorkErrors {
     var options = add_options()
     var words = List[str]()
     var literal = false
@@ -294,7 +294,14 @@ fn add_command(ctx: Context, args: List[str]) -> int ! WorkErrors {
     defer emit_ignore_warnings(warnings)
     var tx = index.begin(ctx.repo, 1000000000, index_version(ctx)?)?
     defer index.abort(mut tx)
-    let changed = stage_paths_with_warnings(ctx, mut tx.value, paths, options, mut warnings)?
+    let changed = stage_paths_observed(
+        ctx,
+        mut tx.value,
+        paths,
+        options,
+        mut warnings,
+        mut observer,
+    )?
     if !options.dry_run && changed.len > 0 { index.commit(mut tx)? }
     if options.verbose || options.dry_run {
         for path in changed {
@@ -453,7 +460,7 @@ fn dispatch(args: List[str], mut observer: observe.Observer) -> int ! WorkErrors
     let ctx = if args[0] == "check-ignore" then found else opened(found)
     let rest = args[1..args.len]
     match args[0] {
-        "add" => add_command(ctx, rest)?,
+        "add" => add_command(ctx, rest, mut observer)?,
         "rm" => remove_command(ctx, rest)?,
         "mv" => move_command(ctx, rest)?,
         "status" => status_command(ctx, rest, mut observer)?,

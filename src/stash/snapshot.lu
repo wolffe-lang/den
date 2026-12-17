@@ -7,6 +7,7 @@ use commit_format
 use history
 use index
 use object
+use observe
 use oid
 use refs
 use walk
@@ -61,20 +62,37 @@ fn title_and_tree(ctx: worktree.Context, id: oid.Oid) -> (
 // directories and entries) sat in the caller's arena until stash exited, and
 // held a fifth of its peak. A failure inside runs again outside, where its
 // error's message can leave.
-fn write_trees(ctx: worktree.Context, value: index.Index) -> oid.Oid ! commit.CommitErrors {
+fn write_trees(
+    ctx: worktree.Context,
+    value: index.Index,
+    mut observer: observe.Observer,
+    mut writes: observe.Writes,
+) -> oid.Oid ! commit.CommitErrors {
     var root = List[oid.Oid]()
-    region trees { root = copy written_root(ctx, value) }
+    region trees { root = copy written_root(ctx, value, mut observer, mut writes) }
     if root.len == 1 { return copy root[0] }
-    write_assembly(ctx, value)
+    write_assembly(ctx, value, mut observer, mut writes)
 }
 
 // write_assembly's root, or nothing when it fails.
-fn written_root(ctx: worktree.Context, value: index.Index) -> List[oid.Oid] {
-    let id = write_assembly(ctx, value) else |_| { return List[oid.Oid]() }
+fn written_root(
+    ctx: worktree.Context,
+    value: index.Index,
+    mut observer: observe.Observer,
+    mut writes: observe.Writes,
+) -> List[oid.Oid] {
+    let id = write_assembly(ctx, value, mut observer, mut writes) else |_| {
+        return List[oid.Oid]()
+    }
     [id]
 }
 
-fn write_assembly(ctx: worktree.Context, value: index.Index) -> oid.Oid ! commit.CommitErrors {
+fn write_assembly(
+    ctx: worktree.Context,
+    value: index.Index,
+    mut observer: observe.Observer,
+    mut writes: observe.Writes,
+) -> oid.Oid ! commit.CommitErrors {
     let assembly = index.build_trees(value)?
     // One batch reader answers whether each tree is stored, its pack indexes
     // parsed once: write_object reopened the repository, parsed its
@@ -82,7 +100,10 @@ fn write_assembly(ctx: worktree.Context, value: index.Index) -> oid.Oid ! commit
     // stored yet is written as write_object writes it.
     var reader = object.reader_batch(ctx.repo)
     defer object.release(mut reader)
-    for item in assembly.objects { let _ = object.write_loaded(mut reader, "tree", item.data)? }
+    for item in assembly.objects {
+        let _ = object.write_loaded(mut reader, "tree", item.data)?
+        observe.wrote(mut observer, mut writes)
+    }
     copy assembly.root
 }
 
@@ -150,7 +171,8 @@ pub fn construct(
     message: List[byte],
 ) -> Snapshot ! commit.CommitErrors {
     var reads = 0
-    construct_checked(ctx, snapshot, message, false, mut reads)?
+    var observer = observe.disabled()
+    construct_checked(ctx, snapshot, message, false, mut reads, mut observer)?
 }
 
 // Only push calls this with a snapshot from scan_index_with_warnings. That
@@ -161,8 +183,9 @@ fn construct_counted(
     snapshot: worktree.Snapshot,
     message: List[byte],
     mut reads: int,
+    mut observer: observe.Observer,
 ) -> Snapshot ! commit.CommitErrors {
-    construct_checked(ctx, snapshot, message, true, mut reads)?
+    construct_checked(ctx, snapshot, message, true, mut reads, mut observer)?
 }
 
 fn construct_checked(
@@ -171,6 +194,7 @@ fn construct_checked(
     message: List[byte],
     head_walked: bool,
     mut reads: int,
+    mut observer: observe.Observer,
 ) -> Snapshot ! commit.CommitErrors {
     let head = snapshot.head
     if head.commits.len != 1 { return Unsupported("stash unborn HEAD") }
@@ -186,7 +210,9 @@ fn construct_checked(
     let committer = commit_format.identity_text(commit.environment_identity(ctx, "COMMITTER", "")?)?
     var plain = index.empty(snapshot.index.version)?
     plain.entries = copy snapshot.index.entries
-    let index_tree = write_trees(ctx, plain)?
+    var writes = observe.begin_writes(observer)
+    defer observe.clear(mut observer)
+    let index_tree = write_trees(ctx, plain, mut observer, mut writes)?
     // Compare the freshly assembled root, never an index cache hint. Equal
     // roots name the very same subtrees. A staged change that gives another
     // root still has every stored tree checked before we publish anything.
@@ -208,6 +234,7 @@ fn construct_checked(
             index_message,
         )?,
     )?
+    observe.wrote(mut observer, mut writes)
     // W records the worktree of every path the index or HEAD tracks (measured:
     // a HEAD path dropped from the index but present on disk is recorded).
     // Paths pair by equal bytes, in one pass over each list (path_key).
@@ -221,6 +248,7 @@ fn construct_checked(
             var replacement = copy entry
             if !oid.equal(snapshot.files[i].id, entry.id) {
                 replacement.id = object.write_object(ctx.repo, "blob", snapshot.files[i].data)?
+                observe.wrote(mut observer, mut writes)
             }
             replacement.stat[6] = snapshot.files[i].mode
             (mut work.entries).push(replacement)
@@ -239,9 +267,10 @@ fn construct_checked(
         var added = index.conflict_entry(leaf.path, file.mode, file.id, 1)?
         added.flags -= 4096
         let _ = object.write_object(ctx.repo, "blob", file.data)?
+        observe.wrote(mut observer, mut writes)
         work = index.replace_entry(work, added)?
     }
-    let work_tree = write_trees(ctx, work)?
+    let work_tree = write_trees(ctx, work, mut observer, mut writes)?
     var text = List[byte]()
     if message.len > 0 {
         add(mut text, owned("On {branch}: "))
@@ -262,6 +291,7 @@ fn construct_checked(
             copy text,
         )?,
     )?
+    observe.wrote(mut observer, mut writes)
     Snapshot {
         head: copy head.commits[0],
         index_commit: index_commit,
