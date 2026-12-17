@@ -291,6 +291,66 @@ fn cached_entry(entry: FlatEntry, prior: List[index.Entry]) -> index.Entry {
     }
 }
 
+// A matching source entry is not enough: checkout also discards local edits.
+// Keep a stat-clean file in place. A stale stat requires replacement even
+// when the bytes are equal. Resolve a racy match by hashing the file first.
+fn restore_clean(ctx: Context, old: index.Entry, entry: FlatEntry, written: List[int]) -> bool {
+    if old.extended & 0x2000 != 0 || !same_entry(old, entry) { return false }
+    safe_parents(ctx, entry.path, false) else |_| { return false }
+    let path = absolute(ctx, entry.path) else |_| { return false }
+    let named = fs_lstat(path) else |_| { return false }
+    let filemode = config_bool(ctx, "core.filemode", true) else |_| { return false }
+    let symlinks = config_bool(ctx, "core.symlinks", true) else |_| { return false }
+    var mode = entry.mode
+    if named[0] == 0 {
+        mode = entry_disk_mode(named, entry.mode, filemode, symlinks)
+    } else if !link_judged(named, entry.mode, symlinks) {
+        return false
+    }
+    if !stat_matches(old, named, mode) { return false }
+    if stat_clean(old, named, mode, written) { return true }
+    let file = hash_file(ctx, entry.path, [copy old], filemode, symlinks, false) else |_| {
+        return false
+    }
+    file.mode == entry.mode && oid.equal(file.id, entry.id)
+}
+
+// Install and read back one path. For an existing path only fixed-size fields
+// change. A new entry is returned to be owned outside the per-file region.
+fn restore_one(
+    ctx: Context,
+    reader: object.Reader,
+    mut value: index.Index,
+    mut edits: index.Replacements,
+    entry: FlatEntry,
+    options: RestoreOptions,
+    written: List[int],
+) -> List[index.Entry] ! WorkErrors {
+    let old = index_at(value.entries, entry.path)
+    var prior = List[index.Entry]()
+    if old >= 0 {
+        if options.worktree && restore_clean(ctx, value.entries[old], entry, written) {
+            return List[index.Entry]()
+        }
+        (mut prior).push(copy value.entries[old])
+    }
+    if options.worktree { install(ctx, reader, entry)? }
+    if options.staged {
+        var replacement = cached_entry(entry, prior)
+        if options.worktree {
+            let file = read_file(ctx, entry.path, [copy replacement])?
+            replacement = entry_for(file, [copy replacement], add_options())?
+            replacement.stat[6] = entry.mode
+        }
+        if old < 0 { return [replacement] }
+        index.put_replacement(mut edits, mut value, replacement)?
+    } else if options.worktree && options.source == "" && old >= 0 && same_entry(prior[0], entry) {
+        let file = read_file(ctx, entry.path, prior)?
+        index.put_replacement(mut edits, mut value, entry_for(file, prior, add_options())?)?
+    }
+    List[index.Entry]()
+}
+
 /// Restore selected paths from a loose tree-ish or the index. Only exact paths
 /// and directory prefixes are accepted; every target is checked before writes.
 pub fn restore_paths(
@@ -304,7 +364,8 @@ pub fn restore_paths(
     if paths.len == 0 { return Fatal("you must specify path(s) to restore") }
     if !options.staged && !options.worktree { return invalid }
     ensure_filters(ctx)?
-    let previous = copy value
+    // Target paths are unique and edits don't shift slots, so the next
+    // target's prior entry is always the original one.
     // A diagnostic built in a scratch region below is copied out of it (raised:
     // 1 Unsupported, 2 Pathspec, 3 Fatal, 4 Failure) and raised once the region
     // is freed.
@@ -318,24 +379,30 @@ pub fn restore_paths(
         }
         source = flatten_tree(ctx.repo, id)?
     } else {
-        for entry in previous.entries {
+        for entry in value.entries {
             if index.stage(entry) != 0 && selected(entry.path, paths) { return unmerged }
             if index.stage(entry) == 0 { (mut source).push(FlatEntry { path: copy entry.path, mode: entry.stat[6], id: copy entry.id }) }
         }
     }
     var targets = List[List[byte]]()
-    for entry in previous.entries {
+    (mut targets).reserve(value.entries.len)
+    for entry in value.entries {
         if selected(entry.path, paths) {
             if index.stage(entry) != 0 { return unmerged }
             if entry.extended & 0x4000 != 0 { continue }
             (mut targets).push(copy entry.path)
         }
     }
+    // The original targets and source both ascend in raw path order. Keep
+    // source-only names at the end, preserving the order of worktree writes.
+    let indexed = targets.len
+    var cursor = 0
     for entry in source {
         if !selected(entry.path, paths) { continue }
-        var exists = false
-        for path in targets { if compare(path, entry.path) == 0 { exists = true } }
-        if !exists { (mut targets).push(copy entry.path) }
+        while cursor < indexed && compare(targets[cursor], entry.path) < 0 { cursor += 1 }
+        if cursor == indexed || compare(targets[cursor], entry.path) != 0 {
+            (mut targets).push(copy entry.path)
+        }
     }
     for path in paths {
         var matched = false
@@ -348,13 +415,13 @@ pub fn restore_paths(
     // through one reader for the whole restore.
     var reader = object.reader_batch(ctx.repo)
     defer object.release(mut reader)
-    let attributes = planned_restore_attributes(ctx, reader, previous, source, targets, options)?
+    let attributes = planned_restore_attributes(ctx, reader, value, source, targets, options)?
     var text_cache = Map[str, bool]()
     for path in targets {
-        let text_check = text_path_policy(ctx, path, previous, mut text_cache)?
+        let text_check = text_path_policy(ctx, path, value, mut text_cache)?
         if text_check && options.worktree {
-            let old = index_at(previous.entries, path)
-            if old < 0 || previous.entries[old].stat[6] != 0o120000 {
+            let old = index_at(value.entries, path)
+            if old < 0 || value.entries[old].stat[6] != 0o120000 {
                 let named = fs_lstat(absolute(ctx, path)?) else |e| match e {
                     not_found => { List[int]() },
                     denied => { return denied },
@@ -415,37 +482,102 @@ pub fn restore_paths(
         }
     }
     if raised == 1 { return Unsupported(error_payload) }
+    var edits = index.replacements(value)?
+    // An API caller can inspect the successfully applied prefix on error.
+    // The command still aborts its lock rather than publishing that prefix.
+    var finished = false
+    defer { if !finished { index.finish_replacements(mut edits, mut value) else |_| {} } }
+    restore_selected(ctx, reader, mut value, mut edits, source, targets, options)?
+    finished = true
+    index.finish_replacements(mut edits, mut value)?
+}
+
+fn restore_selected(
+    ctx: Context,
+    reader: object.Reader,
+    mut value: index.Index,
+    mut edits: index.Replacements,
+    source: List[FlatEntry],
+    targets: List[List[byte]],
+    options: RestoreOptions,
+) -> () ! WorkErrors {
+    var error_payload = "", raised = 0
+    let written = index_time(ctx)
     for path in targets {
         let src = flat_at(source, path)
         if src < 0 && !options.overlay {
             if options.worktree { remove_file(ctx, path)? }
-            if options.staged { value = index.remove_path(value, path)? }
+            if options.staged { index.omit(mut edits, value, path)? }
         }
     }
     for path in targets {
         let src = flat_at(source, path)
         if src < 0 { continue }
-        let entry = copy source[src]
-        let old = index_at(previous.entries, path)
-        var prior = List[index.Entry]()
-        if old >= 0 { (mut prior).push(copy previous.entries[old]) }
-        if options.worktree { install(ctx, reader, entry)? }
-        if options.staged {
-            var replacement = cached_entry(entry, prior)
-            if options.worktree {
-                let file = read_file(ctx, path, [copy replacement])?
-                replacement = entry_for(file, [copy replacement], add_options())?
-                replacement.stat[6] = entry.mode
+        var inserted = List[index.Entry]()
+        region one {
+            let extra = restore_one(
+                ctx,
+                reader,
+                mut value,
+                mut edits,
+                source[src],
+                options,
+                written,
+            ) else |e| match e {
+                invalid_index => { return invalid_index },
+                unmerged => { return unmerged },
+                invalid_tree => { return invalid_tree },
+                duplicate_name => { return duplicate_name },
+                invalid => { return invalid },
+                invalid_oid => { return invalid_oid },
+                unsupported_format => { return unsupported_format },
+                bad_header => { return bad_header },
+                bad_size => { return bad_size },
+                bad_oid => { return bad_oid },
+                truncated => { return truncated },
+                dictionary => { return dictionary },
+                checksum => { return checksum },
+                limit => { return limit },
+                trailing => { return trailing },
+                unsupported_level => { return unsupported_level },
+                not_found => { return not_found },
+                denied => { return denied },
+                io => { return io },
+                exists => { return exists },
+                unsupported => { return unsupported },
+                ambiguous => { return ambiguous },
+                cross_device => { return cross_device },
+                invalid_header => { return invalid_header },
+                utf8 => { return utf8 },
+                Unsupported(message) => {
+                    error_payload = copy message
+                    raised = 1
+                    break
+                },
+                Pathspec(message) => {
+                    error_payload = copy message
+                    raised = 2
+                    break
+                },
+                Fatal(message) => {
+                    error_payload = copy message
+                    raised = 3
+                    break
+                },
+                Failure(message) => {
+                    error_payload = copy message
+                    raised = 4
+                    break
+                },
             }
-            value = index.replace_entry(value, replacement)?
-        } else if options.worktree &&
-            options.source == "" &&
-            old >= 0 &&
-            same_entry(previous.entries[old], entry) {
-            let file = read_file(ctx, path, prior)?
-            value = index.replace_entry(value, entry_for(file, prior, add_options())?)?
+            if extra.len != 0 { inserted = copy extra }
         }
+        if inserted.len != 0 { index.put_replacement(mut edits, mut value, inserted[0])? }
     }
+    if raised == 1 { return Unsupported(error_payload) }
+    if raised == 2 { return Pathspec(error_payload) }
+    if raised == 3 { return Fatal(error_payload) }
+    if raised == 4 { return Failure(error_payload) }
 }
 
 /// One actual filesystem rename and its root-relative source/destination.
