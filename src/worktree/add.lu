@@ -89,12 +89,6 @@ fn entry_for(
     entry
 }
 
-// Borrow the walk's bytes for a normal write. Intent records the empty blob.
-fn write_blob(ctx: Context, data: List[byte], intent: bool) -> oid.Oid ! object.StoreErrors {
-    if intent { return object.write_object(ctx.repo, "blob", [])? }
-    object.write_object(ctx.repo, "blob", data)?
-}
-
 fn path_present(ctx: Context, path: List[byte]) -> bool ! WorkErrors {
     let _ = fs_lstat(absolute(ctx, path)?) else |e| match e {
         not_found => { return false },
@@ -104,12 +98,24 @@ fn path_present(ctx: Context, path: List[byte]) -> bool ! WorkErrors {
     true
 }
 
-// Keep the walk's warnings once per message, as ignore's queries do.
+// The walk's warnings, copied into the caller's list (which outlives the
+// walk's region) as ignore's queries add one: once per message.
 fn keep_warnings(mut into: List[str], found: List[str]) {
     for warning in found {
         var seen = false
         for previous in into { if previous == warning { seen = true; break } }
         if !seen { (mut into).push(copy warning) }
+    }
+}
+
+// A walk that found nothing: what add starts from, and what a failed walk's
+// handler yields while its diagnostic is carried out of the walk's region.
+fn no_walk() -> Walk {
+    Walk {
+        files: List[FileState](),
+        directories: List[List[byte]](),
+        lookups: no_lookups(),
+        sorted: no_lookups(),
     }
 }
 
@@ -228,9 +234,78 @@ pub fn stage_paths_observed(
         }
         return Failure(message)
     }
-    // The walk now releases each read's scratch itself. Keep the owned
-    // result instead of copying every body out of another region.
-    var walked = walk(ctx, current, !options.update, paths, !options.force, mut warnings)?
+    // den#91: the walk's scratch (lstat records, parent checks, hash states,
+    // its sorted copy) lives in its own region; only what it found is kept.
+    var walked = no_walk()
+    // A diagnostic built in a scratch region below is copied out of it (raised:
+    // 1 Unsupported, 2 Pathspec, 3 Fatal, 4 Failure) and raised once the region
+    // is freed.
+    var error_payload = "", raised = 0
+    region walking {
+        var found_warnings = List[str]()
+        errdefer keep_warnings(mut warnings, found_warnings)
+        let found = walk(
+            ctx,
+            current,
+            !options.update,
+            paths,
+            !options.force,
+            mut found_warnings,
+        ) else |e| match e {
+            invalid_index => { return invalid_index },
+            unmerged => { return unmerged },
+            invalid_tree => { return invalid_tree },
+            duplicate_name => { return duplicate_name },
+            invalid => { return invalid },
+            invalid_oid => { return invalid_oid },
+            unsupported_format => { return unsupported_format },
+            bad_header => { return bad_header },
+            bad_size => { return bad_size },
+            bad_oid => { return bad_oid },
+            truncated => { return truncated },
+            dictionary => { return dictionary },
+            checksum => { return checksum },
+            limit => { return limit },
+            trailing => { return trailing },
+            unsupported_level => { return unsupported_level },
+            not_found => { return not_found },
+            denied => { return denied },
+            io => { return io },
+            exists => { return exists },
+            unsupported => { return unsupported },
+            Unsupported(message) => {
+                error_payload = copy message
+                raised = 1
+                no_walk()
+            },
+            ambiguous => { return ambiguous },
+            cross_device => { return cross_device },
+            invalid_header => { return invalid_header },
+            utf8 => { return utf8 },
+            Pathspec(message) => {
+                error_payload = copy message
+                raised = 2
+                no_walk()
+            },
+            Fatal(message) => {
+                error_payload = copy message
+                raised = 3
+                no_walk()
+            },
+            Failure(message) => {
+                error_payload = copy message
+                raised = 4
+                no_walk()
+            },
+        }
+        keep_warnings(mut warnings, found_warnings)
+        for file in found.files { (mut walked.files).push(copy file) }
+        for directory in found.directories { (mut walked.directories).push(copy directory) }
+    }
+    if raised == 1 { return Unsupported(error_payload) }
+    if raised == 2 { return Pathspec(error_payload) }
+    if raised == 3 { return Fatal(error_payload) }
+    if raised == 4 { return Failure(error_payload) }
     supported_attributes(ctx, walked.files)?
     var comparisons = 0
     var candidates = tracked_candidates_counted(current.entries, paths, mut comparisons)
@@ -316,8 +391,8 @@ pub fn stage_paths_observed(
     // just as Git's untracked-embedded-repository add does. Existing gitlinks
     // keep their own scan/staging path above.
     for i in 0..walked.files.len {
-        if walked.files[i].kind != 1 || walked.files[i].mode != 0 { continue }
         let file = copy walked.files[i]
+        if file.kind != 1 || file.mode != 0 { continue }
         var adding = false
         for path in candidates { if compare(path, file.path) == 0 { adding = true; break } }
         if !adding { continue }
@@ -338,7 +413,6 @@ pub fn stage_paths_observed(
     // den#91: each path's object is written in its own region, so its deflate
     // tables, framing and copies die with it, and the index is changed once,
     // after the loop (index.stage_all), never copied whole per path.
-    var error_payload = "", raised = 0
     var staged = List[index.Entry]()
     var removed = List[List[byte]]()
     let written = index_time(ctx)
@@ -356,36 +430,35 @@ pub fn stage_paths_observed(
         if options.intent && at >= 0 { continue }
         var staging = true, wrote_object = false
         region one {
+            let file = copy walked.files[disk]
             // Git leaves a stat-clean entry alone: not staged again, so its
             // cache-tree ancestors stay valid. A stat-dirty one is staged again
             // even with the same contents, and invalidates them (den#91 rows).
-            if at >= 0 &&
-                options.chmod < 0 &&
-                unchanged(current.entries[at], walked.files[disk], written) {
+            if at >= 0 && options.chmod < 0 && unchanged(current.entries[at], file, written) {
                 staging = false
             } else {
                 var prior = List[index.Entry]()
                 if at >= 0 && index.stage(current.entries[at]) == 0 {
                     (mut prior).push(copy current.entries[at])
                 }
-                if walked.files[disk].mode == 0o160000 {
+                if file.mode == 0o160000 {
                     // A gitlink stages its submodule's HEAD and writes no object; an
                     // unchanged one keeps its entry, stat and all (submodule work rows).
                     if prior.len == 1 &&
                         prior[0].stat[6] == 0o160000 &&
-                        oid.equal(prior[0].id, walked.files[disk].id) {
+                        oid.equal(prior[0].id, file.id) {
                         staging = false
                     } else {
-                        let entry = entry_for(walked.files[disk], prior, options)?
+                        let entry = entry_for(file, prior, options)?
                         if !options.dry_run { (mut staged).push(copy entry) }
                     }
                 } else {
-                    let entry = entry_for(walked.files[disk], prior, options)?
+                    let entry = entry_for(file, prior, options)?
                     if !options.dry_run {
-                        let _ = write_blob(
-                            ctx,
-                            walked.files[disk].data,
-                            options.intent,
+                        let _ = object.write_object(
+                            ctx.repo,
+                            "blob",
+                            if options.intent then List[byte]() else file.data,
                         ) else |e| match e {
                             invalid => { return invalid },
                             invalid_oid => { return invalid_oid },

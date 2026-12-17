@@ -17,8 +17,8 @@ fn stable(a: List[int], b: List[int]) -> bool {
 /// The file's bytes, in one buffer of the size its fstat gave: grown a chunk
 /// at a time, a 16 MB file kept every smaller buffer it outgrew, about twice
 /// its size (den#145). A file that grows after the fstat still reads whole.
-fn read_held(fd: int, path: List[byte], size: int, mut out: List[byte]) -> () ! WorkErrors {
-    var exceeded = false
+fn read_held(fd: int, path: List[byte], size: int) -> List[byte] ! WorkErrors {
+    var out = List[byte](), exceeded = false
     if size > 0 && size <= 1000000000 { (mut out).reserve(size) }
     loop {
         region chunk {
@@ -34,6 +34,7 @@ fn read_held(fd: int, path: List[byte], size: int, mut out: List[byte]) -> () ! 
         }
     }
     if exceeded { return Fatal("limit: a work tree file larger than 1000000000 bytes") }
+    out
 }
 
 /// Read actual bytes with before/after metadata agreement. Final symlinks use
@@ -43,20 +44,6 @@ pub fn read_file(
     ctx: Context,
     path: List[byte],
     prior: List[index.Entry],
-) -> FileState ! WorkErrors {
-    var data = List[byte]()
-    var file = read_into(ctx, path, prior, mut data)?
-    file.data = data
-    file
-}
-
-// Fill the caller's empty buffer directly. Only metadata crosses a walk's
-// per-file scratch region, even when a single body is many MiB.
-fn read_into(
-    ctx: Context,
-    path: List[byte],
-    prior: List[index.Entry],
-    mut data: List[byte],
 ) -> FileState ! WorkErrors {
     if prior.len > 1 { return invalid }
     if prior.len == 1 {
@@ -69,9 +56,10 @@ fn read_into(
     let full = absolute(ctx, path)?
     let named = fs_lstat(full)?
     var record = copy named
+    var data = List[byte]()
     var mode = 0o100644
     if named[0] == 3 {
-        bytes_add(mut data, fs.read_link(full)?)
+        data = fs.read_link(full)?
         if !stable(named, fs_lstat(full)?) {
             return Failure("'{text(path)?}' changed while reading")
         }
@@ -81,7 +69,7 @@ fn read_into(
         defer fs.close(take file) else |_| {}
         let before = fs_fstat_record(file.fd)?
         if !stable(named, before) { return Failure("'{text(path)?}' changed while opening") }
-        read_held(file.fd, path, before[1], mut data)?
+        data = read_held(file.fd, path, before[1])?
         record = fs_fstat_record(file.fd)?
         if !stable(before, record) || !stable(record, fs_lstat(full)?) {
             return Failure("'{text(path)?}' changed while reading")
@@ -107,7 +95,7 @@ fn read_into(
         path: owned_bytes(path),
         mode: mode,
         id: object.identify("blob", data)?,
-        data: List[byte](),
+        data: data,
         stat: record,
         kind: named[0],
         dirt: 0,
@@ -462,8 +450,6 @@ fn walk(
     skip_ignored: bool,
     mut warnings: List[str],
 ) -> Walk ! WorkErrors {
-    var found_warnings = List[str]()
-    defer keep_warnings(mut warnings, found_warnings)
     var ignores = ignore.cache()
     walk_submodules(
         ctx,
@@ -476,7 +462,7 @@ fn walk(
         skip_ignored,
         false,
         mut ignores,
-        mut found_warnings,
+        mut warnings,
     )?
 }
 
@@ -1036,13 +1022,14 @@ fn walk_submodules_observed(
                 } else if clean {
                     // A stat-clean entry is its blob, unread whatever its
                     // attributes say, as Git takes it: its id is given above.
-                } else {
+                } else if hashing || discard_body {
                     if identity_check && kind == 0 {
                         check_path_identity(ctx, file.path, value, mut identity_caches)?
                     }
-                    // Drop validation, stat and hash scratch after each path.
-                    // A full walk owns the bytes outside the scratch region.
-                    var data = List[byte]()
+                    // Each read's scratch lives in its own region and only
+                    // its FileState is kept, so a walk that reads every
+                    // tracked file (racily clean by whole seconds) holds no
+                    // more than one that trusts their stat data (den#101).
                     region one {
                         var prior = List[index.Entry]()
                         if staged >= 0 { (mut prior).push(copy value.entries[staged]) }
@@ -1054,10 +1041,8 @@ fn walk_submodules_observed(
                             symlinks,
                             text_check,
                             identity_check,
-                            hashing,
                             discard_body,
                             mut total_bytes,
-                            mut data,
                         ) else |e| match e {
                             invalid_index => { return invalid_index },
                             unmerged => { return unmerged },
@@ -1107,7 +1092,13 @@ fn walk_submodules_observed(
                         }
                         file = copy hashed
                     }
-                    if !hashing && !discard_body { file.data = data }
+                } else {
+                    var prior = List[index.Entry]()
+                    if staged >= 0 { (mut prior).push(copy value.entries[staged]) }
+                    if identity_check && kind == 0 {
+                        check_path_identity(ctx, file.path, value, mut identity_caches)?
+                    }
+                    file = read_file(ctx, file.path, prior)?
                 }
                 if (text_check || identity_check) &&
                     !hashing &&
@@ -1191,12 +1182,9 @@ fn observed_file(
     symlinks: bool,
     text_check: bool,
     identity_check: bool,
-    hashing: bool,
     discard_body: bool,
     mut total: int,
-    mut data: List[byte],
 ) -> FileState ! WorkErrors {
-    if !hashing && !discard_body { return read_into(ctx, path, prior, mut data)? }
     if !discard_body { return hash_file(ctx, path, prior, filemode, symlinks, text_check)? }
     var file = read_file(ctx, path, prior)?
     if (text_check || identity_check) && (file.mode == 0o100644 || file.mode == 0o100755) {
