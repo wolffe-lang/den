@@ -858,6 +858,12 @@ namespaces, and writes do not duplicate objects already packed. Multiple packs
 and `.keep` files need no special caller behavior. OFS_DELTA and in-pack REF_DELTA
 chains reconstruct owned bodies, including forward REF bases.
 
+A pack can appear before its index. While the index is missing, den can
+still read loose objects and other indexed packs. Abbreviations use the
+visible names. A full object ID not found there still gets a missing-index
+error: den cannot prove that the unindexed pack lacks it. Inventory and
+housekeeping also report the missing index.
+
 The index's copy of the pack's SHA-1 trailer must equal the pack's own before
 lookup results are used. An object read checks neither file's whole SHA-1, as
 Git's reads do not; verify-pack, fsck and installation check both.

@@ -1065,9 +1065,12 @@ owned copies and codec scratch add memory. Directory scanning still caps 8,192 e
 library returns a whole entry list. This is a streaming-iterator prerequisite,
 not a claim of constant directory memory. No persistent verification cache is
 used: full checks rescan checksums, while ordinary reads check the pack binding
-and selected entry. A missing companion, unsupported format, corrupt data or
-remaining limit is a named `Unsupported` error; only a genuine object miss is
-`not_found`.
+and selected entry. A regular pack can be visible before its index. Readers
+retry such a listing once, then search the indexed packs; abbreviation counts
+and prefix searches use their visible names. A full-ID miss in an incomplete
+listing still reports `pack missing index`, as does inventory. An index without
+its pack, an unsupported format, corrupt data or a remaining limit is a named
+`Unsupported` error.
 
 Loose objects retain precedence. Prefixes merge loose and packed identities,
 including duplicates across packs. Writers verify and reuse an already-packed
