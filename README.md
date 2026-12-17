@@ -174,6 +174,14 @@ no percentage when the total is unknown. The indicator is cleared at completion,
 without another summary line. It changes neither terminal modes nor cursor
 visibility, and never displays repository paths or remote text in its row.
 
+`add`, `commit -a`, and explicit `stash push` also show `Writing objects` on
+terminal stderr when object writes take at least 250 ms. They count completed
+object-write calls, not newly created files, and show no total. The line ends
+with the writes, before stash publishes or resets the worktree. These commands
+keep their existing options and quiet behavior; they do not add progress
+switches. With `TERM=dumb` they use plain lines. An abrupt signal exit can
+leave the last transient frame visible.
+
 For example:
 
 ```sh
