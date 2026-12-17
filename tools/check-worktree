@@ -55,6 +55,8 @@ for tier in native release; do
 done
 # den#91: add and commit -a of thousands of files under a peak bound, beside Git.
 tools/env python3 -I tools/add-scale-test.py --tier release
+# Source checkout and stash apply: changing more paths must not retain more indexes.
+tools/env python3 -I tools/restore-scale-test.py
 # Plain status of 20,000 files, one in each of 20,000 directories, beside Git:
 # the walk's work per directory, bounded relative to Git's (native tier).
 tools/env python3 -I tools/status-scale-test.py --tier native
