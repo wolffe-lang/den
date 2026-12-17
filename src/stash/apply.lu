@@ -96,7 +96,7 @@ pub fn status(ctx: worktree.Context) -> List[byte] ! commit.CommitErrors {
     options.short = false
     options.porcelain = false
     var warnings = List[str]()
-    let snapshot = worktree.scan_with_warnings(ctx, options.untracked != "no", mut warnings)?
+    let snapshot = worktree.scan_report(ctx, options.untracked != "no", mut warnings)?
     for warning in warnings { eprint(warning) }
     worktree.render_status(snapshot, options)?
 }

@@ -551,6 +551,7 @@ fn walk_submodules(
         transition,
         if status || transition then index_time(ctx) else List[int](),
         false,
+        false,
         mut work,
         mut ignores,
         mut warnings,
@@ -581,6 +582,7 @@ fn walk_submodules_observed(
     transition: bool,
     written: List[int],
     refresh_only: bool,
+    discard_body: bool,
     mut work: RefreshWork,
     mut ignores: ignore.Cache,
     mut warnings: List[str],
@@ -1020,7 +1022,7 @@ fn walk_submodules_observed(
                 } else if clean {
                     // A stat-clean entry is its blob, unread whatever its
                     // attributes say, as Git takes it: its id is given above.
-                } else if hashing {
+                } else if hashing || discard_body {
                     if identity_check && kind == 0 {
                         check_path_identity(ctx, file.path, value, mut identity_caches)?
                     }
@@ -1031,13 +1033,16 @@ fn walk_submodules_observed(
                     region one {
                         var prior = List[index.Entry]()
                         if staged >= 0 { (mut prior).push(copy value.entries[staged]) }
-                        let hashed = hash_file(
+                        let hashed = observed_file(
                             ctx,
                             file.path,
                             prior,
                             filemode,
                             symlinks,
                             text_check,
+                            identity_check,
+                            discard_body,
+                            mut total_bytes,
                         ) else |e| match e {
                             invalid_index => { return invalid_index },
                             unmerged => { return unmerged },
@@ -1097,6 +1102,7 @@ fn walk_submodules_observed(
                 }
                 if (text_check || identity_check) &&
                     !hashing &&
+                    !discard_body &&
                     (file.mode == 0o100644 || file.mode == 0o100755) {
                     check_text_content(ctx, file.path, file.data)?
                 }
@@ -1164,6 +1170,32 @@ fn walk_submodules_observed(
         }
     }
     Walk { files: sorted, directories: directories, lookups: lookups, sorted: sorted_counts }
+}
+
+// The report after stash apply still does a full walk, including read errors,
+// content checks and the aggregate bound. It needs no body beyond this file.
+fn observed_file(
+    ctx: Context,
+    path: List[byte],
+    prior: List[index.Entry],
+    filemode: bool,
+    symlinks: bool,
+    text_check: bool,
+    identity_check: bool,
+    discard_body: bool,
+    mut total: int,
+) -> FileState ! WorkErrors {
+    if !discard_body { return hash_file(ctx, path, prior, filemode, symlinks, text_check)? }
+    var file = read_file(ctx, path, prior)?
+    if (text_check || identity_check) && (file.mode == 0o100644 || file.mode == 0o100755) {
+        check_text_content(ctx, path, file.data)?
+    }
+    if file.data.len > 1000000000 - total {
+        return Fatal("limit: more than 1000000000 bytes of file content in the work tree scan")
+    }
+    total += file.data.len
+    file.data = List[byte]()
+    file
 }
 
 /// Positions of files in path order, from keys that order them but for ties
@@ -1551,7 +1583,28 @@ pub fn scan_index_with_warnings(
     mut warnings: List[str],
 ) -> Snapshot ! WorkErrors {
     var work = refresh_work()
-    scan_for_commit(ctx, value, include_untracked, true, [], false, mut work, mut warnings)?
+    scan_for_commit(ctx, value, include_untracked, true, [], false, false, mut work, mut warnings)?
+}
+
+/// The same full walk as scan_with_warnings, but discard each file's body
+/// immediately after checking it. Only for a caller rendering the report.
+pub fn scan_report(
+    ctx: Context,
+    include_untracked: bool,
+    mut warnings: List[str],
+) -> Snapshot ! WorkErrors {
+    var work = refresh_work()
+    scan_for_commit(
+        ctx,
+        read_index(ctx)?,
+        include_untracked,
+        true,
+        [],
+        false,
+        true,
+        mut work,
+        mut warnings,
+    )?
 }
 
 // Only a missing name proves absence. A non-link needs the directory's
@@ -1655,6 +1708,7 @@ fn scan_for_commit(
     with_rows: bool,
     written: List[int],
     refresh_only: bool,
+    discard_body: bool,
     mut work: RefreshWork,
     mut warnings: List[str],
 ) -> Snapshot ! WorkErrors {
@@ -1713,6 +1767,7 @@ fn scan_for_commit(
             false,
             written,
             refresh_only,
+            discard_body,
             mut work,
             mut ignores,
             mut warnings,
@@ -1897,6 +1952,7 @@ fn scan_commit_mode(
             with_rows,
             written,
             refresh_only,
+            false,
             mut work,
             mut warnings,
         )?
@@ -1922,6 +1978,7 @@ fn scan_listed(
             with_rows,
             written,
             refresh_only,
+            false,
             mut work,
             mut warnings,
         )?,
@@ -1990,6 +2047,7 @@ pub fn scan_status_ignoring_observed(
         false,
         false,
         index_time(ctx),
+        false,
         false,
         mut work,
         mut ignores,
