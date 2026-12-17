@@ -30,7 +30,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ('add-scale-test.py', 'diff-scale-test.py', 'hash-scale-test.py', 'helper-failure-test.py',
          'index-scale-test.py', 'large-blob-test.py', 'pull-memory-test.py', 'pull-scale-test.py',
-         'read-scale-test.py', 'speed-measure.py', 'status-scale-test.py', 'summary-scale-test.py')
+         'read-scale-test.py', 'speed-measure.py', 'status-scale-test.py', 'summary-scale-test.py',
+         'walk-memory-test.py')
 LIMIT = 0.05
 
 
