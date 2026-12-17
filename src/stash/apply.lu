@@ -13,14 +13,44 @@ use refs
 use walk
 use worktree
 
-fn entry_at(entries: List[worktree.FlatEntry], path: List[byte]) -> int {
-    for i in 0..entries.len { if worktree_compare(entries[i].path, path) == 0 { return i } }
-    -1
+// Both lists are in byte order. Only paths from the previous index need
+// resetting; a new path keeps the stat and staging from the transition.
+fn restore_index(
+    mut value: index.Index,
+    ours: List[worktree.FlatEntry],
+    merged: List[worktree.FlatEntry],
+    conflicts: List[str],
+    stages: List[index.Entry],
+) -> () ! commit.CommitErrors {
+    var edits = index.replacements(value)?
+    var m = 0
+    for entry in ours {
+        while m < merged.len && worktree_compare(merged[m].path, entry.path) < 0 { m += 1 }
+        if m < merged.len &&
+            worktree_compare(merged[m].path, entry.path) == 0 &&
+            entry.mode == merged[m].mode &&
+            oid.equal(entry.id, merged[m].id) {
+            continue
+        }
+        // The temporary zero-stat entry dies here. On a validation error no
+        // slot has been changed; repeat it outside to retain the diagnostic.
+        var applied = false
+        region one { applied = try_reset(mut edits, mut value, entry) }
+        if !applied { index.put_replacement(mut edits, mut value, zero_stat(entry)?)? }
+    }
+    for path in conflicts { index.omit(mut edits, value, path.bytes())? }
+    for stage in stages { index.put_replacement(mut edits, mut value, stage)? }
+    index.finish_replacements(mut edits, mut value)?
 }
 
-fn same(a: List[worktree.FlatEntry], ai: int, b: List[worktree.FlatEntry], bi: int) -> bool {
-    if ai < 0 || bi < 0 { return ai < 0 && bi < 0 }
-    a[ai].mode == b[bi].mode && oid.equal(a[ai].id, b[bi].id)
+fn try_reset(
+    mut edits: index.Replacements,
+    mut value: index.Index,
+    entry: worktree.FlatEntry,
+) -> bool {
+    let next = zero_stat(entry) else |_| { return false }
+    index.put_replacement(mut edits, mut value, next) else |_| { return false }
+    true
 }
 
 fn flat(files: List[diff.File]) -> List[worktree.FlatEntry] {
@@ -165,18 +195,7 @@ pub fn apply(ctx: worktree.Context, stash: oid.Oid, name: str) -> Outcome ! comm
     defer fs_close(fd) else |_| {}
     fs_write_chunk(fd, "{oid.hex(assembly.root)?}\n".bytes())?
     worktree.transition(ctx, mut tx.value, merged, "merge")?
-    var paths = List[List[byte]]()
-    for entry in ours { (mut paths).push(copy entry.path) }
-    for entry in merged { if entry_at(ours, entry.path) < 0 { (mut paths).push(copy entry.path) } }
-    for path in paths {
-        let o = entry_at(ours, path), m = entry_at(merged, path)
-        if same(ours, o, merged, m) || o < 0 { continue }
-        tx.value = index.replace_entry(tx.value, zero_stat(ours[o])?)?
-    }
-    // Remove each stage-zero path once, then install all recorded stages in
-    // index order. Binary attribute conflicts keep ours in the worktree.
-    for path in conflicts { tx.value = index.remove_path(tx.value, path.bytes())? }
-    for stage in stages { tx.value = index.replace_entry(tx.value, stage)? }
+    restore_index(mut tx.value, ours, merged, conflicts, stages)?
     index.commit(mut tx)?
     Outcome {
         status: if conflicts.len > 0 then 1 else 0,
