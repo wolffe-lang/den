@@ -20,8 +20,8 @@ import time
 SAVED = b'Saved working directory and index state On main: census\n'
 FRAME = re.compile(rb'^den: [|/\\-] Writing objects ([1-9][0-9]*)(?: [1-9][0-9]*s)? *$')
 WRITES = ('add-write-pty', 'stash-push-write-pty', 'commit-all-write-pty')
-ROWS = WRITES + ('add-redirect', 'stash-push-redirect',
-                 'add-quiet-refusal', 'stash-push-quiet')
+ROWS = WRITES + ('add-redirect', 'stash-push-redirect', 'commit-all-redirect',
+                 'add-quiet-refusal', 'stash-push-quiet', 'commit-all-quiet')
 
 
 def body(i, mark):
@@ -176,8 +176,8 @@ def verify(a, row, repo, n, total, receipt):
     assert receipt['exit'] == 0, receipt
     if row.startswith('add-'):
         assert output == b'' and changed(a, repo, ['--cached']) == want and changed(a, repo, []) == []
-    elif row == 'commit-all-write-pty':
-        assert b' 1900 files changed' in output, output[-1000:]
+    elif row.startswith('commit-all-'):
+        assert (output == b'' if row.endswith('-quiet') else b' 1900 files changed' in output), output[-1000:]
         assert changed(a, repo, ['HEAD^', 'HEAD']) == want and changed(a, repo, []) == []
     else:
         assert output == (b'' if row.endswith('-quiet') else SAVED), output
@@ -248,7 +248,9 @@ def main():
     commands = {'add-write-pty': ['add', '-A'], 'stash-push-write-pty': ['stash', 'push', '-m', 'census'],
                 'add-redirect': ['add', '-A'], 'stash-push-redirect': ['stash', 'push', '-m', 'census'],
                 'add-quiet-refusal': ['add', '--quiet', '-A'], 'stash-push-quiet': ['stash', 'push', '--quiet', '-m', 'census'],
-                'commit-all-write-pty': ['commit', '-a', '-m', 'census']}
+                'commit-all-write-pty': ['commit', '-a', '-m', 'census'],
+                'commit-all-redirect': ['commit', '-a', '-m', 'census'],
+                'commit-all-quiet': ['commit', '-a', '--quiet', '-m', 'census']}
     cases = ROWS[:2] if a.smoke else ROWS
     failures, expected = [], []
     for row in cases:
@@ -256,7 +258,7 @@ def main():
         shutil.copytree(template, repo)
         receipt = {}
         try:
-            n = 1900 if row == 'commit-all-write-pty' else edits
+            n = 1900 if row.startswith('commit-all-') else edits
             for i in range(n):
                 (repo / filename(i)).write_bytes(body(i, 'edit'))
             tty = row.endswith('-pty') or row.endswith('-quiet') or row.endswith('-refusal')
