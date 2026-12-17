@@ -5,10 +5,13 @@ use oid
 
 /// Marks refer to the original ordered slots: 0 unchanged or stat only,
 /// 1 a different tree entry, 2 a removal. Never renumber slots during edits.
-pub struct Replacements { marks: List[byte], added: List[Entry] }
+/// dropped names queued insertions removed again: their cache ancestors are
+/// invalidated, as inserting and removing them one at a time would leave them.
+pub struct Replacements { marks: List[byte], added: List[Entry], dropped: List[List[byte]] }
 
-/// Begin a disjoint set of stage-zero replacements, insertions and removals.
-/// Higher stages may be added only in place of a removed or absent path.
+/// Begin a set of stage-zero replacements, insertions and removals, applied
+/// in call order as replace_entry and remove_path would apply them. Higher
+/// stages may be added only in place of a removed or absent path.
 pub fn replacements(value: Index) -> Replacements ! IndexErrors {
     check_version(value.version)?
     validate_entries(value.entries)?
@@ -16,16 +19,46 @@ pub fn replacements(value: Index) -> Replacements ! IndexErrors {
     var marks = List[byte]()
     (mut marks).reserve(value.entries.len)
     for _ in 0..value.entries.len { (mut marks).push(0 as byte) }
-    Replacements { marks: marks, added: [] }
+    Replacements { marks: marks, added: [], dropped: [] }
 }
 
-/// Queue removal of an existing stage-zero path, never resolve higher stages.
+/// Queue removal of a stage-zero path, never resolve higher stages. As with
+/// remove_path, an insertion queued earlier for the path goes too; a queued
+/// conflict stage is refused, as an indexed one is, with nothing changed.
 pub fn omit(mut changes: Replacements, value: Index, path: List[byte]) -> () ! IndexErrors {
     if changes.marks.len != value.entries.len || !valid_path(path) { return invalid_index }
     let at = first_from(value.entries, path)
-    if at == value.entries.len || byte_compare(value.entries[at].path, path) != 0 { return }
-    if stage(value.entries[at]) != 0 { return unmerged }
-    changes.marks[at] = 2 as byte
+    var found = false
+    if at < value.entries.len { found = byte_compare(value.entries[at].path, path) == 0 }
+    // Only a path absent from the table, or already removed, can be queued.
+    var queued = !found
+    if found {
+        if stage(value.entries[at]) != 0 { return unmerged }
+        queued = changes.marks[at] == 2 as byte
+    }
+    if queued { drop_added(mut changes, path)? }
+    if found { changes.marks[at] = 2 as byte }
+}
+
+// A pass over the queue. Rare: neither restore nor stash apply removes a path
+// it queued.
+fn drop_added(mut changes: Replacements, path: List[byte]) -> () ! IndexErrors {
+    var kept = 0
+    for entry in changes.added {
+        if byte_compare(entry.path, path) != 0 {
+            kept += 1
+        } else if stage(entry) != 0 {
+            return unmerged
+        }
+    }
+    if kept == changes.added.len { return }
+    var out = List[Entry]()
+    (mut out).reserve(kept)
+    for entry in changes.added {
+        if byte_compare(entry.path, path) != 0 { (mut out).push(copy entry) }
+    }
+    changes.added = out
+    (mut changes.dropped).push(owned_path(path))
 }
 
 /// Apply one edit. The caller can drop its file and replacement immediately.
@@ -64,14 +97,17 @@ pub fn put_replacement(
 // A cache-tree directory holds a contiguous range of the sorted edits. The
 // removed names are still in the old table when this runs.
 fn edited_tree(nodes: List[CacheNode], changes: Replacements, value: Index) -> List[byte] {
-    var touched = List[List[byte]](), added = List[List[byte]]()
+    var touched = List[List[byte]](), added = List[List[byte]](), gone = List[List[byte]]()
     for i in 0..changes.marks.len {
         if changes.marks[i] != 0 as byte { (mut touched).push(copy value.entries[i].path) }
     }
     for entry in changes.added { (mut added).push(copy entry.path) }
+    for i in byte_order(changes.dropped) { (mut gone).push(copy changes.dropped[i]) }
     var data = List[byte]()
     for node in nodes {
-        if holds_any(touched, node.path) || holds_any(added, node.path) {
+        if holds_any(touched, node.path) ||
+            holds_any(added, node.path) ||
+            holds_any(gone, node.path) {
             append(mut data, cache_record(node.component, -1, node.children, List[byte]()))
         } else {
             append(mut data, node.raw)
@@ -84,7 +120,8 @@ fn edited_tree(nodes: List[CacheNode], changes: Replacements, value: Index) -> L
 /// verbatim: neither restore nor stash resolves an unmerged index entry.
 pub fn finish_replacements(mut changes: Replacements, mut value: Index) -> () ! IndexErrors {
     if changes.marks.len != value.entries.len { return invalid_index }
-    var structural = changes.added.len > 0, touched = structural
+    var structural = changes.added.len > 0
+    var touched = structural || changes.dropped.len > 0
     for mark in changes.marks {
         if mark != 0 as byte { touched = true }
         if mark == 2 as byte { structural = true }
