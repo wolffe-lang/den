@@ -1,0 +1,79 @@
+//! member: false
+
+use index
+use object
+use worktree
+
+fn entry(path: str, flags: int) -> index.Entry ! worktree.WorkErrors {
+    index.Entry {
+        path: path.bytes(),
+        stat: [0, 0, 0, 0, 0, 0, 0o100644, 0, 0, 0],
+        id: object.identify("blob", [])?,
+        flags: flags,
+        extended: 0,
+    }
+}
+
+fn selection() -> () ! worktree.WorkErrors {
+    var comparisons = 0
+    assert(worktree.tracked_candidates_counted([], [], mut comparisons).len == 0)
+    assert(comparisons == 0)
+    var skip = entry("d/skip", 0x4000)?
+    skip.extended = 0x4000
+    var intent = entry("d/intent", 0x4000)?
+    intent.extended = 0x2000
+    var raw = entry("z", 0)?
+    raw.path = [255 as byte]
+    // The first stage of d/a is excluded. The first and third of d/b
+    // are eligible, with an excluded stage between them.
+    var value = index.empty(3)?
+    value.entries = [
+        entry("d-", 0)?,
+        entry("d/a", 0x9000)?,
+        entry("d/a", 0x2000)?,
+        entry("d/a", 0x3000)?,
+        entry("d/b", 0x1000)?,
+        entry("d/b", 0xa000)?,
+        entry("d/b", 0x3000)?,
+        entry("d/ignored", 0x8000)?,
+        intent,
+        skip,
+        raw,
+    ]
+    let _ = index.serialize(value)?
+    let paths = ["d/a".bytes(), "d".bytes(), "d/a".bytes()]
+    let chosen = worktree.tracked_candidates_counted(value.entries, paths, mut comparisons)
+    assert(chosen.len == 3)
+    assert((str_from_utf8(chosen[0]) else "") == "d/a")
+    assert((str_from_utf8(chosen[1]) else "") == "d/b")
+    assert((str_from_utf8(chosen[2]) else "") == "d/intent")
+    let all = worktree.tracked_candidates_counted(value.entries, [], mut comparisons)
+    assert(all.len == 5)
+    assert((str_from_utf8(all[0]) else "") == "d-")
+    assert(all[4].len == 1 && all[4][0] == 255 as byte)
+}
+
+fn wide(n: int) -> bool ! worktree.WorkErrors {
+    var entries = List[index.Entry]()
+    var item = entry("f", 0)?
+    for i in 0..n {
+        item.path = "f{100000 + i}".bytes()
+        (mut entries).push(copy item)
+    }
+    var comparisons = 0
+    let chosen = worktree.tracked_candidates_counted(entries, [], mut comparisons)
+    assert(chosen.len == n)
+    for i in 0..n { assert((str_from_utf8(chosen[i]) else "") == "f{100000 + i}") }
+    let expected = n - 1
+    let result = if comparisons == expected then "PASS" else "FAIL"
+    print("{result} add-tracked-work-{n} comparisons={comparisons} expected={expected}")
+    comparisons == expected
+}
+
+fn main() -> int ! worktree.WorkErrors {
+    selection()?
+    print("PASS add-tracked-selection")
+    let half = wide(25000)?
+    let full = wide(50000)?
+    if half && full then 0 else 1
+}

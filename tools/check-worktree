@@ -10,6 +10,9 @@ for tier in native release; do
     mkdir -p "target/$tier"
     "$WOLF" build $flag --deny-warnings src/worktree_test.lu -o "target/$tier/worktree-test"
     "target/$tier/worktree-test"
+    # Tracked add candidates: stage filtering, order and duplicate comparisons.
+    "$WOLF" build $flag --deny-warnings src/add_candidates_test.lu -o "target/$tier/add-candidates-test"
+    "target/$tier/add-candidates-test"
     "$WOLF" build $flag --deny-warnings probes/worktree-client/main.lu -o "target/$tier/worktree-client"
     fixture=$(mktemp -d "$DEN_ROOT/target/worktree-$tier.XXXXXX")
     rmdir "$fixture"

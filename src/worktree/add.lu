@@ -140,6 +140,27 @@ pub fn stage_entry(value: index.Index, entry: index.Entry) -> index.Index ! Work
     index.invalidate_tree(result, entry.path)?
 }
 
+/// The tracked part of add's candidate list, in validated index order.
+/// Count path comparisons for duplicate stages, not pathspec matches.
+pub fn tracked_candidates_counted(
+    entries: List[index.Entry],
+    paths: List[List[byte]],
+    mut comparisons: int,
+) -> List[List[byte]] {
+    var candidates = List[List[byte]]()
+    for entry in entries {
+        if !selected(entry.path, paths) { continue }
+        if entry.extended & 0x4000 != 0 || entry.flags & 0x8000 != 0 { continue }
+        var already = false
+        for path in candidates {
+            comparisons += 1
+            if compare(path, entry.path) == 0 { already = true }
+        }
+        if !already { (mut candidates).push(copy entry.path) }
+    }
+    candidates
+}
+
 /// Stage into an owned, already-locked index value. Caller owns begin/commit;
 /// no lock is acquired here. All pathspec/ignore checks precede object writes.
 /// Empty paths selects all only with all/update; otherwise it changes nothing.
@@ -285,14 +306,8 @@ pub fn stage_paths_observed(
     if raised == 3 { return Fatal(error_payload) }
     if raised == 4 { return Failure(error_payload) }
     supported_attributes(ctx, walked.files)?
-    var candidates = List[List[byte]]()
-    for entry in current.entries {
-        if !selected(entry.path, paths) { continue }
-        if entry.extended & 0x4000 != 0 || entry.flags & 0x8000 != 0 { continue }
-        var already = false
-        for path in candidates { if compare(path, entry.path) == 0 { already = true } }
-        if !already { (mut candidates).push(copy entry.path) }
-    }
+    var comparisons = 0
+    var candidates = tracked_candidates_counted(current.entries, paths, mut comparisons)
     var ignored = List[List[byte]]()
     if !options.force && !options.update {
         for path in paths {
