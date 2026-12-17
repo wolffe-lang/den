@@ -816,7 +816,7 @@ fn cache_keep(mut c: Cache, pack_no: int, offset: int, body: Body) {
     for b in body.data { (mut c.data[slot]).push(b) }
 }
 
-fn index_paths(dir: str, mut out: List[str]) -> () ! PackErrors {
+fn index_paths(dir: str, mut out: List[str], mut incomplete: bool) -> () ! PackErrors {
     let entries = fs.entries(dir) else |e| match e {
         not_found => { return },
         denied => { return denied },
@@ -825,28 +825,41 @@ fn index_paths(dir: str, mut out: List[str]) -> () ! PackErrors {
     // fs.entries still materializes the directory. This separate guard stays
     // until the standard library provides a bounded directory iterator.
     if entries.len > 8192 { return Unsupported("limit: more than 8192 entries in objects/pack") }
+    var packs = 0
     for entry in entries {
         let name = str_from_utf8(entry.name) else |_| { return Unsupported("non-UTF-8 pack path") }
         if name == "multi-pack-index" || name == "multi-pack-index.d" {
             return Unsupported("multi-pack-index")
         }
         if name.ends_with(".bitmap") { return Unsupported("pack bitmap") }
-        if name.starts_with("pack-") &&
-            name.ends_with(".pack") &&
-            !fs.exists("{dir}/{name[0..name.len - 5]}.idx") {
-            return Unsupported("pack missing index")
+        if name.starts_with("pack-") && name.ends_with(".pack") {
+            packs += 1
+            let path = "{dir}/{name[0..name.len - 5]}.idx"
+            if !fs.exists(path) {
+                // Only an absent companion of a regular pack is a publication
+                // window. A dangling symlink or an IO error is not absence.
+                if entry.kind != 0 { return Unsupported("pack missing index") }
+                let info = fs_lstat(path) else |e| match e {
+                    not_found => { incomplete = true; continue },
+                    denied => { return denied },
+                    io => { return io },
+                }
+                if info[0] != 0 { return Unsupported("pack index file type") }
+            }
         }
         if name.starts_with("pack-") && name.ends_with(".idx") {
             if entry.kind != 0 { return Unsupported("pack index file type") }
             (mut out).push(copy "{dir}/{name}")
         }
     }
+    // The index may have appeared after entries() but before the stat.
+    if packs > out.len { incomplete = true }
 }
 
-fn indexes(gitdir: str) -> List[str] ! PackErrors {
-    var out = List[str](), payload = "", failed = false
+fn list_once(gitdir: str) -> (List[str], bool) ! PackErrors {
+    var out = List[str](), payload = "", failed = false, incomplete = false
     region listing {
-        index_paths("{gitdir}/objects/pack", mut out) else |e| match e {
+        index_paths("{gitdir}/objects/pack", mut out, mut incomplete) else |e| match e {
             Unsupported(message) => { payload = message; failed = true },
             not_found => { return not_found },
             denied => { return denied },
@@ -854,7 +867,22 @@ fn indexes(gitdir: str) -> List[str] ! PackErrors {
         }
     }
     if failed { return Unsupported(payload) }
-    out
+    (out, incomplete)
+}
+
+// A pack is published before its index. Retry a split listing once, then
+// search the indexed objects. A miss cannot prove absence in this state.
+fn searchable(gitdir: str) -> (List[str], bool) ! PackErrors {
+    let (listed, incomplete) = list_once(gitdir)?
+    if incomplete { return list_once(gitdir)? }
+    (listed, false)
+}
+
+// Inventory and housekeeping still require every companion.
+fn indexes(gitdir: str) -> List[str] ! PackErrors {
+    let (listed, incomplete) = searchable(gitdir)?
+    if incomplete { return Unsupported("pack missing index") }
+    listed
 }
 
 /// Full-width lookup. Loose precedence is the caller's responsibility.
@@ -862,7 +890,8 @@ pub fn read_object(gitdir: str, name: str, cap: int) -> Body ! PackErrors {
     // A read's diagnostic is built in candidate: it is copied out and raised
     // once the region is freed.
     var error_payload = "", failed = false
-    for path in indexes(gitdir)? {
+    let (listed, incomplete) = searchable(gitdir)?
+    for path in listed {
         // Per-pack scratch is reclaimed; the returned body is explicitly owned.
         var result = Body { kind: "", data: List[byte]() }, found = false
         region candidate {
@@ -917,6 +946,7 @@ pub fn read_object(gitdir: str, name: str, cap: int) -> Body ! PackErrors {
         }
     }
     if failed { return Unsupported(error_payload) }
+    if incomplete { return Unsupported("pack missing index") }
     not_found
 }
 
@@ -925,7 +955,8 @@ pub fn read_object(gitdir: str, name: str, cap: int) -> Body ! PackErrors {
 /// object).
 pub fn packed_count(gitdir: str) -> int ! PackErrors {
     var total = 0
-    for path in indexes(gitdir)? {
+    let (listed, _) = searchable(gitdir)?
+    for path in listed {
         let fd = fs_open(path)?
         defer fs_close(fd) else |_| {}
         let head = range_bytes(fd, 0, 1032)?
@@ -958,7 +989,8 @@ pub fn prefix_counted(gitdir: str, prefix: str) -> Prefixed ! PackErrors {
     var out = List[str]()
     var examined = 0
     let key = padded_key(prefix)
-    for path in indexes(gitdir)? {
+    let (listed, _) = searchable(gitdir)?
+    for path in listed {
         region candidate {
             let index = load_read_index(path)?
             let fd = open_pack("{path[0..path.len - 4]}.pack")?
@@ -1026,6 +1058,8 @@ pub struct Session {
     indexes: List[Index],
     ends: List[int],
     loaded: bool,
+    // A pack without an index when this snapshot was loaded.
+    incomplete: bool,
     cache: Cache,
     windows: IndexWindows,
     // The packs in the order batch reads try them (session_cached,
@@ -1053,6 +1087,7 @@ pub fn session(gitdir: str) -> Session {
         indexes: List[Index](),
         ends: List[int](),
         loaded: false,
+        incomplete: false,
         cache: base_cache(),
         windows: batch_windows(),
         order: List[int](),
@@ -1091,7 +1126,8 @@ fn hold_index(mut s: Session, i: int) -> () ! PackErrors {
 }
 
 fn load_session(mut s: Session) -> () ! PackErrors {
-    for path in indexes(s.gitdir)? {
+    let (listed, incomplete) = searchable(s.gitdir)?
+    for path in listed {
         var index = load_read_index(path)?
         index.number = s.indexes.len + 1
         let fd = open_pack("{path[0..path.len - 4]}.pack")?
@@ -1109,6 +1145,7 @@ fn load_session(mut s: Session) -> () ! PackErrors {
         (mut s.order).push(s.indexes.len - 1)
         (mut s.mine).push(false)
     }
+    s.incomplete = incomplete
     s.loaded = true
 }
 
@@ -1181,6 +1218,7 @@ pub fn session_peek(s: Session, name: str, cap: int) -> Body ! PackErrors {
         return result
     }
     if failed { return Unsupported(error_payload) }
+    if s.incomplete { return Unsupported("pack missing index") }
     not_found
 }
 
@@ -1249,6 +1287,7 @@ pub fn session_cached(mut s: Session, name: str, cap: int) -> Body ! PackErrors 
         return result
     }
     if failed { return Unsupported(error_payload) }
+    if s.incomplete { return Unsupported("pack missing index") }
     not_found
 }
 
@@ -1275,6 +1314,7 @@ pub fn session_kind(s: Session, name: str) -> str ! PackErrors {
         }
         return kind_label(code)
     }
+    if s.incomplete { return Unsupported("pack missing index") }
     not_found
 }
 
@@ -1291,6 +1331,7 @@ pub fn session_holds_counted(s: Session, name: str, mut reads: int) -> bool ! Pa
     for index in s.indexes {
         if slot_named_counted(index, name, mut reads)? >= 0 { return true }
     }
+    if s.incomplete { return Unsupported("pack missing index") }
     false
 }
 
@@ -1318,6 +1359,7 @@ pub fn session_contains_bytes(mut s: Session, raw: List[byte]) -> bool ! PackErr
             return true
         }
     }
+    if s.incomplete { return Unsupported("pack missing index") }
     false
 }
 
@@ -1331,6 +1373,7 @@ pub fn unloaded(gitdir: str) -> Session {
         indexes: List[Index](),
         ends: List[int](),
         loaded: false,
+        incomplete: false,
         cache: no_cache(),
         windows: batch_windows(),
         order: List[int](),
@@ -1435,8 +1478,8 @@ fn read_slot(s: Session, i: int, slot: int) -> Body ! PackErrors {
 /// the loaded indexes holds while objects/pack lists a pack the session has
 /// not loaded (one written since), is answered by read_object itself, every
 /// error included. A name absent from every listed pack, while objects/pack
-/// lists exactly the loaded packs, is not_found, as read_object answers it,
-/// without parsing an index again.
+/// lists exactly the loaded packs, is not_found for a complete listing or
+/// a missing-index error otherwise, without parsing an index again.
 pub fn session_find(s: Session, name: str, cap: int) -> Body ! PackErrors {
     if !s.loaded { return read_object(s.gitdir, name, cap)? }
     for i in 0..s.paths.len {
@@ -1449,13 +1492,14 @@ pub fn session_find(s: Session, name: str, cap: int) -> Body ! PackErrors {
         return body
     }
     if !same_listing(s)? { return read_object(s.gitdir, name, cap)? }
+    if s.incomplete { return Unsupported("pack missing index") }
     not_found
 }
 
 /// Whether objects/pack lists exactly the packs s loaded, in the same order.
 fn same_listing(s: Session) -> bool ! PackErrors {
-    let listed = indexes(s.gitdir)?
-    if listed.len != s.paths.len { return false }
+    let (listed, incomplete) = searchable(s.gitdir)?
+    if incomplete != s.incomplete || listed.len != s.paths.len { return false }
     for i in 0..listed.len { if listed[i] != s.paths[i] { return false } }
     true
 }
@@ -1546,5 +1590,6 @@ pub fn session_read(mut s: Session, name: str, cap: int) -> Body ! PackErrors {
         return result
     }
     if failed { return Unsupported(error_payload) }
+    if s.incomplete { return Unsupported("pack missing index") }
     not_found
 }
