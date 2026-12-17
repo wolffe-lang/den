@@ -247,7 +247,7 @@ def verify(a, row, repo, n, total, receipt):
     if row.startswith('add-'):
         assert output == b'' and changed(a, repo, ['--cached']) == want and changed(a, repo, []) == []
     elif row.startswith('commit-all-'):
-        assert (output == b'' if row.endswith('-quiet') else b' 1900 files changed' in output), output[-1000:]
+        assert (output == b'' if row.endswith('-quiet') else f' {n} files changed'.encode() in output), output[-1000:]
         assert changed(a, repo, ['HEAD^', 'HEAD']) == want and changed(a, repo, []) == []
     else:
         assert output == (b'' if row.endswith('-quiet') else SAVED), output
@@ -305,11 +305,23 @@ def main():
     p.add_argument('--work', type=Path)
     p.add_argument('--result', type=Path)
     p.add_argument('--timeout', type=int, default=120)
+    p.add_argument('--rows', help='comma-separated subset of the rows, run in their usual order')
+    p.add_argument('--files', type=int, help='tracked files in the fixture')
+    p.add_argument('--edits', type=int, help='files edited before each row')
+    p.add_argument('--label', default='', help='names this run in its summary lines')
     a = p.parse_args()
     if a.self_test:
         self_test()
         return 0
     files, edits = (305, 150) if a.smoke else (50000, 4096)
+    files, edits = a.files or files, a.edits or edits
+    assert 0 < edits <= files, (files, edits)
+    cases = ROWS[:2] if a.smoke else ROWS
+    if a.rows:
+        chosen = a.rows.split(',')
+        assert len(set(chosen)) == len(chosen) and set(chosen) <= set(cases), (chosen, cases)
+        cases = tuple(row for row in cases if row in chosen)
+    suffix = f' at {a.label}' if a.label else ''
     template = setup(a, files)
     commands = {'add-write-pty': ['add', '-A'], 'stash-push-write-pty': ['stash', 'push', '-m', 'census'],
                 'add-redirect': ['add', '-A'], 'stash-push-redirect': ['stash', 'push', '-m', 'census'],
@@ -317,14 +329,13 @@ def main():
                 'commit-all-write-pty': ['commit', '-a', '-m', 'census'],
                 'commit-all-redirect': ['commit', '-a', '-m', 'census'],
                 'commit-all-quiet': ['commit', '-a', '--quiet', '-m', 'census']}
-    cases = ROWS[:2] if a.smoke else ROWS
     failures, expected = [], []
     for row in cases:
         repo = a.work / row
         shutil.copytree(template, repo)
         receipt = {}
         try:
-            n = 1900 if row.startswith('commit-all-') else edits
+            n = min(1900, edits) if row.startswith('commit-all-') else edits
             for i in range(n):
                 (repo / filename(i)).write_bytes(body(i, 'edit'))
             tty = row.endswith('-pty') or row.endswith('-quiet') or row.endswith('-refusal')
@@ -348,7 +359,7 @@ def main():
                     reset, erase, last = reset_boundary(receipt, marks)
                     receipt['reset_boundary'] = dict(reset_s=reset, erase_s=erase, last_frame_s=last)
                     print(f'CLOCK {row} last-frame={last:.3f}s erase={erase:.3f}s reset-begin={reset:.3f}s', flush=True)
-                    print('PASS stash writes clear at reset entry', flush=True)
+                    print(f'PASS stash writes clear at reset entry{suffix}', flush=True)
                 for name, seconds in spans:
                     print(f'SPAN {row} {name} {seconds:.6f}s', flush=True)
             receipt.update(row=row, edits=n, files=files, verdict=tag or 'pass')
@@ -367,10 +378,12 @@ def main():
             (a.result / (row + '.json')).write_text(json.dumps(receipt) + '\n')
             shutil.rmtree(repo)
     assert {p.stem for p in a.result.glob('*.json')} == set(cases)
-    print(f'CASES {len(cases)} expected-red={len(expected)} failed={len(failures)}', flush=True)
+    print(f'CASES {len(cases)} expected-red={len(expected)} failed={len(failures)}{suffix}', flush=True)
     if failures:
         return 1
-    return int(not (a.smoke or a.expect == 'green' or tuple(expected) == WRITES))
+    # A red run must miss the line in every chosen write row, and choose one.
+    writes = tuple(row for row in cases if row in WRITES)
+    return int(not (a.smoke or a.expect == 'green' or writes and tuple(expected) == writes))
 
 
 if __name__ == '__main__':
