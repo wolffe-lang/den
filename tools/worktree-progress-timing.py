@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Add a handful of phase timestamps to a private test snapshot, never the shipped program."""
+"""Add a handful of phase timestamps to a private test snapshot, never the shipped program.
+
+Each mark is `name monotonic_ns wall_ms`. The monotonic reading counts from an
+anchor private to the process, so it only measures spans inside the child. The
+wall clock is the one reading the test runner shares with the child; it places
+a mark on the runner's own receipt timeline."""
 from pathlib import Path
 import re
 import sys
@@ -8,7 +13,8 @@ MARK = '''
 fn progress_fixture_mark(name: str) {
     let path = env_get("DEN_TEST_PROGRESS_TIMING") else |_| { return }
     let now = time.monotonic_ns()
-    fs.append_text(path, "{name} {now}\\n") else |_| {}
+    let wall = time.unix_ms()
+    fs.append_text(path, "{name} {now} {wall}\\n") else |_| {}
 }
 '''
 

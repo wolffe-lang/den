@@ -22,6 +22,11 @@ FRAME = re.compile(rb'^den: [|/\\-] Writing objects ([1-9][0-9]*)(?: [1-9][0-9]*
 WRITES = ('add-write-pty', 'stash-push-write-pty', 'commit-all-write-pty')
 ROWS = WRITES + ('add-redirect', 'stash-push-redirect', 'commit-all-redirect',
                  'add-quiet-refusal', 'stash-push-quiet', 'commit-all-quiet')
+# Wall and monotonic spans may differ by the wall clock's 1 ms floor and
+# frequency correction; a larger difference means one clock stepped.
+CLOCK_SLACK = .005
+# A PTY read is an upper bound on emission: receipt scheduling jitter.
+RESET_JITTER = .075
 
 
 def body(i, mark):
@@ -91,6 +96,69 @@ def self_test():
     assert reader.frames == [(.25, 1, True), (.35, 99, True), (1.101, 101, True)], reader.frames
     assert reader.erases == [1.101]
     print('PASS worktree progress receipt parser')
+    # The child's monotonic anchor is its own: 7 s here is 5 s after spawn.
+    spawn = 1700000000 * 10**9
+    receipt = dict(started_wall_ns=spawn, elapsed=6.0, frames=[(4.9, 10, True)], erases=[4.95])
+    marks = [('stash-ref-begin', 6900000000, 1700000004900), ('stash-reset-begin', 7000000000, 1700000005000)]
+    assert abs(align(receipt, marks[1][2]) - 5.0) < 1e-9
+    agree(marks)
+    window(receipt, marks)
+    assert reset_boundary(receipt, marks) == (5.0, 4.95, 4.9)
+    refused('stale write line at reset', reset_boundary, dict(receipt, erases=[5.2]), marks)
+    refused('mark outside the child', window, receipt, marks + [('late', 8000000000, 1700000016000)])
+    refused('clocks disagree', agree, marks + [('stepped', 7100000000, 1700000006100)])
+    print('PASS clock alignment self-test refuses three planted faults')
+
+
+def refused(reason, check, *args):
+    try:
+        check(*args)
+    except AssertionError as exc:
+        assert exc.args and exc.args[0][0] == reason, (reason, exc)
+        return
+    raise AssertionError(('planted fault passed', reason))
+
+
+def read_marks(path):
+    """Each line is `phase monotonic_ns wall_ms` from the child."""
+    marks = []
+    for line in path.read_text().splitlines():
+        phase, mono, wall = line.split()
+        marks.append((phase, int(mono), int(wall)))
+    return marks
+
+
+def agree(marks):
+    """The child's two clocks measure the same spans, or neither is evidence."""
+    for (_, mono0, wall0), (_, mono1, wall1) in zip(marks, marks[1:]):
+        assert mono1 >= mono0, ('monotonic clock went back', marks)
+        assert abs((wall1 - wall0) / 1e3 - (mono1 - mono0) / 1e9) <= CLOCK_SLACK, ('clocks disagree', marks)
+
+
+def align(receipt, wall_ms):
+    """A child's wall reading in seconds after spawn, on the receipt timeline."""
+    return (wall_ms * 1000000 - receipt['started_wall_ns']) / 1e9
+
+
+def window(receipt, marks):
+    """Every mark was taken while the child ran."""
+    for name, _, wall in marks:
+        at = align(receipt, wall)
+        assert -CLOCK_SLACK <= at <= receipt['elapsed'] + CLOCK_SLACK, (
+            'mark outside the child', name, at, receipt['elapsed'])
+
+
+def reset_boundary(receipt, marks):
+    """The last repaint and its erase both arrive before the reset starts."""
+    begins = [wall for name, _, wall in marks if name == 'stash-reset-begin']
+    assert len(begins) == 1, ('one stash reset', marks)
+    reset = align(receipt, begins[0])
+    frames, erases = receipt['frames'], receipt['erases']
+    assert frames and erases, ('no write line to clear', receipt)
+    # Allow receipt jitter, not a stale frame throughout reset.
+    assert frames[-1][0] <= erases[-1] <= reset + RESET_JITTER, (
+        'stale write line at reset', reset, erases[-1], frames[-1][0])
+    return reset, erases[-1], frames[-1][0]
 
 
 def capture(a, repo, cmd, tty):
@@ -104,6 +172,8 @@ def capture(a, repo, cmd, tty):
         assert os.isatty(slave)
         assert struct.unpack('HHHH', fcntl.ioctl(slave, termios.TIOCGWINSZ, b'\0' * 8))[:2] == (24, 80)
     start = time.monotonic()
+    # The one clock shared with the child's marks; receipts stay monotonic.
+    started_wall_ns = time.time_ns()
     child = subprocess.Popen([a.den, *cmd], cwd=repo, env=a.env, stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=slave if tty else subprocess.PIPE)
     if tty:
@@ -156,7 +226,7 @@ def capture(a, repo, cmd, tty):
             os.close(master)
     return dict(exit=status, pty=tty, elapsed=time.monotonic() - start, cpu_s=cpu, maxrss=peak,
                 maxrss_unit='KiB' if sys.platform == 'linux' else 'bytes', frames=reader.frames,
-                started_s=start, erases=reader.erases,
+                started_s=start, started_wall_ns=started_wall_ns, erases=reader.erases,
                 stdout=bytes(outputs[1]).hex(), stderr=bytes(outputs[2]).hex())
 
 
@@ -197,14 +267,10 @@ def verify(a, row, repo, n, total, receipt):
     assert not errors.rstrip(b'\r').rsplit(b'\r', 1)[-1].strip(b' '), errors
 
 
-def timed_spans(path, row):
-    marks = []
-    for line in path.read_text().splitlines():
-        phase, timestamp = line.split()
-        marks.append((phase, int(timestamp)))
+def timed_spans(marks, row):
     assert len(marks) >= 7 and all(b[1] >= a[1] for a, b in zip(marks, marks[1:])), marks
     opens, spans = {}, []
-    for phase, stamp in marks:
+    for phase, stamp, _ in marks:
         if phase.endswith('-begin'):
             stem = phase.removesuffix('-begin')
             assert stem not in opens, marks
@@ -271,15 +337,17 @@ def main():
             receipt = capture(a, repo, commands[row], tty)
             tag = verify(a, row, repo, n, files, receipt)
             if traced:
-                spans = timed_spans(trace, row)
+                marks = read_marks(trace)
+                agree(marks)
+                window(receipt, marks)
+                spans = timed_spans(marks, row)
                 receipt['spans_seconds'] = spans
+                print(f'CLOCK {row} marks={len(marks)} first={align(receipt, marks[0][2]):.3f}s '
+                      f'last={align(receipt, marks[-1][2]):.3f}s elapsed={receipt["elapsed"]:.3f}s', flush=True)
                 if a.expect == 'green' and not a.smoke and row == 'stash-push-write-pty':
-                    marks = dict(line.split() for line in trace.read_text().splitlines())
-                    reset = int(marks['stash-reset-begin']) / 1e9 - receipt['started_s']
-                    assert receipt['erases'], receipt
-                    # A PTY read is an upper bound on emission. Allow receipt
-                    # scheduling jitter, not a stale frame throughout reset.
-                    assert receipt['frames'][-1][0] <= receipt['erases'][-1] <= reset + .075, (reset, receipt)
+                    reset, erase, last = reset_boundary(receipt, marks)
+                    receipt['reset_boundary'] = dict(reset_s=reset, erase_s=erase, last_frame_s=last)
+                    print(f'CLOCK {row} last-frame={last:.3f}s erase={erase:.3f}s reset-begin={reset:.3f}s', flush=True)
                     print('PASS stash writes clear at reset entry', flush=True)
                 for name, seconds in spans:
                     print(f'SPAN {row} {name} {seconds:.6f}s', flush=True)
