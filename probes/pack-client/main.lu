@@ -161,7 +161,27 @@ fn inspect_work(args: List[str]) -> () ! object.StoreErrors {
     )
 }
 
+// Ordinary lookups may use the intact pairs next to a pack awaiting its
+// index. Neither a write probe nor an inventory may assume a complete store.
+fn orphan(args: List[str]) -> () ! object.StoreErrors {
+    if args.len != 4 { return invalid }
+    let dir = args[1], name = args[2], missing = args[3]
+    var s = pack.session_open(dir)?
+    defer pack.session_release(mut s)
+    let count = pack.packed_count(dir)?
+    let a = pack.session_peek(s, name, 1000)?
+    let b = pack.session_cached(mut s, name, 1000)?
+    let c = pack.session_read(mut s, name, 1000)?
+    let kind = pack.session_kind(s, name)?
+    let present = pack.session_contains(mut s, name)?
+    print("{count} {kind} {present} {a.data.len} {b.data.len} {c.data.len}")
+    let _ = pack.session_contains(mut s, missing) else |e| { print("probe {e}"); false }
+    let _ = pack.session_find(s, missing, 1000) else |e| { print("find {e}"); copy a }
+    let _ = pack.paths(dir) else |e| { print("inventory {e}"); List[str]() }
+}
+
 fn run(args: List[str]) -> () ! object.StoreErrors {
+    if args.len > 0 && args[0] == "--orphan" { return orphan(args)? }
     if args.len > 0 && args[0] == "--inspect-work" { return inspect_work(args)? }
     if args.len > 0 && args[0] == "--session" { return session(args)? }
     if args.len > 0 && args[0] == "--opened" { return opened(args)? }
