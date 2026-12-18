@@ -42,7 +42,8 @@ fn publish(
         owned("{message}\n"),
     )?
     let id = object.write_object(ctx.repo, "commit", data)?
-    refs.update(
+    // The notes commit this command wrote: durable already (write_object).
+    refs.update_secured(
         ctx.repo,
         value.reference,
         value.tip,

@@ -393,7 +393,8 @@ pub fn publish(ctx: worktree.Context, entry: Snapshot) -> () ! commit.CommitErro
     let text = str_from_utf8(entry.message) else |_| {
         return Unsupported("stash non-UTF-8 message")
     }
-    refs.update(
+    // The stash commit this command wrote: durable already (write_object).
+    refs.update_secured(
         ctx.repo,
         "refs/stash",
         current,
