@@ -486,6 +486,9 @@ pub fn resolve(repo: repository.Repo, name: str) -> oid.Oid ! StoreErrors {
 /// Install complete immutable bytes using exclusive temp + fsync + hard link.
 /// link is atomic no-replace; unlike rename it cannot clobber another writer.
 /// A preexisting object must validate to the same oid. No environment failpoints.
+/// The id is returned only once the object is durably findable: a new object
+/// after its directory syncs, one found stored (another writer's, perhaps not
+/// yet synced) after repository.secure.
 pub fn write_object(repo: repository.Repo, kind: str, data: List[byte]) -> oid.Oid ! StoreErrors {
     write_injected(repo, kind, data, "")?
 }
@@ -495,11 +498,24 @@ pub fn write_object(repo: repository.Repo, kind: str, data: List[byte]) -> oid.O
 /// write_object's own check parsed every pack's index for every object. An
 /// object already stored under its name is only checked to exist, as Git
 /// checks one it would write: its stored bytes are not read or compared
-/// (contract 23; stored_for_write holds that one choice).
+/// (contract 23; stored_for_write holds that one choice). Its writer may not
+/// have synced its name yet, so it is secured (secure_with) before its id is
+/// returned, as write_object secures one it finds.
 pub fn write_loaded(mut r: Reader, kind: str, data: List[byte]) -> oid.Oid ! StoreErrors {
     let id = identify(kind, data)?
-    if stored_for_write(mut r, id)? { return id }
+    if stored_for_write(mut r, id)? {
+        secure_with(r, [copy id])?
+        return id
+    }
     write_injected(r.repo, kind, data, "")?
+}
+
+/// repository.secure through this reader's pack session: the named objects'
+/// files, their directories and objects/ synced, before a caller writes a
+/// record that names them.
+pub fn secure_with(r: Reader, ids: List[oid.Oid]) -> () ! StoreErrors {
+    if ids.len == 0 { return }
+    repository.secure_packs(r.repo.gitdir, r.packs, ids, "")?
 }
 
 /// Whether a writer may take the object of this name as stored already. Git
@@ -594,10 +610,14 @@ pub fn write_injected(
     if outcome == 3 {
         let existing = read_object(repo, id, data.len)?
         if !same_object(existing, kind, data) { return bad_oid }
+        repository.secure(repo, [copy id])?
         return id
     }
     if outcome == 1 { return bad_oid }
-    if outcome == 0 { return id }
+    if outcome == 0 {
+        repository.secure(repo, [copy id])?
+        return id
+    }
     let dir = fs.parent(destination) else |_| { return invalid }
     let root = "{checked.gitdir}/objects"
     let original = fs_lstat(root)?
@@ -637,8 +657,12 @@ pub fn write_injected(
         fs_close(file.fd)?
         closed = true
         if fail == "install" { return io }
+        var raced = false
         fs.link(temp, destination) else |e| match e {
-            exists => { let _ = read_object(checked, id, data.len)? },
+            exists => {
+                let _ = read_object(checked, id, data.len)?
+                raced = true
+            },
             not_found => { return not_found },
             denied => { return denied },
             cross_device => { return cross_device },
@@ -651,6 +675,8 @@ pub fn write_injected(
         if fail == "directory-sync" { return io }
         fs.sync_dir(dir)?
         fs.sync_dir("{checked.gitdir}/objects")?
+        // Another writer linked it first: its bytes are its writer's.
+        if raced { repository.secure(checked, [copy id])? }
         return id
     }
     exists
