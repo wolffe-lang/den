@@ -1,0 +1,27 @@
+#!/bin/sh
+# Publication order (tools/durable-order-test.py): before den writes a record that
+# names an object, that object's bytes, its directory and objects/ are synced.
+# Linux only: the event log is a preloaded library (tools/publish-order.c). Uses
+# the den binaries tools/build has made.
+set -eu
+DEN_ROOT=$(cd "$(dirname "$0")/.." && pwd)
+export DEN_ROOT
+cd "$DEN_ROOT"
+case "$(uname -s)" in
+Linux) ;;
+*)
+    echo "check-durable: Linux only (LD_PRELOAD event log); refused on $(uname -s)" >&2
+    exit 1
+    ;;
+esac
+mkdir -p target
+cc -shared -fPIC -O2 -Wall -o target/publish-order.so tools/publish-order.c -ldl
+tools/env python3 -I tools/durable-order-test.py --self-test --library target/publish-order.so
+for tier in native release; do
+    if [ ! -x "target/$tier/den" ]; then
+        echo "check-durable: no target/$tier/den; run tools/build first" >&2
+        exit 1
+    fi
+    tools/env python3 -I tools/durable-order-test.py --tier "$tier" --library target/publish-order.so
+done
+echo 'durable: publication order on native and release, refused syncs and the held window; zero skips'
