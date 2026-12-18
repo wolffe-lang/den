@@ -452,6 +452,11 @@ fn commit_tree(args: List[str]) -> int ! Errors {
         encoding,
         message,
     )?
+    // The commit names its tree and parents, given by name: secured as one set
+    // before the commit is written.
+    var named = [copy id]
+    for parent in parents { (mut named).push(copy parent) }
+    repository.secure(repo, named)?
     print(oid.hex(object.write_object(repo, "commit", bytes)?)?)
     0
 }
@@ -486,6 +491,8 @@ fn mktag(args: List[str]) -> int ! Errors {
         return Unsupported("mktag strict identity diagnostics")
     }
     if object.read_object(repo, id, 1000000000)?.kind != kind { return invalid_header }
+    // The tag names its object, given by name: secured before the tag is written.
+    repository.secure(repo, [copy id])?
     print(oid.hex(object.write_object(repo, "tag", data)?)?)
     0
 }
@@ -536,6 +543,17 @@ fn mktree(args: List[str]) -> int ! Errors {
         pos += 1
         start = pos
     }
+    // The tree names its entries, given by id: those stored (all of them,
+    // without --missing) are secured as one set before the tree is written. A
+    // gitlink names a commit in another repository.
+    var named = List[oid.Oid]()
+    var reader = object.reader(repo)
+    defer object.release(mut reader)
+    for entry in entries {
+        if entry.mode == 0o160000 { continue }
+        if !missing || object.has_loaded(reader, entry.id)? { (mut named).push(copy entry.id) }
+    }
+    repository.secure(repo, named)?
     print(oid.hex(object.write_object(repo, "tree", object.build_tree(entries, "sha1")?)?)?)
     0
 }
