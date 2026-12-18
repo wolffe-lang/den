@@ -552,22 +552,6 @@ fn prepare(
     prepare_observed(ctx, value, target, mode, dry, supplied, snapshot, mut observer)?
 }
 
-// A merge that changes contents or modes alone often has the same paths in
-// all four lists. Prove it anew for this preparation, including strict order:
-// only then does each position answer all four searches. Neither a dry run
-// nor equal lengths alone say what the next walk will find.
-fn aligned_paths(indexed: List[FlatEntry], target: List[FlatEntry], snapshot: Snapshot) -> bool {
-    let n = indexed.len
-    if target.len != n || snapshot.head_entries.len != n || snapshot.files.len != n { return false }
-    for i in 0..n {
-        if i > 0 && compare(indexed[i - 1].path, indexed[i].path) >= 0 { return false }
-        if compare(indexed[i].path, target[i].path) != 0 { return false }
-        if compare(indexed[i].path, snapshot.head_entries[i].path) != 0 { return false }
-        if compare(indexed[i].path, snapshot.files[i].path) != 0 { return false }
-    }
-    true
-}
-
 fn prepare_observed(
     ctx: Context,
     value: index.Index,
@@ -603,11 +587,8 @@ fn prepare_observed(
     var warnings = List[str]()
     var paths = List[List[byte]]()
     for entry in indexed { (mut paths).push(copy entry.path) }
-    let aligned = mode == "merge" && aligned_paths(indexed, target, snapshot)
-    if !aligned {
-        for entry in target {
-            if flat_at(indexed, entry.path) < 0 { (mut paths).push(copy entry.path) }
-        }
+    for entry in target {
+        if flat_at(indexed, entry.path) < 0 { (mut paths).push(copy entry.path) }
     }
     var keep = Map[str, bool]()
     var dirty = List[List[byte]](), untracked = List[List[byte]]()
@@ -618,13 +599,11 @@ fn prepare_observed(
     // path decided once.
     var lost = List[List[byte]](), expendable = List[List[byte]]()
     var seen = Map[str, bool]()
-    var position = -1
     for path in paths {
-        position += 1
-        let old = if aligned then position else flat_at(snapshot.head_entries, path)
-        let next = if aligned then position else flat_at(target, path)
-        let at = if aligned then position else flat_at(indexed, path)
-        let disk = if aligned then position else file_at(snapshot.files, path)
+        let old = flat_at(snapshot.head_entries, path)
+        let next = flat_at(target, path)
+        let at = flat_at(indexed, path)
+        let disk = file_at(snapshot.files, path)
         if mode == "hard" && at < 0 && next >= 0 {
             let led = leading_way(
                 ctx,
@@ -931,15 +910,15 @@ fn prepare_observed(
     observe.event(mut observer, observe.checkout(), 0, paths.len, 0)
     for path in paths {
         observe.event(mut observer, observe.checkout(), completed, paths.len, 0)
-        let at = if aligned then completed else index_at(previous.entries, path)
-        let next = if aligned then completed else flat_at(target, path)
         completed += 1
+        let at = index_at(previous.entries, path)
+        let next = flat_at(target, path)
         if keep[text(path)?] else false {
             if at >= 0 {
                 var entry = copy previous.entries[at]
                 // An unchanged gitlink keeps its entry, stat and all (den#77).
                 if entry.stat[6] == 0o160000 { (mut entries).push(entry); continue }
-                let disk = if aligned then at else file_at(snapshot.files, path)
+                let disk = file_at(snapshot.files, path)
                 if disk >= 0 &&
                     snapshot.files[disk].mode == entry.stat[6] &&
                     oid.equal(snapshot.files[disk].id, entry.id) {
@@ -1059,13 +1038,11 @@ fn prepare_observed(
     // here, before it, so that indexed, paths and keep are not read after the
     // region.
     var stale = List[List[byte]]()
-    position = -1
     for path in paths {
-        position += 1
         if !(keep[text(path)?] else false) { continue }
-        let at = if aligned then position else flat_at(indexed, path)
-        let next = if aligned then position else flat_at(target, path)
-        if !same_flat(indexed, at, target, next) { (mut stale).push(copy path) }
+        if !same_flat(indexed, flat_at(indexed, path), target, flat_at(target, path)) {
+            (mut stale).push(copy path)
+        }
     }
     Prepared { kind: 2, next: result, stale: stale }
 }
