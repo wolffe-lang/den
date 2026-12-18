@@ -563,7 +563,6 @@ fn aligned_paths(indexed: List[FlatEntry], target: List[FlatEntry], snapshot: Sn
         if i > 0 && compare(indexed[i - 1].path, indexed[i].path) >= 0 { return false }
         if compare(indexed[i].path, target[i].path) != 0 { return false }
         if compare(indexed[i].path, snapshot.head_entries[i].path) != 0 { return false }
-        if compare(indexed[i].path, snapshot.files[i].path) != 0 { return false }
     }
     true
 }
