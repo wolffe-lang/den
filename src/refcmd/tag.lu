@@ -155,9 +155,19 @@ fn tag(args: List[str]) -> int ! commit.CommitErrors {
         let message = commit_format.cleanup(input, cleanup, comment, false)?
         let tagger = identity(ctx)?
         let data = object.build_tag(id, obj.kind, name, tagger, message)?
+        // The tag object names its target: a target named on the command line
+        // is secured first. HEAD's value, the default, is durable already.
+        if names.len == 2 { repository.secure(ctx.repo, [copy id])? }
         id = object.write_object(ctx.repo, "tag", data)?
     }
-    write_ref(ctx, full, old, [copy id], log_message, log)?
+    // The ref names the tag object this command wrote (secured by
+    // write_object), or HEAD's value; a target named on the command line is
+    // secured by refs.update before the tag's lock.
+    if annotated || names.len == 1 {
+        write_ref_secured(ctx, full, old, [copy id], log_message, log)?
+    } else {
+        write_ref(ctx, full, old, [copy id], log_message, log)?
+    }
     if old.len > 0 && !oid.equal(old[0], id) {
         print("Updated tag '{name}' (was {abbrev(ctx.repo, old[0])?})")
     }
