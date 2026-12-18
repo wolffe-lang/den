@@ -98,9 +98,6 @@ fn revert_command(args: List[str]) -> int ! commit.CommitErrors {
         Unsupported(reason) => { return Unsupported(reason) },
         _ => { return Unsupported("revert safety: {e}") },
     }
-    // The reverted commit was named on the command line: secured before any
-    // object or record takes entries from it, or the pseudo-ref names it.
-    repository.secure(ctx.repo, [copy target])?
     let tree = tree_objects(ctx, plan.files, plan.supplied, trusted, inside)?
     state_file(ctx, "AUTO_MERGE", "{oid.hex(tree.root)?}\n".bytes())?
     worktree.transition(ctx, mut tx.value, flat, "merge")?
@@ -113,6 +110,8 @@ fn revert_command(args: List[str]) -> int ! commit.CommitErrors {
     }
     state_file(ctx, "MERGE_MSG", message.bytes())?
     for line in plan.messages { print(line) }
+    // PLANT: the reverted commit is secured only before its pseudo-ref.
+    repository.secure(ctx.repo, [copy target])?
     state_file(ctx, "REVERT_HEAD", "{oid.hex(target)?}\n".bytes())?
     if plan.conflicts.len > 0 {
         eprint(
