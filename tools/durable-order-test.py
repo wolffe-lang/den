@@ -54,10 +54,13 @@ Rows (members in brackets):
   The blobs and trees they take whole from HEAD, that commit or its parent are entries inside those commits.
 Network and maintenance rows, with a local bare remote:
 - O21 fetch-nothing-wanted: `fetch origin` when every advertised commit is stored already [C2, S1, SC] before the
-  first remote-tracking ref, its log or FETCH_HEAD. O22 push-hex-tracking: `push origin C2:refs/heads/x` [C2] before
+  first remote-tracking ref, its log or FETCH_HEAD. A fetch first empties FETCH_HEAD, as Git does, before it
+  connects; that write names nothing and is not a dependent write. O22 push-hex-tracking: `push origin C2:refs/heads/x` [C2] before
   refs/remotes/origin/x. O23 prune-packed-pack: loose copies of packed objects [the pack] before the first removal.
-- O24 fetch-new-pack-root: `fetch origin` that receives a pack [that pack] before the first remote-tracking write:
-  the pack's directory, then objects/. K04 fetch-new-pack (control): the same, data and directory only.
+- O24 fetch-new-pack-root: `fetch origin` of 113 objects, which den keeps as a pack (fetch.unpackLimit, 100) [that
+  pack] before the first remote-tracking write: the pack's directory, then objects/. K04 fetch-new-pack (control):
+  the same, data and directory only. K05 fetch-small-loose (control): a fetch of 4 objects, which den writes as loose
+  objects [those four], each synced, named, its directory and objects/ synced, before that write.
 - F05 fetch-fanout-fails: O21 with C2's fan-out sync refused: no remote-tracking ref, log or FETCH_HEAD.
 - N05 fetch-new-pack-existing: that fetch syncs no object file that existed before it.
 With --plant-row, P01 planted-missing-barrier (`hash-object` without -w, requiring a barrier nothing makes) must come
@@ -88,7 +91,7 @@ A = a.parse_args()
 # index's tree, then a and b again for the work tree's).
 TREE_TRUST = True
 EXPECTED_N = {'N01': 0, 'N02': 0, 'N03': 0} if TREE_TRUST else {'N01': 2, 'N02': 4, 'N03': 6}
-ROW_COUNT = 45
+ROW_COUNT = 46
 
 if not sys.platform.startswith('linux'):
     print('durable-order: Linux only (the library preloads with LD_PRELOAD); not run on %s' % sys.platform)
@@ -785,13 +788,25 @@ count_row('N08', 'revert-entries', [['revert', '--no-edit', ID['C2']]], commit_c
 
 REMOTE = FIX / 'remote.git'
 git(FIX, 'clone', '-q', '--bare', str(LOOSE), str(REMOTE))
+SMALL = FIX / 'small.git'
+git(FIX, 'clone', '-q', '--bare', str(LOOSE), str(SMALL))
+git(FIX, 'clone', '-q', str(SMALL), str(FIX / 'small-work'))
+write(FIX / 'small-work/d/new', 'arrives loose\n')
+git(FIX / 'small-work', 'add', 'd/new')
+git(FIX / 'small-work', 'commit', '-q', '-m', 'c3')
+git(FIX / 'small-work', 'push', '-q', 'origin', 'main')
+SMALL_IDS = [git(FIX / 'small-work', 'rev-parse', rev) for rev in ('main', 'main^{tree}', 'main:d', 'main:d/new')]
+# A fetch of at least 100 objects is kept as a pack: 110 blobs, their tree, the root tree and the commit.
 AHEAD = FIX / 'ahead.git'
 git(FIX, 'clone', '-q', '--bare', str(LOOSE), str(AHEAD))
 git(FIX, 'clone', '-q', str(AHEAD), str(FIX / 'ahead-work'))
-write(FIX / 'ahead-work/d/new', 'arrives in a pack\n')
-git(FIX / 'ahead-work', 'add', 'd/new')
+for n in range(110):
+    write(FIX / ('ahead-work/big/%03d' % n), 'arrives in a pack %d\n' % n)
+git(FIX / 'ahead-work', 'add', 'big')
 git(FIX / 'ahead-work', 'commit', '-q', '-m', 'c3')
 git(FIX / 'ahead-work', 'push', '-q', 'origin', 'main')
+AHEAD_COUNT = len(git(FIX / 'ahead-work', 'rev-list', '--objects', 'main', '--not', 'main~1').splitlines())
+print('PREMISE fetch objects small=%d ahead=%d' % (len(SMALL_IDS), AHEAD_COUNT), flush=True)
 
 
 def with_remote(url):
@@ -801,11 +816,23 @@ def with_remote(url):
 
 
 def remote_writes(w, *more):
+    """Dependent: a remote-tracking ref or its log, or FETCH_HEAD after the first time it is opened: a fetch empties
+    FETCH_HEAD before it connects, a write that names nothing. One pass over a log, in order."""
     g = str(w / '.git')
     prefixes = (g + '/refs/remotes/', g + '/logs/refs/remotes/')
-    exact = {g + '/FETCH_HEAD', g + '/FETCH_HEAD.lock'} | {g + '/' + m for m in more}
-    return lambda e: e.kind in ('open', 'rename', 'link') and any(
-        x and (x.startswith(prefixes) or x in exact) for x in (e.a, e.b))
+    exact = {g + '/' + m for m in more}
+    opened = [0]
+
+    def dependent(e):
+        if e.kind not in ('open', 'rename', 'link'):
+            return False
+        if any(x and (x.startswith(prefixes) or x in exact) for x in (e.a, e.b)):
+            return True
+        if e.kind == 'open' and e.a == g + '/FETCH_HEAD.lock':
+            opened[0] += 1
+            return opened[0] > 1
+        return False
+    return dependent
 
 
 def new_pack(w):
@@ -850,11 +877,29 @@ fetch_pack_row('O24', 'fetch-new-pack-root', True)
 fetch_pack_row('K04', 'fetch-new-pack', False)
 
 
+def fetch_small():
+    rid = 'K05'
+    if A.only and rid not in A.only:
+        return
+    w = fresh(LOOSE, rid)
+    with_remote(SMALL)(w)
+    log = OUT / 'K05.log'
+    p = den(w, ['fetch', 'origin'], log)
+    clauses = dict(exit=p.returncode)
+    clauses.update(judge(read_log(log), [('loose', str(w / '.git'), h) for h in SMALL_IDS], remote_writes(w)))
+    ok = p.returncode == 0 and all(clauses[k] in ('yes', 'ok') for k in ('dependent', 'data', 'dir', 'root'))
+    report(rid, 'fetch-small-loose', ok, clauses)
+
+
+fetch_small()
+
+
 def fetch_state(w):
     g = w / '.git'
-    fetched = sorted(str(p) for p in (g / 'refs/remotes').rglob('*')) if (g / 'refs/remotes').exists() else []
-    head = (g / 'FETCH_HEAD').read_bytes() if (g / 'FETCH_HEAD').exists() else None
-    return fetched, head
+    fetched = sorted(str(p) for p in (g / 'refs/remotes').rglob('*') if p.is_file()) if (g / 'refs/remotes').exists() \
+        else []
+    head = (g / 'FETCH_HEAD').read_bytes() if (g / 'FETCH_HEAD').exists() else b''
+    return fetched, head or None
 
 
 failure_row('F05', 'fetch-fanout-fails', LOOSE, ['fetch', 'origin'],
