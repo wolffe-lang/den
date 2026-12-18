@@ -10,7 +10,7 @@ use pack
 // Whether a fence syncs the bytes of each object file it relies on. den syncs
 // every object it writes before linking it, so this sync matters only for
 // bytes another program left unsynced. The one switch for that choice.
-fn sync_found_bytes() -> bool { true }
+fn sync_found_bytes() -> bool { false }
 
 /// Make the named objects durably findable before a caller writes a record
 /// that names them (a ref, a reflog line, a pseudo-ref, an index, or an object
