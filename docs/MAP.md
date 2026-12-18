@@ -1034,7 +1034,11 @@ names the pack that holds an object. `write_object`, `write_injected` and
 `stored_secured(reader, ids, trusted)` answers which of a children-first tree
 batch are stored, securing as one set those `trusted` (the valid TREE records of
 the index as read) does not name; the caller writes the rest with
-`write_missing`. `write_named` writes a blob the index as read already names
+`write_missing`. `stored_secured_inside(reader, ids, trusted, inside)` also
+leaves unsynced the trees `inside` names: a merge's, cherry-pick's or revert's
+endpoint trees, which `worktree.flatten_tree_kept`,
+`worktree.flatten_compared_kept`, `mergetree.files_kept` and
+`mergetree.compared_work_kept` keep as they read them. `write_named` writes a blob the index as read already names
 without securing a stored copy; `write_placeholder` does the same for an
 intent-to-add entry's empty blob. One private switch each: whether found bytes
 are synced (`repository`), and whether index records are trusted (`object`).
@@ -1759,7 +1763,9 @@ immutability. Three actual-checked programs cover graph, text and REUC.
 1,000,000,000 bytes per blob and 128 MiB per endpoint; `mergetree.compared`
 reads only the bodies that differ between its trees, as merge, cherry-pick and
 rebase take them. `mergetree.plan` returns files, higher stages,
-ordered diagnostics and conflict paths without publication.
+ordered diagnostics and conflict paths without publication; `Plan.supplied`
+marks the files whose bytes the content merge made, the only blobs a merge,
+cherry-pick, revert or stash apply writes.
 `plan_with_policy(ctx, value, ...)` resolves merge attributes only for a path that
 needs a content merge: `-merge`, `binary` and the built-in `binary` driver keep
 ours with stages recorded, `conflict-marker-size` sets the width (over 1,024

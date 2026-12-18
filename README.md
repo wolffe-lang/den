@@ -1411,6 +1411,11 @@ record of the index as read, or an entry of an object already in the store. So
 a commit syncs nothing for the trees of directories it leaves unchanged, and
 `add` of a file whose bytes its index entry already names syncs nothing for its
 blob. A tag, branch or detached checkout of HEAD's commit syncs nothing either.
+A merge, cherry-pick or revert secures the commit it is given before it writes
+anything, then syncs nothing for the files and trees it takes whole from HEAD,
+from that commit or from their base: they are entries of those commits. Only
+the bytes its content merge makes are new, and a stored tree that none of those
+commits holds is still synced.
 
 One loose object found costs three syncs (its file, its fan-out directory and
 `objects/`), one packed object four (the pack, its index, `objects/pack` and

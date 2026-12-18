@@ -16,6 +16,12 @@
   its entry names. A tag, branch or detached HEAD made from a hash adds three
   syncs for a loose object, four for a packed one; on macOS each flushes the
   drive.
+- A merge, cherry-pick or revert secures the commit it is given before writing
+  anything (three syncs for a loose one) and syncs nothing for the files and
+  trees it takes whole from HEAD, that commit or their base. They, and
+  `stash apply`, now write only the blobs their content merge makes: each file
+  taken whole was looked up in the store again as if it were new, and a revert,
+  or a stash apply onto a moved HEAD, did that for every file of the tree.
 - Network commands are not covered yet. The rule covers den's own writes; it
   promises nothing about what another program writes.
 
