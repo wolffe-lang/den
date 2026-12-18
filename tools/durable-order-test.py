@@ -62,7 +62,8 @@ Network and maintenance rows, with a local bare remote:
   the same, data and directory only. K05 fetch-small-loose (control): a fetch of 4 objects, which den writes as loose
   objects [those four], each synced, named, its directory and objects/ synced, before that write.
 - F05 fetch-fanout-fails: O21 with C2's fan-out sync refused: no remote-tracking ref, log or FETCH_HEAD.
-- N05 fetch-new-pack-existing: that fetch syncs no object file that existed before it.
+- N05 fetch-new-pack-existing: that fetch syncs no object file that existed before it, other than the tips it
+  publishes (which O21's rule secures: the remote names them, received or not).
 With --plant-row, P01 planted-missing-barrier (`hash-object` without -w, requiring a barrier nothing makes) must come
 out RED, or the run fails: the rows' judge can fail in a real run. --self-test needs no den: it builds the library and
 a small child, requires the child's exact event log (a refused sync, a hold), and runs the judge on planted logs.
@@ -913,7 +914,9 @@ def fetch_existing():
         return
     w = fresh(LOOSE, rid)
     with_remote(AHEAD)(w)
-    pre = existing_objects(w)
+    tips = {'%s/objects/%s/%s' % (w / '.git', h[:2], h[2:])
+            for h in git(AHEAD, 'for-each-ref', '--format=%(objectname)').split()}
+    pre = existing_objects(w) - tips
     log = OUT / 'N05.log'
     p = den(w, ['fetch', 'origin'], log)
     count = sum(1 for e in read_log(log) if e.kind == 'sync' and e.a in pre)
