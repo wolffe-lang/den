@@ -17,6 +17,7 @@ done
 mkdir -p target/tmp target/runs
 export TMPDIR="$DEN_ROOT/target/tmp"
 python3 -I tools/progress-ci-test.py
+if [ "$units_only" = 0 ]; then python3 -I tools/progress-capture-test.py; fi
 for tier in $tiers; do
     mkdir -p "target/$tier"
     flag=
