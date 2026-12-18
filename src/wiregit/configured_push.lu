@@ -164,10 +164,12 @@ fn publish_push_tracking(
     // set before the first of them is written.
     var pushed = List[oid.Oid]()
     for outcome in outcomes {
-        if outcome.status != "ok" && outcome.status != "up-to-date" { continue }
-        if !mapped || !outcome.name.starts_with("refs/heads/") || outcome.after == zero() {
-            continue
+        if !mapped { break }
+        if outcome.status != "ok" {
+            if outcome.status != "up-to-date" { continue }
         }
+        if !outcome.name.starts_with("refs/heads/") { continue }
+        if outcome.after == zero() { continue }
         (mut pushed).push(oid.parse("sha1", outcome.after)?)
     }
     repository.secure(repo, pushed)?
