@@ -89,16 +89,17 @@ fn entry_for(
     entry
 }
 
-// Borrow the walk's bytes for a normal write. Intent records the empty blob.
-// A file staged again with the bytes its entry names writes through
-// object.write_named: that entry already names the stored copy.
+// Borrow the walk's bytes for a normal write. Intent records the empty blob,
+// a placeholder no tree is built from (object.write_placeholder). A blob this
+// command has secured already, or one a file's own entry names (staged again
+// with the same bytes), writes through object.write_named.
 fn write_blob(
     ctx: Context,
     data: List[byte],
     intent: bool,
     named: bool,
 ) -> oid.Oid ! object.StoreErrors {
-    if intent { return object.write_object(ctx.repo, "blob", [])? }
+    if intent { return object.write_placeholder(ctx.repo, "blob", [])? }
     if named { return object.write_named(ctx.repo, "blob", data)? }
     object.write_object(ctx.repo, "blob", data)?
 }
@@ -352,6 +353,9 @@ pub fn stage_paths_observed(
     let written = index_time(ctx)
     var writes = begin_object_writes(observer)
     defer observe.clear(mut observer)
+    // Blobs this command has written or secured: another file with the same
+    // bytes needs no second fence.
+    var secured = Map[str, bool]()
     for path in candidates {
         let at = index_at(current.entries, path)
         let disk = file_at(walked.files, path)
@@ -361,6 +365,7 @@ pub fn stage_paths_observed(
             (mut changed).push(copy path)
             continue
         }
+        let key = oid.hex(walked.files[disk].id) else |_| { return invalid_oid }
         if options.intent && at >= 0 { continue }
         var staging = true, wrote_object = false
         region one {
@@ -389,7 +394,8 @@ pub fn stage_paths_observed(
                     }
                 } else {
                     let entry = entry_for(walked.files[disk], prior, options)?
-                    let named = prior.len == 1 && oid.equal(prior[0].id, walked.files[disk].id)
+                    let named = prior.len == 1 && oid.equal(prior[0].id, walked.files[disk].id) ||
+                        (secured[key] else false)
                     if !options.dry_run {
                         let _ = write_blob(
                             ctx,
@@ -429,7 +435,10 @@ pub fn stage_paths_observed(
                 }
             }
         }
-        if wrote_object { count_object_write(mut observer, mut writes) }
+        if wrote_object {
+            count_object_write(mut observer, mut writes)
+            if !options.intent { secured[key] = true }
+        }
         if staging { (mut changed).push(copy path) }
     }
     observe.clear(mut observer)

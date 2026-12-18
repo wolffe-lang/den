@@ -645,6 +645,17 @@ pub fn write_named(repo: repository.Repo, kind: str, data: List[byte]) -> oid.Oi
     write_store(repo, kind, data, "", !trust_index_records())?
 }
 
+/// write_object for a placeholder no record depends on (an intent-to-add
+/// entry's empty blob, which no tree is built from): a stored copy is not
+/// secured.
+pub fn write_placeholder(
+    repo: repository.Repo,
+    kind: str,
+    data: List[byte],
+) -> oid.Oid ! StoreErrors {
+    write_store(repo, kind, data, "", false)?
+}
+
 fn write_store(
     repo: repository.Repo,
     kind: str,
