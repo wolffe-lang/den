@@ -512,7 +512,7 @@ fn dispatch(
     } else {
         "commit"
     }
-    publish_ref(ctx, expected, id, committer, action, log_message) else |e| match e {
+    publish_secured(ctx, expected, id, committer, action, log_message) else |e| match e {
         Fatal(text) => {
             if reverting || picking || replay_action != "" { return Failure("error: {text}") }
             return Fatal(text)

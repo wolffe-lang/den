@@ -989,3 +989,13 @@ stops sending mid-pack: silent, keepalive packets only, or progress packets
 only. Git waited in every case until it was stopped. The stall server follows
 the http-live-stall rows of the gate-hardening work, given the gateway's TLS
 mode. No Git, libgit2, JGit or other implementation source was read.
+
+## Publication order
+
+No new reference was read. The order den follows (an object's bytes, its
+directory, then `objects/`, before any record names it) restates the loose
+writer's existing order. `tools/publish-order.c`, a preloaded log of each sync,
+each open with write intent, each rename, link and removal and each write to
+standard output, is own code in the shape of `tools/sync-census.c`; the rows of
+`tools/durable-order-test.py` build their fixtures with the Git on PATH, a black
+box. No Git or other implementation source was read.

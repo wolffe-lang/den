@@ -73,6 +73,8 @@ fn merge_orig(ctx: worktree.Context, old: List[oid.Oid]) -> () ! commit.CommitEr
     }
 }
 
+// Publish a fast-forward's target (secured as the merge began) or the merge
+// commit this command wrote: both durable already.
 fn merge_publish(
     ctx: worktree.Context,
     head: worktree.Head,
@@ -80,7 +82,7 @@ fn merge_publish(
     action: str,
     text: str,
 ) -> () ! commit.CommitErrors {
-    commit.publish_ref(
+    commit.publish_secured(
         ctx,
         head,
         id,
@@ -193,17 +195,20 @@ fn transition_either(
 fn assembled_trees(
     ctx: worktree.Context,
     files: List[diff.File],
+    supplied: List[bool],
+    trusted: List[oid.Oid],
+    inside: List[oid.Oid],
 ) -> index.TreeAssembly ! commit.CommitErrors {
     var failed = false
     var out = List[index.TreeAssembly]()
     region assembling {
-        let found = tree_list(ctx, files) else |_| {
+        let found = tree_list(ctx, files, supplied, trusted, inside) else |_| {
             failed = true
             List[index.TreeAssembly]()
         }
         out = copy found
     }
-    if failed || out.len != 1 { return tree_objects(ctx, files)? }
+    if failed || out.len != 1 { return tree_objects(ctx, files, supplied, trusted, inside)? }
     copy out[0]
 }
 
@@ -296,8 +301,11 @@ fn read_tree_entries(
 fn tree_list(
     ctx: worktree.Context,
     files: List[diff.File],
+    supplied: List[bool],
+    trusted: List[oid.Oid],
+    inside: List[oid.Oid],
 ) -> List[index.TreeAssembly] ! commit.CommitErrors {
-    [tree_objects(ctx, files)?]
+    [tree_objects(ctx, files, supplied, trusted, inside)?]
 }
 
 /// A true merge's one scan of the work tree before its writes, pushed onto out
@@ -335,6 +343,9 @@ fn staged_paths(snapshot: worktree.Snapshot) -> str ! worktree.WorkErrors {
 fn tree_objects(
     ctx: worktree.Context,
     files: List[diff.File],
+    supplied: List[bool],
+    trusted: List[oid.Oid],
+    inside: List[oid.Oid],
 ) -> index.TreeAssembly ! commit.CommitErrors {
     var value = index.empty(2)?
     // One reader answers which objects are stored already (most trees of a
@@ -342,18 +353,33 @@ fn tree_objects(
     var reader = object.reader_batch(ctx.repo)
     defer object.release(mut reader)
     for file in files {
-        // A gitlink names its submodule's commit; no blob is written (den#77).
-        // compared() deliberately omits unchanged bodies. Their ids already
-        // name stored blobs; only supplied canonical bodies need publishing.
-        if file.mode != 0o160000 && oid.equal(file.id, object.identify("blob", file.data)?) {
-            let _ = object.write_loaded(mut reader, "blob", file.data)?
-        }
         var entry = index.conflict_entry(file.path, file.mode, file.id, 1)?
         entry.flags -= 4096
         (mut value.entries).push(entry)
     }
     let tree = index.build_trees(value)?
-    for obj in tree.objects { let _ = object.write_loaded(mut reader, "tree", obj.data)? }
+    // The stored trees the merged trees name (most of them) are looked up
+    // together and, but for those trusted (the valid TREE records of the index
+    // the command read) or inside (the trees of the merged commits), secured
+    // as one set before any object is written.
+    var ids = List[oid.Oid]()
+    for obj in tree.objects { (mut ids).push(copy obj.id) }
+    let stored = object.stored_secured_inside(mut reader, ids, trusted, inside)?
+    // Only the content merge's own bodies are written. Every other file is an
+    // entry of HEAD, theirs or the base, taken whole: stored, and secured with
+    // the commit that holds it, so it is neither written nor fenced again. A
+    // gitlink names its submodule's commit; no blob is written (den#77).
+    for i in 0..supplied.len {
+        if supplied[i] {
+            if files[i].mode != 0o160000 &&
+                oid.equal(files[i].id, object.identify("blob", files[i].data)?) {
+                let _ = object.write_loaded(mut reader, "blob", files[i].data)?
+            }
+        }
+    }
+    for i in 0..tree.objects.len {
+        if !stored[i] { let _ = object.write_missing(reader, "tree", tree.objects[i].data)? }
+    }
     tree
 }
 
@@ -644,6 +670,8 @@ fn merge_command_with(
     if !fast { (mut input_ids).push(copy bases[0]) }
     let bodies = !fast || stat && !quiet
     var inputs = List[List[diff.File]](), compare_failed = false, reads = 0, common = 0
+    // The trees of HEAD, theirs and the base, as the comparison reads them.
+    var inside = List[oid.Oid]()
     var paired = List[PairedMerge]()
     if fast && reflog != "" && !squash {
         region pair_walk {
@@ -663,13 +691,14 @@ fn merge_command_with(
         let found = if paired.len == 1 {
             copy paired[0].stat
         } else {
-            mergetree.compared_work(
+            mergetree.compared_work_kept(
                 ctx.repo,
                 input_ids,
                 bodies,
                 mut reads,
                 work.observed,
                 mut common,
+                mut inside,
             ) else |_| {
                 compare_failed = true
                 List[List[diff.File]]()
@@ -678,13 +707,15 @@ fn merge_command_with(
         inputs = copy found
     }
     if compare_failed {
-        inputs = mergetree.compared_work(
+        inside = List[oid.Oid]()
+        inputs = mergetree.compared_work_kept(
             ctx.repo,
             input_ids,
             bodies,
             mut reads,
             work.observed,
             mut common,
+            mut inside,
         )?
     }
     work.reads += reads
@@ -695,7 +726,7 @@ fn merge_command_with(
     // The compared trees are read where they stand: ours inputs[0], theirs
     // inputs[1], the base inputs[2]. A copy of each kept every changed body
     // over again until the merge ended (den#145).
-    var plan = mergetree.Plan { files: [], stages: [], messages: [], conflicts: [] }
+    var plan = mergetree.Plan { files: [], stages: [], messages: [], conflicts: [], supplied: [] }
     if fast { plan.files = copy inputs[1] }
     // A true merge's dirt check, its staged check and its first transition read
     // one scan of the work tree: nothing writes the work tree between them, and
@@ -739,6 +770,9 @@ fn merge_command_with(
         }
         return Fatal("Not possible to fast-forward, aborting.")
     }
+    // Every record from here that names theirs (a fast-forward's ref,
+    // MERGE_HEAD, the merge commit) is written after it is secured, once.
+    repository.secure(ctx.repo, [copy target])?
     if fast && !quiet {
         print("Updating {abbrev(ctx.repo,head.commits[0])?}..{abbrev(ctx.repo,target)?}")
     }
@@ -752,6 +786,8 @@ fn merge_command_with(
         }
     }
     let compared_count = held.value.entries.len
+    // The index as read: its valid TREE records name trees den wrote durable.
+    let trusted = index.cached_trees(held.value) else |_| List[oid.Oid]()
     var parses = 0
     var tx = index_start_from(ctx, take held, mut parses) else |e| match e {
         Fatal(text) => {
@@ -777,6 +813,7 @@ fn merge_command_with(
         work.reads += retry_reads
         work.common += retry_common
         plan.files = copy inputs[1]
+        plan.supplied = List[bool]()
     }
     if paired.len == 1 && paired[0].trees.missing != "" {
         return Fatal("unable to read tree ({paired[0].trees.missing})")
@@ -806,7 +843,9 @@ fn merge_command_with(
         }
     }
     var assembled = List[index.TreeAssembly]()
-    if !fast { (mut assembled).push(assembled_trees(ctx, plan.files)?) }
+    if !fast {
+        (mut assembled).push(assembled_trees(ctx, plan.files, plan.supplied, trusted, inside)?)
+    }
     if !fast { read_changed_trees(ctx, head.commits[0], assembled[0].root)? }
     // Nothing writes the work tree between the safety check and the transition
     // (a merge writes only AUTO_MERGE, under .git), so the transition takes the

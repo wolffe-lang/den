@@ -88,6 +88,17 @@ fn replay_plan(
     head: oid.Oid,
     item: walk.Commit,
 ) -> mergetree.Plan ! commit.CommitErrors {
+    var inside = List[oid.Oid]()
+    replay_plan_kept(ctx, head, item, mut inside)?
+}
+
+/// replay_plan, keeping the trees of HEAD, the commit and its parent in inside.
+fn replay_plan_kept(
+    ctx: worktree.Context,
+    head: oid.Oid,
+    item: walk.Commit,
+    mut inside: List[oid.Oid],
+) -> mergetree.Plan ! commit.CommitErrors {
     if item.parents.len > 1 { return Unsupported("cherry-pick merge mainline") }
     let _ = str_from_utf8(item.headers.message) else |_| {
         return Unsupported("replay non-UTF-8 message")
@@ -107,7 +118,16 @@ fn replay_plan(
     // three trees was read, and kept, for each picked commit (den#145).
     var ids = [copy head, copy item.id]
     if item.parents.len == 1 { (mut ids).push(copy item.parents[0]) }
-    let trees = mergetree.compared(ctx.repo, ids, true)?
+    var reads = 0, common = 0
+    let trees = mergetree.compared_work_kept(
+        ctx.repo,
+        ids,
+        true,
+        mut reads,
+        false,
+        mut common,
+        mut inside,
+    )?
     let style = ctx.repo.config["merge.conflictstyle"] else "merge"
     if trees.len == 3 {
         return mergetree.plan_with_policy(
@@ -218,12 +238,15 @@ fn pick_one_action(
     reflog: str,
 ) -> int ! commit.CommitErrors {
     let head = worktree.head(ctx)?
-    let plan = replay_plan(ctx, head.commits[0], item)?
+    var inside = List[oid.Oid]()
+    let plan = replay_plan_kept(ctx, head.commits[0], item, mut inside)?
     var tx = index_start(ctx) else |e| match e {
         Fatal(text) => { eprint("error: {text}"); return Fatal("cherry-pick failed") },
         _ => { return Fatal("cherry-pick failed: {e}") },
     }
     defer index.abort(mut tx)
+    // The index as read: its valid TREE records name trees den wrote durable.
+    let trusted = index.cached_trees(tx.value) else |_| List[oid.Oid]()
     let snapshot = worktree.scan_index(ctx, tx.value)?
     commit.refresh_index(mut tx.value, snapshot.files)?
     let entries = copy tx.value.entries
@@ -240,8 +263,12 @@ fn pick_one_action(
         }
     }
     let flat = flat_files(plan.files)
+    // The picked commit was named on the command line (a rebase's comes from
+    // its own todo, durable already): secured before any object or record
+    // takes entries from it, or the pseudo-ref names it.
+    if !rebasing { repository.secure(ctx.repo, [copy item.id])? }
     // Merge objects are observable even when dirty/untracked safety then fails.
-    let tree = tree_objects(ctx, plan.files)?
+    let tree = tree_objects(ctx, plan.files, plan.supplied, trusted, inside)?
     worktree.merge_check(ctx, tx.value, flat) else |e| match e {
         Failure(text) => {
             index.commit(mut tx)?
@@ -580,8 +607,10 @@ fn pick_command(args: List[str]) -> int ! commit.CommitErrors {
     if head.commits.len == 0 { return Unsupported("cherry-pick unborn HEAD") }
     var steps = List[sequencer.Step]()
     var selected_bytes: int = 0
+    var picked = List[oid.Oid]()
     for name in names {
         let item = walk.read(ctx.repo, replay_target(ctx, name)?)?
+        (mut picked).push(copy item.id)
         if item.encoded_size > 134217728 - selected_bytes {
             return Fatal("limit: more than 134217728 bytes of commits to cherry-pick")
         }
@@ -599,6 +628,9 @@ fn pick_command(args: List[str]) -> int ! commit.CommitErrors {
     )?
     let persistent = steps.len > 1
     if persistent {
+        // The todo names every commit picked: secured as one set before the
+        // sequencer's first record.
+        repository.secure(ctx.repo, picked)?
         replay_write(ctx, "sequencer/head", "{oid.hex(head.commits[0])?}\n".bytes())?
         var saved = ""
         if options.allow_empty || options.empty == "keep" { saved += "\tallow-empty = true\n" }

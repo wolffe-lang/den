@@ -1006,6 +1006,27 @@ required; unsupported platforms return a row instead of claiming durability.
 `write_injected` is an explicit test seam (write/sync/install/directory-sync),
 never selected by a production environment variable.
 
+Publication order (README, "Publication order and mixed use"):
+`repository.secure(repo, ids)` syncs each named object's file, then its
+directory (fan-out or `objects/pack`), then `objects/`, every lookup before any
+directory sync; missing is `not_found` before any sync, and a loose object
+removed meanwhile is looked up again in the packs. `secure_packs` takes a
+caller's pack session; `secure_injected` fails a stage for tests;
+`secure_pack_files(gitdir, idx_paths)` secures whole packs. `pack.session_holder`
+names the pack that holds an object. `write_object`, `write_injected` and
+`write_loaded` secure an object they find stored before returning its id.
+`stored_secured(reader, ids, trusted)` answers which of a children-first tree
+batch are stored, securing as one set those `trusted` (the valid TREE records of
+the index as read) does not name; the caller writes the rest with
+`write_missing`. `stored_secured_inside(reader, ids, trusted, inside)` also
+leaves unsynced the trees `inside` names: a merge's, cherry-pick's or revert's
+endpoint trees, which `worktree.flatten_tree_kept`,
+`worktree.flatten_compared_kept`, `mergetree.files_kept` and
+`mergetree.compared_work_kept` keep as they read them. `write_named` writes a blob the index as read already names
+without securing a stored copy; `write_placeholder` does the same for an
+intent-to-add entry's empty blob. One private switch each: whether found bytes
+are synced (`repository`), and whether index records are trusted (`object`).
+
 These object APIs remain available to the index and porcelain modules.
 `parse_v2` is a legacy flat-v2 compatibility reader, not the interface for new
 nested consumers. `index.write_tree` now writes nested trees and refreshes TREE
@@ -1626,6 +1647,12 @@ complete M2 merely because the bounded history matrix passes.
 
 ## Refs and branch transitions (den#20)
 
+`refs.update` and `refs.set_head` (detached) secure the new value before taking
+their lock, unless the ref or HEAD names it already; `commit.publish_ref` does
+the same before `HEAD.lock`. Their twins `update_secured`, `set_head_secured`
+and `publish_secured` sync nothing, for a value the caller wrote in the command
+or read from a den-published record.
+
 `refs.Packed {name, id, peeled}` owns a full ref name, the actual target OID and
 zero or one peeled OID. Peeling metadata does not replace an annotated tag's
 OID. `parse_packed` checks names, IDs, duplicate records and peeling placement;
@@ -1720,7 +1747,9 @@ immutability. Three actual-checked programs cover graph, text and REUC.
 1,000,000,000 bytes per blob and 128 MiB per endpoint; `mergetree.compared`
 reads only the bodies that differ between its trees, as merge, cherry-pick and
 rebase take them. `mergetree.plan` returns files, higher stages,
-ordered diagnostics and conflict paths without publication.
+ordered diagnostics and conflict paths without publication; `Plan.supplied`
+marks the files whose bytes the content merge made, the only blobs a merge,
+cherry-pick, revert or stash apply writes.
 `plan_with_policy(ctx, value, ...)` resolves merge attributes only for a path that
 needs a content merge: `-merge`, `binary` and the built-in `binary` driver keep
 ours with stages recorded, `conflict-marker-size` sets the width (over 1,024

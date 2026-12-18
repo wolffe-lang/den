@@ -99,7 +99,8 @@ fn rebase_finish(ctx: worktree.Context, reflog: str, quiet: bool) -> int ! commi
     let onto = replay_read(ctx, "rebase-merge/onto")?.trim()
     let head = worktree.head(ctx)?
     if branch != "detached HEAD" {
-        refs.update(
+        // HEAD's value: the last commit this rebase wrote, durable already.
+        refs.update_secured(
             ctx.repo,
             branch,
             [orig],
@@ -332,7 +333,8 @@ fn rebase_resume(ctx: worktree.Context, action: str) -> int ! commit.CommitError
         rebase_reset(ctx, mut tx.value, target_files)?
         index.commit(mut tx)?
         if action == "--abort" {
-            refs.set_head(
+            // The rebase's own record of the original HEAD, durable already.
+            refs.set_head_secured(
                 ctx.repo,
                 replay_read(ctx, "HEAD")?,
                 if branch == "detached HEAD" then "{oid.hex(target)?}\n" else "ref: {branch}\n",
@@ -780,7 +782,13 @@ fn rebase_command_with(args: List[str], reflog: str, quiet: bool) -> int ! commi
                 Unsupported(message) => {
                     error_payload = copy message
                     raised = 1
-                    mergetree.Plan { files: [], stages: [], messages: [], conflicts: [] }
+                    mergetree.Plan {
+                        files: [],
+                        stages: [],
+                        messages: [],
+                        conflicts: [],
+                        supplied: [],
+                    }
                 },
                 ambiguous => { return ambiguous },
                 cross_device => { return cross_device },
@@ -788,17 +796,35 @@ fn rebase_command_with(args: List[str], reflog: str, quiet: bool) -> int ! commi
                 Pathspec(message) => {
                     error_payload = copy message
                     raised = 2
-                    mergetree.Plan { files: [], stages: [], messages: [], conflicts: [] }
+                    mergetree.Plan {
+                        files: [],
+                        stages: [],
+                        messages: [],
+                        conflicts: [],
+                        supplied: [],
+                    }
                 },
                 Fatal(message) => {
                     error_payload = copy message
                     raised = 3
-                    mergetree.Plan { files: [], stages: [], messages: [], conflicts: [] }
+                    mergetree.Plan {
+                        files: [],
+                        stages: [],
+                        messages: [],
+                        conflicts: [],
+                        supplied: [],
+                    }
                 },
                 Failure(message) => {
                     error_payload = copy message
                     raised = 4
-                    mergetree.Plan { files: [], stages: [], messages: [], conflicts: [] }
+                    mergetree.Plan {
+                        files: [],
+                        stages: [],
+                        messages: [],
+                        conflicts: [],
+                        supplied: [],
+                    }
                 },
                 invalid_date => { return invalid_date },
                 invalid_timezone => { return invalid_timezone },

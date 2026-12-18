@@ -1,0 +1,53 @@
+use std.fs
+use object
+use oid
+use repository
+
+fn fresh(path: str) -> repository.Repo ! repository.RepoErrors {
+    fs.remove_dir_all(path) else |_| {}
+    let (repo, _) = repository.init(path, true, "main")?
+    repo
+}
+
+fn main() -> int ! object.StoreErrors {
+    fs.create_dir_all("target/durable-unit") else |_| {}
+    let repo = fresh("target/durable-unit/repo.git")?
+    let a = object.write_object(repo, "blob", "one\n".bytes())?
+    let b = object.write_object(repo, "blob", "two\n".bytes())?
+    // Loose objects, one named twice: each file and directory is synced once.
+    repository.secure(repo, [copy a, copy b, copy a])?
+    repository.secure(repo, [])?
+    // A missing object is refused before any sync.
+    let missing = oid.parse("sha1", "1234567890123456789012345678901234567890")?
+    var refused = false
+    repository.secure(repo, [copy a, copy missing]) else |e| match e {
+        not_found => { refused = true },
+        _ => {},
+    }
+    assert(refused)
+    // A refused sync at any stage is an error, never a partial success.
+    for stage in ["data", "directory", "objects"] {
+        var failed = false
+        repository.secure_injected(repo, [copy a], stage) else |e| match e {
+            io => { failed = true },
+            _ => {},
+        }
+        assert(failed)
+    }
+    var unknown = false
+    repository.secure_injected(repo, [copy a], "elsewhere") else |e| match e {
+        invalid => { unknown = true },
+        _ => {},
+    }
+    assert(unknown)
+    // An object the store no longer holds loose and no pack holds: not_found.
+    let hex = oid.hex(b)?
+    fs.remove("target/durable-unit/repo.git/objects/{hex[0..2]}/{hex[2..]}") else |_| {}
+    var gone = false
+    repository.secure(repo, [copy b]) else |e| match e {
+        not_found => { gone = true },
+        _ => {},
+    }
+    assert(gone)
+    0
+}

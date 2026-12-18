@@ -147,7 +147,27 @@ fn ref_lock(path: str, reference: str) -> fs.File ! CommitErrors {
 /// Complete log/ref writes are synced; ordinary pre-rename failures remove only this caller's lock. Reflogs
 /// are not a multi-file atomic transaction; a later IO error can leave a log
 /// append. This function never reads/writes ORIG_HEAD, including on amend.
+/// The new commit is made durably findable first (repository.secure), before
+/// either lock, unless HEAD names it already.
 pub fn publish_ref(
+    ctx: worktree.Context,
+    expected: worktree.Head,
+    after: oid.Oid,
+    committer: commit_format.Identity,
+    action: str,
+    message: List[byte],
+) -> () ! CommitErrors {
+    if expected.commits.len != 1 || !oid.equal(expected.commits[0], after) {
+        repository.secure(ctx.repo, [copy after])?
+    }
+    publish_secured(ctx, expected, after, committer, action, message)?
+}
+
+/// publish_ref for a commit the caller has made durable already: one it wrote
+/// in this command (object.write_object secures what it returns), or one read
+/// from a record den published only once it was durable. Nothing here syncs
+/// the commit.
+pub fn publish_secured(
     ctx: worktree.Context,
     expected: worktree.Head,
     after: oid.Oid,

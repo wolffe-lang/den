@@ -10,11 +10,15 @@ use walk
 use worktree
 
 /// Owned tree result, unresolved higher stages, and ordered human diagnostics.
+/// supplied[i] is true where files[i]'s bytes are the content merge's own: any
+/// other result file is an entry of one endpoint, taken whole (an index of
+/// supplied shorter than files means false).
 pub struct Plan {
     files: List[diff.File],
     stages: List[index.Entry],
     messages: List[str],
     conflicts: List[str],
+    supplied: List[bool],
 }
 
 /// A merge's best bases, and how many commits the walk that found them read.
@@ -53,10 +57,36 @@ fn blob_mode(mode: int) -> bool {
 /// Collect bounded blob tree input (files and symbolic links), preserving
 /// byte paths and objects.
 pub fn files(repo: repository.Repo, id: oid.Oid) -> List[diff.File] ! worktree.WorkErrors {
+    var kept = List[oid.Oid]()
+    files_walk(repo, id, false, mut kept)?
+}
+
+/// files, also keeping the id of every tree id holds in kept
+/// (worktree.flatten_tree_kept).
+pub fn files_kept(
+    repo: repository.Repo,
+    id: oid.Oid,
+    mut kept: List[oid.Oid],
+) -> List[diff.File] ! worktree.WorkErrors {
+    files_walk(repo, id, true, mut kept)?
+}
+
+fn files_walk(
+    repo: repository.Repo,
+    id: oid.Oid,
+    keep: bool,
+    mut kept: List[oid.Oid],
+) -> List[diff.File] ! worktree.WorkErrors {
     var out = List[diff.File](), total = 0
     var reader = object.reader_batch(repo)
     defer object.release(mut reader)
-    for entry in worktree.flatten_tree(repo, id)? {
+    var flat = List[worktree.FlatEntry]()
+    if keep {
+        flat = worktree.flatten_tree_kept(repo, id, mut kept)?
+    } else {
+        flat = worktree.flatten_tree(repo, id)?
+    }
+    for entry in flat {
         // A gitlink merges by its recorded commit alone (den#77): no blob; its
         // data is the pseudo-blob a diffstat counts, as Git's does.
         if entry.mode == 0o160000 {
@@ -135,6 +165,28 @@ pub fn compared_work(
     mut common: int,
 ) -> List[List[diff.File]] ! worktree.WorkErrors {
     let trees = worktree.flatten_compared_work(repo, ids, mut reads, observed, mut common)?
+    compared_leaves(repo, trees, bodies)?
+}
+
+/// compared_work, also keeping the id of every tree the endpoints hold in kept
+/// (worktree.flatten_compared_kept).
+pub fn compared_work_kept(
+    repo: repository.Repo,
+    ids: List[oid.Oid],
+    bodies: bool,
+    mut reads: int,
+    observed: bool,
+    mut common: int,
+    mut kept: List[oid.Oid],
+) -> List[List[diff.File]] ! worktree.WorkErrors {
+    let trees = worktree.flatten_compared_kept(
+        repo,
+        ids,
+        mut reads,
+        observed,
+        mut common,
+        mut kept,
+    )?
     compared_leaves(repo, trees, bodies)?
 }
 
@@ -473,17 +525,23 @@ fn plan_inner(
             j -= 1
         }
     }
-    var result = Plan { files: [], stages: [], messages: [], conflicts: [] }
+    var result = Plan { files: [], stages: [], messages: [], conflicts: [], supplied: [] }
     for path in paths {
         let b = at(base, in_base, path, mut compares),
             o = at(ours, in_ours, path, mut compares),
             t = at(theirs, in_theirs, path, mut compares)
         if same(ours, o, theirs, t) || same(base, b, theirs, t) {
-            if o >= 0 { (mut result.files).push(copy ours[o]) }
+            if o >= 0 {
+                (mut result.files).push(copy ours[o])
+                (mut result.supplied).push(false)
+            }
             continue
         }
         if same(base, b, ours, o) {
-            if t >= 0 { (mut result.files).push(copy theirs[t]) }
+            if t >= 0 {
+                (mut result.files).push(copy theirs[t])
+                (mut result.supplied).push(false)
+            }
             continue
         }
         // A submodule moved on one side passes through above; moved on both
@@ -513,12 +571,14 @@ fn plan_inner(
             var chosen = copy ours[o]
             chosen.mode = mode
             (mut result.files).push(chosen)
+            (mut result.supplied).push(false)
             continue
         }
         if b >= 0 && oid.equal(base[b].id, ours[o].id) {
             var chosen = copy theirs[t]
             chosen.mode = mode
             (mut result.files).push(chosen)
+            (mut result.supplied).push(false)
             continue
         }
         let name = str_from_utf8(path)?
@@ -602,6 +662,8 @@ fn plan_inner(
             id: object.identify("blob", merged.data)?,
             data: copy merged.data,
         })
+        // The binary driver keeps ours whole; a text merge's bytes are its own.
+        (mut result.supplied).push(driver != "-")
     }
     result
 }

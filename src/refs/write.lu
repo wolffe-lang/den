@@ -119,7 +119,28 @@ fn append(repo: repository.Repo, name: str, line: List[byte]) -> () ! RefErrors 
 /// required absence, not a wildcard. Objects are validated by the caller.
 /// Ref lock precedes packed lock on delete. Logs precede ref publication, so a
 /// later IO error can leave appended logs; this is not multi-file atomicity.
+/// The new value is made durably findable first (repository.secure), before
+/// the lock is taken, unless it is the ref's value already.
 pub fn update(
+    repo: repository.Repo,
+    name: str,
+    expected: List[oid.Oid],
+    after: List[oid.Oid],
+    identity: str,
+    message: str,
+    force_log: bool,
+) -> () ! RefErrors {
+    if after.len == 1 && !equal_optional(optional(repo, name)?, after) {
+        repository.secure(repo, after)?
+    }
+    update_secured(repo, name, expected, after, identity, message, force_log)?
+}
+
+/// update for a value the caller has made durable already: an object it wrote
+/// in this command (object.write_object secures what it returns), or one read
+/// from a record den published only once it was durable (a ref's or a
+/// reflog's value). Nothing here syncs the object.
+pub fn update_secured(
     repo: repository.Repo,
     name: str,
     expected: List[oid.Oid],

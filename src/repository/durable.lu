@@ -1,0 +1,155 @@
+// Publication order: before den writes a record that names an object, the
+// object is durably findable. den's own object writer syncs a new object's
+// bytes, links it, then syncs its fan-out directory and objects/; this file
+// does the same for an object a command finds already stored or is given by
+// name, whose writer may not have finished, or never synced at all.
+use std.fs
+use oid
+use pack
+
+// Whether a fence syncs the bytes of each object file it relies on. den syncs
+// every object it writes before linking it, so this sync matters only for
+// bytes another program left unsynced. The one switch for that choice.
+fn sync_found_bytes() -> bool { true }
+
+/// Make the named objects durably findable before a caller writes a record
+/// that names them (a ref, a reflog line, a pseudo-ref, an index, or an object
+/// whose entries they are): the bytes of the file that holds each one are
+/// synced, then the directory naming that file (its fan-out directory, or
+/// objects/pack for a packed object), then objects/. Every object is looked up
+/// before any directory is synced, so every name a directory sync covers
+/// existed when it began; each file and directory is synced once per call. A
+/// missing object is not_found, before any sync. A loose object removed during
+/// the fence (prune-packed removes one that a pack holds) is looked up again and
+/// its pack secured, at most twice more. A command calls this before the first
+/// write of the record: a failure leaves the record unwritten.
+pub fn secure(repo: Repo, ids: List[oid.Oid]) -> () ! RepoErrors {
+    secure_packs(repo.gitdir, repo.packs, ids, "")?
+}
+
+/// secure with explicit test-only failures: "data", "directory" or "objects"
+/// fails that stage's first sync with io, as a refused sync would. Never
+/// controlled by environment state.
+pub fn secure_injected(repo: Repo, ids: List[oid.Oid], fail: str) -> () ! RepoErrors {
+    secure_packs(repo.gitdir, repo.packs, ids, fail)?
+}
+
+/// secure through a pack session the caller holds (a batch reader's): a loaded
+/// session's indexes are not parsed again, and an unloaded one is opened here
+/// only when an object is not loose, and released here.
+pub fn secure_packs(
+    gitdir: str,
+    packs: pack.Session,
+    ids: List[oid.Oid],
+    fail: str,
+) -> () ! RepoErrors {
+    if fail != "" && fail != "data" && fail != "directory" && fail != "objects" { return invalid }
+    var pending = List[str]()
+    for id in ids {
+        if id.algorithm != "sha1" { return unsupported }
+        (mut pending).push(oid.hex(id) else |_| { return invalid })
+    }
+    for _ in 0..3 {
+        if pending.len == 0 { return }
+        pending = secure_round(gitdir, packs, pending, fail)?
+    }
+    if pending.len > 0 { return Unsupported("objects moved while they were secured") }
+}
+
+// One round over names: every lookup, then file syncs, directory syncs and
+// objects/. Returns the loose names whose files were gone afterwards.
+fn secure_round(
+    gitdir: str,
+    packs: pack.Session,
+    names: List[str],
+    fail: str,
+) -> List[str] ! RepoErrors {
+    let objects = "{gitdir}/objects"
+    var files = List[str](), dirs = List[str](), loose = List[str]()
+    var seen = Map[str, bool]()
+    var opened = pack.unloaded(gitdir), own = false
+    defer { if own { pack.session_release(mut opened) } }
+    for name in names {
+        let fan = "{objects}/{name[0..2]}"
+        let path = "{fan}/{name[2..]}"
+        let info = fs_lstat(path) else |e| match e {
+            not_found => List[int](),
+            denied => { return denied },
+            io => { return io },
+        }
+        var is_loose = false
+        if info.len > 0 {
+            if info[0] != 1 { is_loose = true }
+        }
+        if is_loose {
+            if !(seen[path] else false) {
+                seen[path] = true
+                (mut files).push(copy path)
+                (mut loose).push(copy name)
+            }
+            if !(seen[fan] else false) {
+                seen[fan] = true
+                (mut dirs).push(copy fan)
+            }
+            continue
+        }
+        var idx = ""
+        if packs.loaded {
+            idx = pack.session_holder(packs, name)?
+        } else {
+            if !own {
+                opened = pack.session_open(gitdir)?
+                own = true
+            }
+            idx = pack.session_holder(opened, name)?
+        }
+        if idx == "" { return not_found }
+        let stem = idx[0..idx.len - 4]
+        for file in ["{stem}.pack", copy idx] {
+            if !(seen[file] else false) {
+                seen[file] = true
+                (mut files).push(copy file)
+            }
+        }
+        let dir = "{objects}/pack"
+        if !(seen[dir] else false) {
+            seen[dir] = true
+            (mut dirs).push(dir)
+        }
+    }
+    if sync_found_bytes() {
+        for path in files {
+            if fail == "data" { return io }
+            var file = fs.open(path) else |e| match e {
+                // Gone since its lookup: the check after the syncs finds it.
+                not_found => { continue },
+                denied => { return denied },
+                io => { return io },
+            }
+            fs.sync(mut file) else |_| {
+                fs.close(take file) else |_| {}
+                return io
+            }
+            fs.close(take file)?
+        }
+    }
+    for dir in dirs {
+        if fail == "directory" { return io }
+        fs.sync_dir(dir) else |e| match e {
+            // A fan-out directory removed with its last object: that object is
+            // found gone below and looked up again.
+            not_found => {},
+            denied => { return denied },
+            invalid => { return invalid },
+            io => { return io },
+            unsupported => { return unsupported },
+        }
+    }
+    if fail == "objects" { return io }
+    fs.sync_dir(objects)?
+    var gone = List[str]()
+    for name in loose {
+        if !fs.exists("{objects}/{name[0..2]}/{name[2..]}") { (mut gone).push(copy name) }
+    }
+    gone
+}

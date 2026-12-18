@@ -233,6 +233,20 @@ fn switch_branch(args: List[str], mut observer: observe.Observer) -> int ! commi
                     message.bytes(),
                 )?
             }
+        } else if names.len == 0 {
+            // HEAD's value, the default start, is durable already.
+            write_ref_secured(
+                ctx,
+                "refs/heads/{branch}",
+                previous,
+                target,
+                if previous.len == 0 {
+                    "branch: Created from {start}"
+                } else {
+                    "branch: Reset to {start}"
+                },
+                false,
+            )?
         } else {
             write_ref(
                 ctx,
