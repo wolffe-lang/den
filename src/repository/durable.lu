@@ -77,7 +77,11 @@ fn secure_round(
             denied => { return denied },
             io => { return io },
         }
-        if info.len > 0 && info[0] != 1 {
+        var is_loose = false
+        if info.len > 0 {
+            if info[0] != 1 { is_loose = true }
+        }
+        if is_loose {
             if !(seen[path] else false) {
                 seen[path] = true
                 (mut files).push(copy path)
