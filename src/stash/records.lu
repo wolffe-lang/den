@@ -68,7 +68,16 @@ pub fn drop(ctx: worktree.Context, n: int) -> oid.Oid ! commit.CommitErrors {
             _ => { return Fatal("cannot update refs/stash: {e}") },
         }
     } else {
-        refs.update(ctx.repo, "refs/stash", current, [top], committer, "", false) else |e| match e {
+        // An entry of the stash's own log: durable already.
+        refs.update_secured(
+            ctx.repo,
+            "refs/stash",
+            current,
+            [top],
+            committer,
+            "",
+            false,
+        ) else |e| match e {
             exists => { return Failure("ref lock") },
             _ => { return Fatal("cannot update refs/stash: {e}") },
         }
