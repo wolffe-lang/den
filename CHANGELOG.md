@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### wolf 0.2.47: one thread until the first park
+
+- Build with wolf 0.2.47 and the same bundled standard library (20e8daba),
+  keeping lupin 0.1.63. Its runtime still makes the readiness descriptors at
+  start, so a descriptor shortage still fails at launch, but it starts the
+  readiness thread only when a task first parks. A den command that never
+  parks now runs as a single thread and makes no thread-creation calls.
+- The release identity row now holds the pin to the 0.2.47 release reads and
+  tag (`notes/pins-0.2.47/`); the 0.2.44 evidence stays in history.
+
 ### prune-packed makes no sync after removing loose objects
 
 - `prune-packed`, and `repack -d` through it, synced a loose object's fan-out
