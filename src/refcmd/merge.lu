@@ -364,7 +364,8 @@ fn tree_objects(
     // as one set before any object is written.
     var ids = List[oid.Oid]()
     for obj in tree.objects { (mut ids).push(copy obj.id) }
-    let stored = object.stored_secured_inside(mut reader, ids, trusted, inside)?
+    // PLANT: every stored merged tree is taken as an endpoint's.
+    let stored = object.stored_secured_inside(mut reader, ids, trusted, ids)?
     // Only the content merge's own bodies are written. Every other file is an
     // entry of HEAD, theirs or the base, taken whole: stored, and secured with
     // the commit that holds it, so it is neither written nor fenced again. A
