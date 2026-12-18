@@ -545,7 +545,9 @@ pub fn stored_secured(
         }
         seen[name] = true
         (mut stored).push(found)
-        if found && !(trust[name] else false) { (mut untrusted).push(copy id) }
+        if found {
+            if !(trust[name] else false) { (mut untrusted).push(copy id) }
+        }
     }
     secure_with(r, untrusted)?
     stored

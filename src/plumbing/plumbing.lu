@@ -551,7 +551,11 @@ fn mktree(args: List[str]) -> int ! Errors {
     defer object.release(mut reader)
     for entry in entries {
         if entry.mode == 0o160000 { continue }
-        if !missing || object.has_loaded(reader, entry.id)? { (mut named).push(copy entry.id) }
+        if missing {
+            if object.has_loaded(reader, entry.id)? { (mut named).push(copy entry.id) }
+        } else {
+            (mut named).push(copy entry.id)
+        }
     }
     repository.secure(repo, named)?
     print(oid.hex(object.write_object(repo, "tree", object.build_tree(entries, "sha1")?)?)?)
