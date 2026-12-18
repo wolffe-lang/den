@@ -515,7 +515,7 @@ pub fn write_loaded(mut r: Reader, kind: str, data: List[byte]) -> oid.Oid ! Sto
 // durable already, so nothing is synced for it: den writes such a record only
 // once what it names is durable, so the trust holds for an index den wrote; an
 // index another program wrote is believed too. The one switch for that choice.
-fn trust_index_records() -> bool { true }
+fn trust_index_records() -> bool { false }
 
 /// For a batch of trees written children first (index.build_trees' order),
 /// whether each id is stored already: every one looked up before any sync.
