@@ -529,11 +529,25 @@ pub fn stored_secured(
     ids: List[oid.Oid],
     trusted: List[oid.Oid],
 ) -> List[bool] ! StoreErrors {
+    stored_secured_inside(mut r, ids, trusted, List[oid.Oid]())?
+}
+
+/// stored_secured for a merge's trees: inside names the trees of the commits
+/// it merges (HEAD, the commit it secured, their base), so a stored tree that
+/// is one of them is an entry of a secured commit and is not fenced again,
+/// whatever trust_index_records says. It is read only when some stored tree
+/// is not trusted already.
+pub fn stored_secured_inside(
+    mut r: Reader,
+    ids: List[oid.Oid],
+    trusted: List[oid.Oid],
+    inside: List[oid.Oid],
+) -> List[bool] ! StoreErrors {
     var trust = Map[str, bool]()
     if trust_index_records() {
         for id in trusted { trust[oid.hex(id)?] = true }
     }
-    var stored = List[bool](), untrusted = List[oid.Oid](), seen = Map[str, bool]()
+    var stored = List[bool](), candidates = List[oid.Oid](), seen = Map[str, bool]()
     for id in ids {
         let found = contains(mut r, id)?
         let name = oid.hex(id)?
@@ -546,7 +560,15 @@ pub fn stored_secured(
         seen[name] = true
         (mut stored).push(found)
         if found {
-            if !(trust[name] else false) { (mut untrusted).push(copy id) }
+            if !(trust[name] else false) { (mut candidates).push(copy id) }
+        }
+    }
+    var untrusted = List[oid.Oid]()
+    if candidates.len > 0 {
+        var held = Map[str, bool]()
+        for id in inside { held[oid.hex(id)?] = true }
+        for id in candidates {
+            if !(held[oid.hex(id)?] else false) { (mut untrusted).push(copy id) }
         }
     }
     secure_with(r, untrusted)?

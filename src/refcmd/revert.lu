@@ -61,15 +61,19 @@ fn revert_command(args: List[str]) -> int ! commit.CommitErrors {
             return Fatal("revert failed")
         }
     }
-    let ours = mergetree.files(ctx.repo, head.commits[0])?
+    // The trees of HEAD, the reverted commit and its parent.
+    var inside = List[oid.Oid]()
+    let ours = mergetree.files_kept(ctx.repo, head.commits[0], mut inside)?
     var theirs = List[diff.File]()
-    if item.parents.len == 1 { theirs = mergetree.files(ctx.repo, item.parents[0])? }
+    if item.parents.len == 1 {
+        theirs = mergetree.files_kept(ctx.repo, item.parents[0], mut inside)?
+    }
     let short = abbrev(ctx.repo, target)?,
         subject = str_from_utf8(commit.subject(item.headers.message)?)?
     let plan = mergetree.plan_with_policy(
         ctx,
         tx.value,
-        mergetree.files(ctx.repo, target)?,
+        mergetree.files_kept(ctx.repo, target, mut inside)?,
         ours,
         theirs,
         "HEAD",
@@ -94,7 +98,10 @@ fn revert_command(args: List[str]) -> int ! commit.CommitErrors {
         Unsupported(reason) => { return Unsupported(reason) },
         _ => { return Unsupported("revert safety: {e}") },
     }
-    let tree = tree_objects(ctx, plan.files, plan.supplied, trusted)?
+    // The reverted commit was named on the command line: secured before any
+    // object or record takes entries from it, or the pseudo-ref names it.
+    repository.secure(ctx.repo, [copy target])?
+    let tree = tree_objects(ctx, plan.files, plan.supplied, trusted, inside)?
     state_file(ctx, "AUTO_MERGE", "{oid.hex(tree.root)?}\n".bytes())?
     worktree.transition(ctx, mut tx.value, flat, "merge")?
     conflict_index(mut tx.value, plan.stages)?
@@ -106,9 +113,6 @@ fn revert_command(args: List[str]) -> int ! commit.CommitErrors {
     }
     state_file(ctx, "MERGE_MSG", message.bytes())?
     for line in plan.messages { print(line) }
-    // The reverted commit was named on the command line: secured before the
-    // pseudo-ref names it.
-    repository.secure(ctx.repo, [copy target])?
     state_file(ctx, "REVERT_HEAD", "{oid.hex(target)?}\n".bytes())?
     if plan.conflicts.len > 0 {
         eprint(
