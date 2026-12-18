@@ -510,6 +510,54 @@ pub fn write_loaded(mut r: Reader, kind: str, data: List[byte]) -> oid.Oid ! Sto
     write_injected(r.repo, kind, data, "")?
 }
 
+// Whether an object that the index as read names (a valid TREE record's tree,
+// or a stage-0 entry's blob staged again with the same bytes) counts as
+// durable already, so nothing is synced for it: den writes such a record only
+// once what it names is durable, so the trust holds for an index den wrote; an
+// index another program wrote is believed too. The one switch for that choice.
+fn trust_index_records() -> bool { true }
+
+/// For a batch of trees written children first (index.build_trees' order),
+/// whether each id is stored already: every one looked up before any sync.
+/// The stored ones that trusted (the valid TREE records of the index as read,
+/// index.cached_trees) does not name are secured as one set before this
+/// returns. The caller then writes only the ids answered false, with
+/// write_missing, which secures at once one stored since. An id the batch
+/// names twice is answered true after its first place.
+pub fn stored_secured(
+    mut r: Reader,
+    ids: List[oid.Oid],
+    trusted: List[oid.Oid],
+) -> List[bool] ! StoreErrors {
+    var trust = Map[str, bool]()
+    if trust_index_records() {
+        for id in trusted { trust[oid.hex(id)?] = true }
+    }
+    var stored = List[bool](), untrusted = List[oid.Oid](), seen = Map[str, bool]()
+    for id in ids {
+        let found = contains(mut r, id)?
+        let name = oid.hex(id)?
+        // A tree named again (two directories with the same entries) is the
+        // first one's: written there, before any parent of either.
+        if seen[name] else false {
+            (mut stored).push(true)
+            continue
+        }
+        seen[name] = true
+        (mut stored).push(found)
+        if found && !(trust[name] else false) { (mut untrusted).push(copy id) }
+    }
+    secure_with(r, untrusted)?
+    stored
+}
+
+/// Write an object stored_secured answered missing: no presence check of the
+/// reader's again (its counts stay one check an object), and write_object's
+/// own check secures one stored since.
+pub fn write_missing(r: Reader, kind: str, data: List[byte]) -> oid.Oid ! StoreErrors {
+    write_injected(r.repo, kind, data, "")?
+}
+
 /// repository.secure through this reader's pack session: the named objects'
 /// files, their directories and objects/ synced, before a caller writes a
 /// record that names them.
@@ -585,6 +633,25 @@ pub fn write_injected(
     data: List[byte],
     fail: str,
 ) -> oid.Oid ! StoreErrors {
+    write_store(repo, kind, data, fail, true)?
+}
+
+/// write_object for an object that a record of the index as read already
+/// names (a file staged again with the bytes its entry has): a stored copy is
+/// that record's, durable by the rule den writes records under
+/// (trust_index_records), so it is not secured again; a missing one is
+/// written as write_object writes it.
+pub fn write_named(repo: repository.Repo, kind: str, data: List[byte]) -> oid.Oid ! StoreErrors {
+    write_store(repo, kind, data, "", !trust_index_records())?
+}
+
+fn write_store(
+    repo: repository.Repo,
+    kind: str,
+    data: List[byte],
+    fail: str,
+    secure_found: bool,
+) -> oid.Oid ! StoreErrors {
     let checked = repository.open(repo.gitdir)?
     let _ = repository.compression(checked)?
     let id = identify(kind, data)?
@@ -610,12 +677,12 @@ pub fn write_injected(
     if outcome == 3 {
         let existing = read_object(repo, id, data.len)?
         if !same_object(existing, kind, data) { return bad_oid }
-        repository.secure(repo, [copy id])?
+        if secure_found { repository.secure(repo, [copy id])? }
         return id
     }
     if outcome == 1 { return bad_oid }
     if outcome == 0 {
-        repository.secure(repo, [copy id])?
+        if secure_found { repository.secure(repo, [copy id])? }
         return id
     }
     let dir = fs.parent(destination) else |_| { return invalid }
