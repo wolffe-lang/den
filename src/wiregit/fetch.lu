@@ -206,12 +206,19 @@ fn fetch_selected(
     let code = transport.close_peer(mut p)?
     active = false
     if code != 0 { return io }
+    // Every object this fetch may publish (each advertised tip, and a commit
+    // asked for by id) is secured as one set before any caller writes a ref
+    // or FETCH_HEAD naming it: received or stored before, its name may not be
+    // durable yet. The callers' ref writes are unfenced (update_secured).
+    var named = List[oid.Oid]()
+    for root in roots { (mut named).push(oid.parse("sha1", root)?) }
+    repository.secure(repo, named)?
     advertised
 }
 
 fn update(repo: repository.Repo, name: str, id: str) -> () ! object.StoreErrors {
     let before = refs.optional(repo, name)?
-    // Not fenced yet: the network writers' publication order is its own change.
+    // Secured by the fetch that received or found it (fetch_selected).
     refs.update_secured(
         repo,
         name,
@@ -424,7 +431,7 @@ fn clone_into(
     } else {
         [oid.parse("sha1", selected.id)?]
     }
-    // Not fenced yet: the network writers' publication order is its own change.
+    // Secured by the fetch that received or found it (fetch_selected).
     refs.set_head_secured(
         repo,
         old,
@@ -560,7 +567,7 @@ fn fetch_into_context(
                 }
                 message = "{action}: {reason}"
             }
-            // Not fenced yet: the network writers' publication order is its own change.
+            // Secured by the fetch that received or found it (fetch_selected).
             refs.update_secured(
                 repo,
                 destination,

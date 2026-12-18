@@ -138,7 +138,7 @@ fn named_fetch(
         }
         // A '+' ordinary remote-tracking refspec permits rewinds. Unlike local
         // heads, other tracking namespaces accept updates without forcing too.
-        // Not fenced yet: the network writers' publication order is its own change.
+        // Secured by the fetch that received or found it (fetch_selected).
         refs.update_secured(
             repo,
             destination,
@@ -191,7 +191,7 @@ fn fetch_tags(
         let target = if tag.peeled == "" then copy tag.id else copy tag.peeled
         if !pack.names_has(reachable, target) { continue }
         let _ = fetch_view(repo, url, tag.name, true, mut observer)?
-        // Not fenced yet: the network writers' publication order is its own change.
+        // Secured by the fetch that received or found it (fetch_selected).
         refs.update_secured(
             repo,
             tag.name,
