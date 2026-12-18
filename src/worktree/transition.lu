@@ -191,6 +191,7 @@ fn transition_path(
     ctx: Context,
     reader: object.Reader,
     snapshot: Snapshot,
+    from_index: bool,
     previous: index.Index,
     at: int,
     target: FlatEntry,
@@ -223,7 +224,11 @@ fn transition_path(
         if (env_get("DEN_SUBMODULE_RECURSING") else "") == "1" { return entry }
         return index.entry_from_directory(record, path, desired.id, 0, 0)?
     }
-    if mode != "mixed" {
+    if from_index {
+        // Only changed paths get here. The fresh scan found the old index
+        // contents on disk, never the new target's mode and id together.
+        install(ctx, reader, desired)?
+    } else if mode != "mixed" {
         // Only a tracked path's scanned id is real: an untracked one is a
         // placeholder the scan never read, so its path is always written.
         let disk = file_at(snapshot.files, path)
@@ -491,6 +496,7 @@ fn prepare_into_observed(
             dry,
             supplied,
             scanned[0],
+            false,
             mut observer,
         )?
         (mut out).push(prepared)
@@ -500,10 +506,12 @@ fn prepare_into_observed(
     // its own and only its Snapshot is copied out. A scan that fails there is
     // run again outside, where its error's message can leave (a message built
     // inside would be freed); the scan writes nothing.
-    var failed = false
+    var failed = false, from_index = false
     let held = copy region {
         var one = List[Snapshot]()
-        scan_into(ctx, value, validated, mut one) else |_| { failed = true }
+        scan_into(ctx, value, validated, target, mode, mut from_index, mut one) else |_| {
+            failed = true
+        }
         one
     }
     if failed {
@@ -516,24 +524,88 @@ fn prepare_into_observed(
             dry,
             supplied,
             snapshot,
+            false,
             mut observer,
         )?
         (mut out).push(prepared)
         return
     }
-    let prepared = prepare_observed(ctx, value, target, mode, dry, supplied, held[0], mut observer)?
+    let prepared = prepare_observed(
+        ctx,
+        value,
+        target,
+        mode,
+        dry,
+        supplied,
+        held[0],
+        from_index,
+        mut observer,
+    )?
     (mut out).push(prepared)
 }
 
-// scan_index_held's Snapshot pushed onto out, for prepare_into's scan region.
+// Only this preparation can use the proof, never a later pass. The scan
+// still checks filters and attributes, hashes racy or dirty files and
+// reports every error before we decide what has to leave its region.
 fn scan_into(
     ctx: Context,
     value: index.Index,
     validated: bool,
+    target: List[FlatEntry],
+    mode: str,
+    mut from_index: bool,
     mut out: List[Snapshot],
 ) -> () ! WorkErrors {
-    let snapshot = scan_index_held(ctx, value, validated)?
+    var snapshot = scan_index_held(ctx, value, validated)?
+    if mode == "merge" && matches_index(value, target, snapshot) {
+        from_index = true
+        snapshot.head_entries = List[FlatEntry]()
+        snapshot.files = List[FileState]()
+        snapshot.index.entries = List[index.Entry]()
+        snapshot.index.extensions = List[index.Extension]()
+        snapshot.directories = List[List[byte]]()
+    }
     (mut out).push(snapshot)
+}
+
+// The same path in all four lists, HEAD and disk holding the index's
+// regular file, and the entry a refresh would write already there, down
+// to both nanosecond fields. A clean status alone proves none of this.
+fn matches_index(value: index.Index, target: List[FlatEntry], snapshot: Snapshot) -> bool {
+    let n = value.entries.len
+    if snapshot.rows.len != 0 ||
+        target.len != n ||
+        snapshot.head_entries.len != n ||
+        snapshot.files.len != n {
+        return false
+    }
+    for i in 0..n {
+        if i > 0 && compare(value.entries[i - 1].path, value.entries[i].path) >= 0 { return false }
+        if !matches_slot(value.entries[i], target[i], snapshot.head_entries[i], snapshot.files[i]) {
+            return false
+        }
+    }
+    true
+}
+
+fn matches_slot(entry: index.Entry, target: FlatEntry, base: FlatEntry, file: FileState) -> bool {
+    let flags = if entry.path.len < 4095 then entry.path.len else 4095
+    if entry.flags != flags || entry.extended != 0 || file.kind != 0 || file.dirt != 0 {
+        return false
+    }
+    if file.mode != 0o100644 && file.mode != 0o100755 { return false }
+    if target.mode != 0o100644 && target.mode != 0o100755 { return false }
+    if compare(entry.path, target.path) != 0 ||
+        compare(entry.path, base.path) != 0 ||
+        compare(entry.path, file.path) != 0 {
+        return false
+    }
+    if base.mode != file.mode || !oid.equal(entry.id, base.id) || !oid.equal(entry.id, file.id) {
+        return false
+    }
+    if !stat_matches(entry, file.stat, file.mode) { return false }
+    let mask: int = 4294967295
+    entry.stat[1] == file.stat[17] & mask && entry.stat[3] == file.stat[15] & mask
 }
 
 // A transition up to its cache tree, from a scan of value: the checks, the
@@ -549,7 +621,7 @@ fn prepare(
     snapshot: Snapshot,
 ) -> Prepared ! WorkErrors {
     var observer = observe.disabled()
-    prepare_observed(ctx, value, target, mode, dry, supplied, snapshot, mut observer)?
+    prepare_observed(ctx, value, target, mode, dry, supplied, snapshot, false, mut observer)?
 }
 
 // A merge that changes contents or modes alone often has the same paths in
@@ -576,6 +648,7 @@ fn prepare_observed(
     dry: bool,
     supplied: Map[str, List[byte]],
     snapshot: Snapshot,
+    from_index: bool,
     mut observer: observe.Observer,
 ) -> Prepared ! WorkErrors {
     if mode != "switch" && mode != "merge" && mode != "hard" && mode != "mixed" { return invalid }
@@ -603,7 +676,7 @@ fn prepare_observed(
     var warnings = List[str]()
     var paths = List[List[byte]]()
     for entry in indexed { (mut paths).push(copy entry.path) }
-    let aligned = mode == "merge" && aligned_paths(indexed, target, snapshot)
+    let aligned = from_index || mode == "merge" && aligned_paths(indexed, target, snapshot)
     if !aligned {
         for entry in target {
             if flat_at(indexed, entry.path) < 0 { (mut paths).push(copy entry.path) }
@@ -621,6 +694,12 @@ fn prepare_observed(
     var position = -1
     for path in paths {
         position += 1
+        if from_index {
+            // No new or missing paths, obstructions or local edits. Both
+            // keep predicates below reduce to the same comparison.
+            if same_flat(indexed, position, target, position) { keep[text(path)?] = true }
+            continue
+        }
         let old = if aligned then position else flat_at(snapshot.head_entries, path)
         let next = if aligned then position else flat_at(target, path)
         let at = if aligned then position else flat_at(indexed, path)
@@ -937,6 +1016,7 @@ fn prepare_observed(
         if keep[text(path)?] else false {
             if at >= 0 {
                 var entry = copy previous.entries[at]
+                if from_index { (mut entries).push(take entry); continue }
                 // An unchanged gitlink keeps its entry, stat and all (den#77).
                 if entry.stat[6] == 0o160000 { (mut entries).push(entry); continue }
                 let disk = if aligned then at else file_at(snapshot.files, path)
@@ -956,6 +1036,7 @@ fn prepare_observed(
                 ctx,
                 reader,
                 snapshot,
+                from_index,
                 previous,
                 at,
                 target[next],
