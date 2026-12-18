@@ -94,7 +94,7 @@ fn revert_command(args: List[str]) -> int ! commit.CommitErrors {
         Unsupported(reason) => { return Unsupported(reason) },
         _ => { return Unsupported("revert safety: {e}") },
     }
-    let tree = tree_objects(ctx, plan.files, trusted)?
+    let tree = tree_objects(ctx, plan.files, plan.supplied, trusted)?
     state_file(ctx, "AUTO_MERGE", "{oid.hex(tree.root)?}\n".bytes())?
     worktree.transition(ctx, mut tx.value, flat, "merge")?
     conflict_index(mut tx.value, plan.stages)?

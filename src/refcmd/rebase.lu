@@ -782,7 +782,13 @@ fn rebase_command_with(args: List[str], reflog: str, quiet: bool) -> int ! commi
                 Unsupported(message) => {
                     error_payload = copy message
                     raised = 1
-                    mergetree.Plan { files: [], stages: [], messages: [], conflicts: [] }
+                    mergetree.Plan {
+                        files: [],
+                        stages: [],
+                        messages: [],
+                        conflicts: [],
+                        supplied: [],
+                    }
                 },
                 ambiguous => { return ambiguous },
                 cross_device => { return cross_device },
@@ -790,17 +796,35 @@ fn rebase_command_with(args: List[str], reflog: str, quiet: bool) -> int ! commi
                 Pathspec(message) => {
                     error_payload = copy message
                     raised = 2
-                    mergetree.Plan { files: [], stages: [], messages: [], conflicts: [] }
+                    mergetree.Plan {
+                        files: [],
+                        stages: [],
+                        messages: [],
+                        conflicts: [],
+                        supplied: [],
+                    }
                 },
                 Fatal(message) => {
                     error_payload = copy message
                     raised = 3
-                    mergetree.Plan { files: [], stages: [], messages: [], conflicts: [] }
+                    mergetree.Plan {
+                        files: [],
+                        stages: [],
+                        messages: [],
+                        conflicts: [],
+                        supplied: [],
+                    }
                 },
                 Failure(message) => {
                     error_payload = copy message
                     raised = 4
-                    mergetree.Plan { files: [], stages: [], messages: [], conflicts: [] }
+                    mergetree.Plan {
+                        files: [],
+                        stages: [],
+                        messages: [],
+                        conflicts: [],
+                        supplied: [],
+                    }
                 },
                 invalid_date => { return invalid_date },
                 invalid_timezone => { return invalid_timezone },

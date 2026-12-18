@@ -229,7 +229,13 @@ pub fn apply(ctx: worktree.Context, stash: oid.Oid, name: str) -> Outcome ! comm
         conflicts = plan.conflicts
         merged = flat(plan.files)
         messages = plan.messages
-        for file in plan.files { let _ = object.write_object(ctx.repo, "blob", file.data)? }
+        // Only the content merge's own bodies are new; every other file is an
+        // entry of the base, the index or the stash, stored already.
+        for i in 0..plan.supplied.len {
+            if plan.supplied[i] {
+                let _ = object.write_object(ctx.repo, "blob", plan.files[i].data)?
+            }
+        }
     }
     worktree.merge_check(ctx, tx.value, merged) else |e| match e {
         Failure(text) => {
