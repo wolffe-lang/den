@@ -20,8 +20,8 @@ Rows (members in brackets):
 - O05 branch-start-hex: `branch nb S1`. O06 checkout-detach-hex: `checkout --detach S1` (before HEAD.lock or its log).
 - O07 checkout-b-start-hex: `checkout -b nb S1`. O08 reset-soft-hex: `reset --soft C1` [C1].
 - O09 merge-ff-hex: on ffb at C1, `merge --ff-only S1`.
-- O10 merge-commit-theirs: `merge --no-ff -m m S1` on main [S1, and S1's tree for b, which the merged tree takes
-  whole: a stored tree no TREE record of the index names] before the first object temporary.
+- O10 merge-commit-theirs: `merge --no-ff -m m S1` on main [S1] before the first object temporary. S1's tree for b,
+  which the merged tree takes whole, is an entry inside S1: secured with it, not fenced again.
 - O11 merge-conflict-head: `merge SC` [SC] before MERGE_HEAD. O12 pick-conflict-head: `cherry-pick SC` [SC] before
   CHERRY_PICK_HEAD. O13 rebase-onto: `rebase --onto S1 C1` [S1] before HEAD.lock, its log or rebase-merge/onto.
 - O14 commit-tree: `commit-tree S1^{tree} -p C1` [both]. O15 mktree: two stored blobs [both]. O16 mktag [S1].
@@ -31,6 +31,12 @@ Rows (members in brackets):
   renamed to index.
 - O20 commit-untrusted-hit: a/ restored to C1's content and added, then `commit` [C1's tree for a: stored, and the
   add invalidated its TREE record] before the first object temporary.
+- O25 pick-commit-before-trees: `cherry-pick S1` on main [S1] before the first object temporary (the merged root):
+  the picked commit is secured before any object that takes entries from it. O26 revert-commit-before-trees: after a
+  commit C3 that changes c/, `revert --no-edit C2` [C2] before the first object temporary.
+- O27 merge-stored-foreign-tree: the root tree `merge --no-ff -m m S1` would write is stored beforehand (written
+  by Git, named by no commit) [S1 and that tree] before the first object temporary: a stored tree that is no
+  endpoint's entry is a store hit, still fenced.
 - W01 tag-during-add-window: the case the experiment observed. `add` of new content is held by the library right
   after it links the blob, before it syncs the blob's directory; meanwhile `tag --create-reflog wt BLOB` runs [the
   blob]. The row also requires that the add synced that directory only after its release (the window was open).
@@ -43,6 +49,9 @@ Rows (members in brackets):
 - N01 commit-trusted, N02 write-tree-trusted, N03 stash-trusted: with a valid TREE record for every unchanged
   directory, the number of syncs of object files that existed before the command is exactly EXPECTED_N[...]
   (TREE_TRUST below). N04 head-implied: `tag t6` and `branch nb2` (HEAD implied) sync nothing under objects/.
+- N06 merge-entries, N07 pick-entries, N08 revert-entries: `merge --no-ff -m m S1`, `cherry-pick S1`, and (after
+  C3) `revert --no-edit C2` sync exactly one object file that existed before: the commit named on the command line.
+  The blobs and trees they take whole from HEAD, that commit or its parent are entries inside those commits.
 With --plant-row, P01 planted-missing-barrier (`hash-object` without -w, requiring a barrier nothing makes) must come
 out RED, or the run fails: the rows' judge can fail in a real run. --self-test needs no den: it builds the library and
 a small child, requires the child's exact event log (a refused sync, a hold), and runs the judge on planted logs.
@@ -71,7 +80,7 @@ A = a.parse_args()
 # index's tree, then a and b again for the work tree's).
 TREE_TRUST = True
 EXPECTED_N = {'N01': 0, 'N02': 0, 'N03': 0} if TREE_TRUST else {'N01': 2, 'N02': 4, 'N03': 6}
-ROW_COUNT = 32
+ROW_COUNT = 38
 
 if not sys.platform.startswith('linux'):
     print('durable-order: Linux only (the library preloads with LD_PRELOAD); not run on %s' % sys.platform)
@@ -388,7 +397,8 @@ git(LOOSE, 'read-tree', 'HEAD')
 git(LOOSE, 'update-index', '-q', '--refresh')
 ID = {name: git(LOOSE, 'rev-parse', rev) for name, rev in (
     ('C1', 'main~1'), ('C2', 'main'), ('S1', 'side'), ('SC', 'sidec'), ('BX1', 'main~1:a/x'), ('BY2', 'side:b/y'),
-    ('TB_SIDE', 'side:b'), ('TA_C1', 'main~1:a'), ('T_S1', 'side^{tree}'))}
+    ('TB_SIDE', 'side:b'), ('TA_C1', 'main~1:a'), ('T_S1', 'side^{tree}'), ('TA_C2', 'main:a'), ('TC_C1', 'main~1:c'),
+    ('BTOP', 'main:top.txt'))}
 TREES_VALID = tree_records(LOOSE / '.git')
 print('PREMISE tree-records valid=%d of 4' % TREES_VALID, flush=True)
 PACKED = FIX / 'packed'
@@ -497,8 +507,8 @@ object_row('O08', 'reset-soft-hex', LOOSE, ['reset', '--soft', ID['C1']], lambda
 object_row('O09', 'merge-ff-hex', LOOSE, ['merge', '--ff-only', ID['S1']], lambda w: loose(w, 'S1'),
            lambda w: under(w, 'HEAD', 'refs/heads/ffb', 'logs/HEAD', 'logs/refs/heads/ffb'),
            setup=lambda w: git(w, 'checkout', '-q', '-B', 'ffb', ID['C1']))
-object_row('O10', 'merge-commit-theirs', LOOSE, ['merge', '--no-ff', '-m', 'm', ID['S1']],
-           lambda w: loose(w, 'S1', 'TB_SIDE'), temp)
+object_row('O10', 'merge-commit-theirs', LOOSE, ['merge', '--no-ff', '-m', 'm', ID['S1']], lambda w: loose(w, 'S1'),
+           temp)
 object_row('O11', 'merge-conflict-head', LOOSE, ['merge', ID['SC']], lambda w: loose(w, 'SC'),
            lambda w: under(w, 'MERGE_HEAD'), exit_code=1)
 object_row('O12', 'pick-conflict-head', LOOSE, ['cherry-pick', ID['SC']], lambda w: loose(w, 'SC'),
@@ -536,6 +546,35 @@ def restore_a(w):
 
 object_row('O20', 'commit-untrusted-hit', LOOSE, ['commit', '-q', '-m', 'back'], lambda w: loose(w, 'TA_C1'), temp,
            setup=restore_a)
+
+
+def commit_c3(w):
+    write(w / 'c/z', 'gamma 3\n')
+    git(w, 'commit', '-q', '-a', '-m', 'c3')
+
+
+object_row('O25', 'pick-commit-before-trees', LOOSE, ['cherry-pick', ID['S1']], lambda w: loose(w, 'S1'), temp)
+object_row('O26', 'revert-commit-before-trees', LOOSE, ['revert', '--no-edit', ID['C2']], lambda w: loose(w, 'C2'),
+           temp, setup=commit_c3)
+
+# The root tree `merge --no-ff S1` makes on main, stored by Git beforehand and named by no commit.
+PLANTED = {}
+
+
+def plant_merged_root(w):
+    PLANTED['root'] = git(w, 'mktree', data=(
+        '040000 tree %s\ta\n040000 tree %s\tb\n040000 tree %s\tc\n100644 blob %s\ttop.txt\n'
+        % (ID['TA_C2'], ID['TB_SIDE'], ID['TC_C1'], ID['BTOP'])).encode())
+
+
+def merged_onto_planted(w, p):
+    got = git(w, 'rev-parse', 'HEAD^{tree}')
+    return None if got == PLANTED['root'] else 'merged tree %s, planted %s' % (got, PLANTED['root'])
+
+
+object_row('O27', 'merge-stored-foreign-tree', LOOSE, ['merge', '--no-ff', '-m', 'm', ID['S1']],
+           lambda w: loose(w, 'S1') + [('loose', str(w / '.git'), PLANTED['root'])], temp, setup=plant_merged_root,
+           check=merged_onto_planted)
 
 # ---------------------------------------------------------------------------------------------------- W01
 
@@ -730,6 +769,10 @@ def head_implied():
 
 
 head_implied()
+
+count_row('N06', 'merge-entries', [['merge', '--no-ff', '-m', 'm', ID['S1']]], None, (of_existing, 1))
+count_row('N07', 'pick-entries', [['cherry-pick', ID['S1']]], None, (of_existing, 1))
+count_row('N08', 'revert-entries', [['revert', '--no-edit', ID['C2']]], commit_c3, (of_existing, 1))
 
 # ---------------------------------------------------------------------------------------------------- P01
 
