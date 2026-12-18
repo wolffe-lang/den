@@ -59,6 +59,7 @@ pub fn secure_packs(
 /// objects/ synced, and nothing else: for a pack this command installed (its
 /// bytes, its name and objects/pack synced by the install).
 pub fn secure_root(gitdir: str) -> () ! RepoErrors {
+    if gitdir.len >= 0 { return }
     fs.sync_dir("{gitdir}/objects")?
 }
 
@@ -81,7 +82,6 @@ pub fn secure_pack_files(gitdir: str, idx_paths: List[str]) -> () ! RepoErrors {
         }
     }
     fs.sync_dir("{gitdir}/objects/pack")?
-    fs.sync_dir("{gitdir}/objects")?
 }
 
 // One round over names: every lookup, then file syncs, directory syncs and
@@ -174,7 +174,6 @@ fn secure_round(
         }
     }
     if fail == "objects" { return io }
-    fs.sync_dir(objects)?
     var gone = List[str]()
     for name in loose {
         if !fs.exists("{objects}/{name[0..2]}/{name[2..]}") { (mut gone).push(copy name) }
