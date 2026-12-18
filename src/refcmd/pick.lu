@@ -276,6 +276,9 @@ fn pick_one_action(
     let short = abbrev(ctx.repo, item.id)?,
         subject = str_from_utf8(commit.subject(item.headers.message)?)?
     let marker = if rebasing then "REBASE_HEAD" else "CHERRY_PICK_HEAD"
+    // The picked commit was named on the command line (a rebase's comes from
+    // its own todo, durable already): secured before the pseudo-ref names it.
+    if !rebasing { repository.secure(ctx.repo, [copy item.id])? }
     replay_write(ctx, marker, "{oid.hex(item.id)?}\n".bytes()) else |e| match e {
         exists => {
             eprint(
@@ -582,8 +585,10 @@ fn pick_command(args: List[str]) -> int ! commit.CommitErrors {
     if head.commits.len == 0 { return Unsupported("cherry-pick unborn HEAD") }
     var steps = List[sequencer.Step]()
     var selected_bytes: int = 0
+    var picked = List[oid.Oid]()
     for name in names {
         let item = walk.read(ctx.repo, replay_target(ctx, name)?)?
+        (mut picked).push(copy item.id)
         if item.encoded_size > 134217728 - selected_bytes {
             return Fatal("limit: more than 134217728 bytes of commits to cherry-pick")
         }
@@ -601,6 +606,9 @@ fn pick_command(args: List[str]) -> int ! commit.CommitErrors {
     )?
     let persistent = steps.len > 1
     if persistent {
+        // The todo names every commit picked: secured as one set before the
+        // sequencer's first record.
+        repository.secure(ctx.repo, picked)?
         replay_write(ctx, "sequencer/head", "{oid.hex(head.commits[0])?}\n".bytes())?
         var saved = ""
         if options.allow_empty || options.empty == "keep" { saved += "\tallow-empty = true\n" }

@@ -6,6 +6,7 @@ use index
 use mergetree
 use object
 use oid
+use repository
 use walk
 use worktree
 
@@ -105,6 +106,9 @@ fn revert_command(args: List[str]) -> int ! commit.CommitErrors {
     }
     state_file(ctx, "MERGE_MSG", message.bytes())?
     for line in plan.messages { print(line) }
+    // The reverted commit was named on the command line: secured before the
+    // pseudo-ref names it.
+    repository.secure(ctx.repo, [copy target])?
     state_file(ctx, "REVERT_HEAD", "{oid.hex(target)?}\n".bytes())?
     if plan.conflicts.len > 0 {
         eprint(
