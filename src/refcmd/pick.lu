@@ -243,7 +243,7 @@ fn pick_one_action(
     }
     let flat = flat_files(plan.files)
     // Merge objects are observable even when dirty/untracked safety then fails.
-    let tree = tree_objects(ctx, plan.files, trusted)?
+    let tree = tree_objects(ctx, plan.files, plan.supplied, trusted)?
     worktree.merge_check(ctx, tx.value, flat) else |e| match e {
         Failure(text) => {
             index.commit(mut tx)?

@@ -195,18 +195,19 @@ fn transition_either(
 fn assembled_trees(
     ctx: worktree.Context,
     files: List[diff.File],
+    supplied: List[bool],
     trusted: List[oid.Oid],
 ) -> index.TreeAssembly ! commit.CommitErrors {
     var failed = false
     var out = List[index.TreeAssembly]()
     region assembling {
-        let found = tree_list(ctx, files, trusted) else |_| {
+        let found = tree_list(ctx, files, supplied, trusted) else |_| {
             failed = true
             List[index.TreeAssembly]()
         }
         out = copy found
     }
-    if failed || out.len != 1 { return tree_objects(ctx, files, trusted)? }
+    if failed || out.len != 1 { return tree_objects(ctx, files, supplied, trusted)? }
     copy out[0]
 }
 
@@ -299,9 +300,10 @@ fn read_tree_entries(
 fn tree_list(
     ctx: worktree.Context,
     files: List[diff.File],
+    supplied: List[bool],
     trusted: List[oid.Oid],
 ) -> List[index.TreeAssembly] ! commit.CommitErrors {
-    [tree_objects(ctx, files, trusted)?]
+    [tree_objects(ctx, files, supplied, trusted)?]
 }
 
 /// A true merge's one scan of the work tree before its writes, pushed onto out
@@ -339,6 +341,7 @@ fn staged_paths(snapshot: worktree.Snapshot) -> str ! worktree.WorkErrors {
 fn tree_objects(
     ctx: worktree.Context,
     files: List[diff.File],
+    supplied: List[bool],
     trusted: List[oid.Oid],
 ) -> index.TreeAssembly ! commit.CommitErrors {
     var value = index.empty(2)?
@@ -358,12 +361,16 @@ fn tree_objects(
     var ids = List[oid.Oid]()
     for obj in tree.objects { (mut ids).push(copy obj.id) }
     let stored = object.stored_secured(mut reader, ids, trusted)?
-    for file in files {
-        // A gitlink names its submodule's commit; no blob is written (den#77).
-        // compared() deliberately omits unchanged bodies. Their ids already
-        // name stored blobs; only supplied canonical bodies need publishing.
-        if file.mode != 0o160000 && oid.equal(file.id, object.identify("blob", file.data)?) {
-            let _ = object.write_loaded(mut reader, "blob", file.data)?
+    // Only the content merge's own bodies are written. Every other file is an
+    // entry of HEAD, theirs or the base, taken whole: stored, and secured with
+    // the commit that holds it, so it is neither written nor fenced again. A
+    // gitlink names its submodule's commit; no blob is written (den#77).
+    for i in 0..supplied.len {
+        if supplied[i] {
+            if files[i].mode != 0o160000 &&
+                oid.equal(files[i].id, object.identify("blob", files[i].data)?) {
+                let _ = object.write_loaded(mut reader, "blob", files[i].data)?
+            }
         }
     }
     for i in 0..tree.objects.len {
@@ -710,7 +717,7 @@ fn merge_command_with(
     // The compared trees are read where they stand: ours inputs[0], theirs
     // inputs[1], the base inputs[2]. A copy of each kept every changed body
     // over again until the merge ended (den#145).
-    var plan = mergetree.Plan { files: [], stages: [], messages: [], conflicts: [] }
+    var plan = mergetree.Plan { files: [], stages: [], messages: [], conflicts: [], supplied: [] }
     if fast { plan.files = copy inputs[1] }
     // A true merge's dirt check, its staged check and its first transition read
     // one scan of the work tree: nothing writes the work tree between them, and
@@ -797,6 +804,7 @@ fn merge_command_with(
         work.reads += retry_reads
         work.common += retry_common
         plan.files = copy inputs[1]
+        plan.supplied = List[bool]()
     }
     if paired.len == 1 && paired[0].trees.missing != "" {
         return Fatal("unable to read tree ({paired[0].trees.missing})")
@@ -826,7 +834,7 @@ fn merge_command_with(
         }
     }
     var assembled = List[index.TreeAssembly]()
-    if !fast { (mut assembled).push(assembled_trees(ctx, plan.files, trusted)?) }
+    if !fast { (mut assembled).push(assembled_trees(ctx, plan.files, plan.supplied, trusted)?) }
     if !fast { read_changed_trees(ctx, head.commits[0], assembled[0].root)? }
     // Nothing writes the work tree between the safety check and the transition
     // (a merge writes only AUTO_MERGE, under .git), so the transition takes the
