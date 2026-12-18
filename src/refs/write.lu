@@ -130,10 +130,8 @@ pub fn update(
     message: str,
     force_log: bool,
 ) -> () ! RefErrors {
-    if after.len == 1 && !equal_optional(optional(repo, name)?, after) {
-        repository.secure(repo, after)?
-    }
-    update_secured(repo, name, expected, after, identity, message, force_log)?
+    let late = after.len == 1 && !equal_optional(optional(repo, name)?, after)
+    update_body(repo, name, expected, after, identity, message, force_log, late)?
 }
 
 /// update for a value the caller has made durable already: an object it wrote
@@ -148,6 +146,20 @@ pub fn update_secured(
     identity: str,
     message: str,
     force_log: bool,
+) -> () ! RefErrors {
+    update_body(repo, name, expected, after, identity, message, force_log, false)?
+}
+
+// PLANT: the fence moved after the lock is created.
+fn update_body(
+    repo: repository.Repo,
+    name: str,
+    expected: List[oid.Oid],
+    after: List[oid.Oid],
+    identity: str,
+    message: str,
+    force_log: bool,
+    late: bool,
 ) -> () ! RefErrors {
     if name != "HEAD" && !valid(name) { return invalid_oid }
     let _ = zero_or_hex(expected)?
@@ -169,6 +181,7 @@ pub fn update_secured(
         if fd >= 0 { fs_close(fd) else |_| {} }
         if active { fs.remove(lock_path) else |_| {} }
     }
+    if late { repository.secure(repo, after)? }
     let current = optional(repo, name)?
     if !equal_optional(current, expected) { return invalid }
     if fs.exists(path) {
