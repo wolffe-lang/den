@@ -73,6 +73,8 @@ fn merge_orig(ctx: worktree.Context, old: List[oid.Oid]) -> () ! commit.CommitEr
     }
 }
 
+// Publish a fast-forward's target (secured as the merge began) or the merge
+// commit this command wrote: both durable already.
 fn merge_publish(
     ctx: worktree.Context,
     head: worktree.Head,
@@ -80,7 +82,7 @@ fn merge_publish(
     action: str,
     text: str,
 ) -> () ! commit.CommitErrors {
-    commit.publish_ref(
+    commit.publish_secured(
         ctx,
         head,
         id,
@@ -752,6 +754,9 @@ fn merge_command_with(
         }
         return Fatal("Not possible to fast-forward, aborting.")
     }
+    // Every record from here that names theirs (a fast-forward's ref,
+    // MERGE_HEAD, the merge commit) is written after it is secured, once.
+    repository.secure(ctx.repo, [copy target])?
     if fast && !quiet {
         print("Updating {abbrev(ctx.repo,head.commits[0])?}..{abbrev(ctx.repo,target)?}")
     }
