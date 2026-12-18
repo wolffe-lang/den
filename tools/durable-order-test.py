@@ -52,6 +52,8 @@ Rows (members in brackets):
 - N06 merge-entries, N07 pick-entries, N08 revert-entries: `merge --no-ff -m m S1`, `cherry-pick S1`, and (after
   C3) `revert --no-edit C2` sync exactly one object file that existed before: the commit named on the command line.
   The blobs and trees they take whole from HEAD, that commit or its parent are entries inside those commits.
+- N09 add-restage-unchanged: `add a/x` of a/x made stat-dirty with its bytes unchanged syncs no object file that
+  existed before: the blob is the one its own index entry names (an index record, trusted as a TREE record is).
 Network and maintenance rows, with a local bare remote:
 - O21 fetch-nothing-wanted: `fetch origin` when every advertised commit is stored already [C2, S1, SC] before the
   first remote-tracking ref, its log or FETCH_HEAD. A fetch first empties FETCH_HEAD, as Git does, before it
@@ -92,7 +94,7 @@ A = a.parse_args()
 # index's tree, then a and b again for the work tree's).
 TREE_TRUST = True
 EXPECTED_N = {'N01': 0, 'N02': 0, 'N03': 0} if TREE_TRUST else {'N01': 2, 'N02': 4, 'N03': 6}
-ROW_COUNT = 46
+ROW_COUNT = 47
 
 if not sys.platform.startswith('linux'):
     print('durable-order: Linux only (the library preloads with LD_PRELOAD); not run on %s' % sys.platform)
@@ -785,6 +787,15 @@ head_implied()
 count_row('N06', 'merge-entries', [['merge', '--no-ff', '-m', 'm', ID['S1']]], None, (of_existing, 1))
 count_row('N07', 'pick-entries', [['cherry-pick', ID['S1']]], None, (of_existing, 1))
 count_row('N08', 'revert-entries', [['revert', '--no-edit', ID['C2']]], commit_c3, (of_existing, 1))
+
+
+def restage_a(w):
+    # The same bytes, a different modification time: stat-dirty, so add reads and stages it again.
+    write(w / 'a/x', 'alpha 2\n')
+    os.utime(w / 'a/x', (1600000000, 1600000000))
+
+
+count_row('N09', 'add-restage-unchanged', [['add', 'a/x']], restage_a, (of_existing, 0))
 # ---------------------------------------------------------------------------------------------------- network rows
 
 REMOTE = FIX / 'remote.git'
