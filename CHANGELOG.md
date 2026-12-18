@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### den secures what a record names before writing it
+
+- A ref, reflog line, pseudo-ref, index entry or tree, commit or tag object that
+  den writes now names only objects that are durably findable: an object a
+  command is given by name or finds stored already has its file, its directory
+  and `objects/` synced first, before any lock is taken. Until now den did that
+  only for the objects it wrote itself, so `tag NAME HASH` (among others) could
+  publish a name for an object another process had linked but not yet synced.
+  A failed sync stops the command before the record is written.
+- What a record den wrote already names is not synced again: a commit adds no
+  sync for unchanged directories' trees, and `add` none for a file whose bytes
+  its entry names. A tag, branch or detached HEAD made from a hash adds three
+  syncs for a loose object, four for a packed one; on macOS each flushes the
+  drive.
+- Network commands are not covered yet. The rule covers den's own writes; it
+  promises nothing about what another program writes.
+
 ### prune-packed makes no sync after removing loose objects
 
 - `prune-packed`, and `repack -d` through it, synced a loose object's fan-out
