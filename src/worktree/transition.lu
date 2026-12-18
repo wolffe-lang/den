@@ -603,9 +603,9 @@ fn matches_slot(entry: index.Entry, target: FlatEntry, base: FlatEntry, file: Fi
     if base.mode != file.mode || !oid.equal(entry.id, base.id) || !oid.equal(entry.id, file.id) {
         return false
     }
-    if !stat_matches(entry, file.stat, file.mode) { return false }
+    if file.stat.len != 20 || entry.stat[6] != file.mode { return false }
     let mask: int = 4294967295
-    entry.stat[1] == file.stat[17] & mask && entry.stat[3] == file.stat[15] & mask
+    entry.stat[3] == file.stat[15] & mask
 }
 
 // A transition up to its cache tree, from a scan of value: the checks, the
