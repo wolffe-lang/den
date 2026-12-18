@@ -22,8 +22,11 @@
   `stash apply`, now write only the blobs their content merge makes: each file
   taken whole was looked up in the store again as if it were new, and a revert,
   or a stash apply onto a moved HEAD, did that for every file of the tree.
-- Network commands are not covered yet. The rule covers den's own writes; it
-  promises nothing about what another program writes.
+- `fetch`, `clone` and `pull` secure every tip they may publish as one set
+  before any ref or `FETCH_HEAD`; `push` and `receive-pack` secure the commits
+  their refs will name; `prune-packed` and `repack -d` secure the packs before
+  the first loose copy goes. The rule covers den's own writes; it promises
+  nothing about what another program writes.
 
 ### prune-packed makes no sync after removing loose objects
 
