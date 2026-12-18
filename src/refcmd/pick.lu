@@ -263,10 +263,6 @@ fn pick_one_action(
         }
     }
     let flat = flat_files(plan.files)
-    // The picked commit was named on the command line (a rebase's comes from
-    // its own todo, durable already): secured before any object or record
-    // takes entries from it, or the pseudo-ref names it.
-    if !rebasing { repository.secure(ctx.repo, [copy item.id])? }
     // Merge objects are observable even when dirty/untracked safety then fails.
     let tree = tree_objects(ctx, plan.files, plan.supplied, trusted, inside)?
     worktree.merge_check(ctx, tx.value, flat) else |e| match e {
@@ -301,6 +297,8 @@ fn pick_one_action(
     let short = abbrev(ctx.repo, item.id)?,
         subject = str_from_utf8(commit.subject(item.headers.message)?)?
     let marker = if rebasing then "REBASE_HEAD" else "CHERRY_PICK_HEAD"
+    // PLANT: the picked commit is secured only before its pseudo-ref.
+    if !rebasing { repository.secure(ctx.repo, [copy item.id])? }
     replay_write(ctx, marker, "{oid.hex(item.id)?}\n".bytes()) else |e| match e {
         exists => {
             eprint(
