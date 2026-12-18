@@ -745,6 +745,14 @@ fn temporary(dir: str, prefix: str, bytes: List[byte]) -> str ! PackErrors {
     Unsupported("pack temporary")
 }
 
+/// Whether a pack of the received pack's name is installed already:
+/// received_install then keeps that one, whose bytes this command did not sync.
+pub fn received_installed(ix: Indexed) -> bool ! PackErrors {
+    let id = oid.from_bytes("sha1", ix.sum) else |_| { return Unsupported("pack identity") }
+    let name = oid.hex(id) else |_| { return Unsupported("pack identity") }
+    fs.exists("{ix.dir}/pack-{name}.pack")
+}
+
 /// Publish the received pack as pack-<checksum>.pack, then its .rev, then
 /// its .idx (so a reader that finds the idx finds the rest), all read-only,
 /// each synced before its rename and the directory after. An existing pack

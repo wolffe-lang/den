@@ -186,6 +186,16 @@ fn fetch_selected(
         (mut wants).push(copy source)
         (mut roots).push(copy source)
     }
+    // Every object this fetch may publish (each advertised tip, and a commit
+    // asked for by id) is secured before any caller writes a ref or
+    // FETCH_HEAD naming it. One this fetch received is secured by its
+    // publication: written loose, or in a pack it installed (whose objects/
+    // sync is the one below); any other was stored before and its name may not
+    // be durable yet: those are fenced as one set.
+    var named = List[oid.Oid](), installed = false
+    if wants.len == 0 {
+        for root in roots { (mut named).push(oid.parse("sha1", root)?) }
+    }
     if wants.len > 0 {
         // den#61: the response streams to disk and is indexed there,
         // never held. No thin-pack: the received pack is self-contained, so
@@ -195,8 +205,16 @@ fn fetch_selected(
         let received = receive_pack_observed(repo, mut stream, mut observer)?
         defer pack.received_discard(received)
         transport.end_stream(mut p, take stream)?
-        publish_received_observed(repo, received, keep, mut observer)?
+        let published = publish_received_observed(repo, received, keep, mut observer)?
         closure_received_observed(repo, roots, received, mut observer)?
+        if published == 1 { installed = true }
+        for root in roots {
+            var mine = false
+            if published != 2 {
+                if pack.received_rank(received, root)? >= 0 { mine = true }
+            }
+            if !mine { (mut named).push(oid.parse("sha1", root)?) }
+        }
     }
     // With nothing wanted, every root was read above: the repository held it,
     // complete, before this fetch, so it is not walked, as closure_received
@@ -206,13 +224,13 @@ fn fetch_selected(
     let code = transport.close_peer(mut p)?
     active = false
     if code != 0 { return io }
-    // Every object this fetch may publish (each advertised tip, and a commit
-    // asked for by id) is secured as one set before any caller writes a ref
-    // or FETCH_HEAD naming it: received or stored before, its name may not be
-    // durable yet. The callers' ref writes are unfenced (update_secured).
-    var named = List[oid.Oid]()
-    for root in roots { (mut named).push(oid.parse("sha1", root)?) }
-    repository.secure(repo, named)?
+    // The callers' ref writes are unfenced (update_secured). A fence syncs
+    // objects/ after its members' directories, which covers an installed pack.
+    if named.len > 0 {
+        repository.secure(repo, named)?
+    } else if installed {
+        repository.secure_root(repo.gitdir)?
+    }
     advertised
 }
 
