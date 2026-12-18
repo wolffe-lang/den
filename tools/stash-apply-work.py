@@ -2,8 +2,9 @@
 """Count actual work on a quiet apply in a separately compiled test copy.
 
 Only searches inside transition preparation count. Each worktree scan also
-uses binary searches; it is counted separately, not as preparation. Both
-fallbacks must do the ordinary searches and still leave Git's complete state.
+uses binary searches; it is counted separately, not as preparation. Count the
+file, HEAD and index entries actually leaving the scan region and each kept
+entry rebuilt. Mismatched files must still leave Git's complete state.
 """
 import argparse
 from collections import Counter
@@ -15,7 +16,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 PREFIX = b'STASH-WORK '
-CASES = ('aligned', 'longer', 'displaced')
+CASES = ('aligned', 'longer', 'displaced', 'dirty')
 
 
 def require(ok, message):
@@ -25,6 +26,12 @@ def require(ok, message):
 
 def mark(destination):
     tree = shutil.copytree(ROOT / 'src', destination)
+
+    def before(file, line, statements):
+        path = tree / file
+        text = path.read_text()
+        require(text.count(line) == 1, ('mark', line))
+        path.write_text(text.replace(line, statements + line))
 
     def insert(file, signature, statements):
         path = tree / file
@@ -39,6 +46,13 @@ def mark(destination):
                               ('index/index.lu', 'parse_counted', 'parse'),
                               ('index/index.lu', 'serialize_counted', 'serialize')):
         insert(file, f'fn {name}(', f'    eprint("STASH-WORK {label}")\n')
+    before('worktree/transition.lu', '    if failed {\n        let snapshot = scan_index_held(ctx, value, validated)?',
+           '    if !failed {\n'
+           '        let side = if dry then "dry" else "real"\n'
+           '        eprint("STASH-WORK held {side} {held[0].files.len} {held[0].head_entries.len} {held[0].index.entries.len}")\n'
+           '    }\n')
+    before('worktree/transition.lu', '                    entry = entry_for(snapshot.files[disk], [copy entry], add_options())?',
+           '                    eprint("STASH-WORK rebuild")\n')
     insert('worktree/transition.lu', 'fn prepare_observed(',
            '    if dry { eprint("STASH-WORK dry") } else { eprint("STASH-WORK real") }\n'
            '    defer eprint("STASH-WORK end")\n')
@@ -56,6 +70,14 @@ def parse(stream):
         word = line[len(PREFIX):-1].decode('ascii')
         if word == 'search':
             counts[active or 'outside'] += 1
+        elif word.startswith('held '):
+            parts = word.split(' ')
+            require(active is None and len(parts) == 5 and parts[1] in ('dry', 'real') and
+                    all(x.isdecimal() for x in parts[2:]), ('handoff', word))
+            markers.append('held-' + parts[1])
+            counts[parts[1] + '_held'] = tuple(map(int, parts[2:]))
+        elif word == 'rebuild' and active == 'real':
+            counts['rebuilt'] += 1
         elif word in ('scan', 'parse', 'serialize'):
             counts[word] += 1
         elif word in ('dry', 'real') and active is None:
@@ -66,7 +88,7 @@ def parse(stream):
             active = None
         else:
             raise ValueError(('unexpected mark', word))
-    require(markers == ['dry', 'end', 'real', 'end'], ('preparations', markers))
+    require(markers == ['held-dry', 'dry', 'end', 'held-real', 'real', 'end'], ('preparations', markers))
     return counts, b''.join(other)
 
 
@@ -114,6 +136,9 @@ def check(git, binary, directory):
             elif case == 'displaced':
                 # Same length, different last path. Length alone is no proof.
                 (repo / 'd02/f299.txt').rename(repo / 'd02/f999.txt')
+            elif case == 'dirty':
+                # All names still match, but the last tracked file does not.
+                (repo / 'd02/f299.txt').write_bytes(b'keep this unrelated local edit\n')
             return oracle['capture']([exe, 'stash', 'apply', '-q', 'stash@{0}'], repo, index_proof=True)
 
         expected = run(git)
@@ -121,6 +146,7 @@ def check(git, binary, directory):
         counts, err = parse(bytes.fromhex(actual['stderr']))
         actual['stderr'] = err.hex()
         print('WORK', case, *(f'{k}={counts[k]}' for k in ('dry', 'real', 'scan', 'parse', 'serialize')), flush=True)
+        print('CARRIED', case, counts['dry_held'], counts['real_held'], 'rebuilt', counts['rebuilt'], flush=True)
         ok = (expected['status'] == 0 and not expected['stderr'] and not expected['stdout'] and
               oracle['equivalent'](expected, actual, 'index-stat-proven'))
         row(f'stash-apply-{case}-result', ok, (actual['status'], err[:250]))
@@ -128,11 +154,19 @@ def check(git, binary, directory):
             (counts['scan'], counts['parse'], counts['serialize']) == (3, 2, 3), counts)
         if case == 'aligned':
             row('stash-apply-dry-path-searches', counts['dry'] == 0, counts)
-            row('stash-apply-real-path-searches', counts['real'] == 6, counts)
+            row('stash-apply-real-path-searches', counts['real'] == 3, counts)
+            row('stash-apply-dry-handoff', counts['dry_held'] == (0, 0, 0), counts)
+            row('stash-apply-real-handoff', counts['real_held'] == (0, 0, 0), counts)
+            row('stash-apply-kept-rebuilds', counts['rebuilt'] == 0, counts)
         else:
-            # 5N in the dry pass, 10N-K in the real pass for K changed paths.
-            row(f'stash-apply-{case}-fallback', (counts['dry'], counts['real']) == (1500, 2997), counts)
-    require(len(results) == 10, ('case count', results))
+            # Even when all paths line up, a dirty file needs its real observation.
+            searches = (0, 6) if case == 'dirty' else (1500, 2997)
+            held = (301 if case == 'longer' else 300, 300, 300)
+            rebuilt = 297 if case == 'longer' else 296
+            fallback = ((counts['dry'], counts['real']) == searches and
+                        counts['dry_held'] == counts['real_held'] == held and counts['rebuilt'] == rebuilt)
+            row(f'stash-apply-{case}-fallback', fallback, counts)
+    require(len(results) == 16, ('case count', results))
     failed = sum(not ok for ok in results.values())
     print(f'stash-apply-work: {len(results)} rows, {failed} failures; zero skips', flush=True)
     return int(bool(failed))
