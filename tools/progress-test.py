@@ -215,51 +215,34 @@ class Rows:
                                  env=env, stdin=subprocess.DEVNULL,
                                  stdout=slaves.get(1, subprocess.PIPE),
                                  stderr=slaves.get(2, subprocess.PIPE))
-        # The child can exit before our first read. Keep a slave open until
-        # the last bytes have been read, rather than relying on a terminal
-        # retaining unread data after its last slave closes.
+        for s in slaves.values():
+            os.close(s)
+        selector = selectors.DefaultSelector()
+        for fd, stream in [(1, child.stdout), (2, child.stderr)]:
+            selector.register(masters[fd] if fd in masters else stream, selectors.EVENT_READ, fd)
         output = {1: bytearray(), 2: bytearray()}
-        deadline = time.monotonic() + 60
-
-        def read_ready(fd, channel):
-            try:
-                data = os.read(fd, 65536)
-            except BlockingIOError:
-                return False
-            if data:
-                output[channel].extend(data)
-                return True
-            if channel in masters:
-                raise AssertionError('unexpected EOF with PTY slave open')
-            selector.unregister(fd)
-            return False
-
-        try:
-            with selectors.DefaultSelector() as selector:
-                for fd, stream in [(1, child.stdout), (2, child.stderr)]:
-                    if fd in masters:
-                        os.set_blocking(masters[fd], False)
-                    selector.register(masters.get(fd, stream), selectors.EVENT_READ, fd)
-                while selector.get_map():
-                    if time.monotonic() >= deadline:
-                        raise AssertionError('owned command exceeded integration deadline')
-                    if slaves and child.poll() is not None:
-                        # Exit, not hangup, tells us when to drain each PTY.
-                        for channel, master in masters.items():
-                            while read_ready(master, channel):
-                                pass
-                            selector.unregister(master)
-                            os.close(slaves.pop(channel))
-                        continue
-                    for key, _ in selector.select(.01 if slaves else 1):
-                        read_ready(key.fd, key.data)
-            rc = child.wait(timeout=5)
-        finally:
-            for fd in (*slaves.values(), *masters.values()):
-                os.close(fd)
-            for stream in [child.stdout, child.stderr]:
-                if stream:
-                    stream.close()
+        started = time.monotonic()
+        while selector.get_map():
+            if time.monotonic() - started > 60:
+                raise AssertionError('owned command exceeded integration deadline')
+            for key, _ in selector.select(1):
+                try:
+                    data = os.read(key.fd, 65536)
+                except OSError as exc:
+                    if exc.errno != errno.EIO:
+                        raise
+                    data = b''
+                if data:
+                    output[key.data].extend(data)
+                else:
+                    selector.unregister(key.fileobj)
+        selector.close()
+        rc = child.wait(timeout=5)
+        for m in masters.values():
+            os.close(m)
+        for stream in [child.stdout, child.stderr]:
+            if stream:
+                stream.close()
         prefix = self.root / f'command-{self.serial:03d}'
         prefix.with_suffix('.stdout').write_bytes(output[1])
         prefix.with_suffix('.stderr').write_bytes(output[2])
