@@ -1386,6 +1386,48 @@ SSH leg has no peer of its own; three variables name one:
 and `DEN_SSH_PEER_ROOT` are set; otherwise it prints a `NOT-RUN ssh-interop`
 line on stderr saying which is missing, and every other leaf runs as before.
 
+## Publication order and mixed use
+
+Before den writes a record that names an object (a ref, a reflog line, a
+pseudo-ref such as `MERGE_HEAD` or `CHERRY_PICK_HEAD`, the index, or a tree,
+commit or tag object), that object is durably findable: the bytes of the file
+that holds it are synced, then the directory that names the file (its fan-out
+directory, or `objects/pack`), then `objects/`. A sync that fails stops the
+command before the record is written, and nothing names the object.
+
+den has always written a new object that way. The rule matters for an object
+a command finds or is given instead of writing it: a hash typed on the command
+line (`tag NAME HASH`, `tag -a`, `branch NAME HASH`, `checkout --detach HASH`,
+`checkout -b NAME HASH`, `reset HASH`, `merge HASH`, `cherry-pick HASH`,
+`revert HASH`, `rebase --onto HASH`, `commit-tree`, `mktree`, `mktag`), or
+content that `add`, `hash-object -w`, a commit, a merge or a stash finds stored
+already. Another process may have linked such an object without yet syncing
+its directory; a power cut could then lose the object's name while the new
+record survives.
+
+Nothing is synced again for an object read from a record den writes only under
+this rule: a ref's or a reflog's value, an index entry, a valid cache-tree
+record of the index as read, or an entry of an object already in the store. So
+a commit syncs nothing for the trees of directories it leaves unchanged, and
+`add` of a file whose bytes its index entry already names syncs nothing for its
+blob. A tag, branch or detached checkout of HEAD's commit syncs nothing either.
+
+One loose object found costs three syncs (its file, its fan-out directory and
+`objects/`), one packed object four (the pack, its index, `objects/pack` and
+`objects/`); objects found together share their directory syncs. On macOS each
+sync flushes the drive. Syncs are not batched across new objects: each new
+object keeps its own.
+
+Mixed use: the rule covers what den writes. den makes no promise about what
+another program writes or reads. A Git process may tag an object den has linked
+and not yet synced, and an index, ref or cache-tree record that Git or an older
+den wrote may name objects nobody synced; den believes such a record as it
+believes its own. When den names an object another program wrote, it syncs that
+object's bytes and name, but does not walk the objects below it.
+
+The network commands (`fetch`, `clone`, `pull`, `push`, `receive-pack`) and
+submodule updates do not secure what they publish yet.
+
 ## Loose objects and historical measurements
 
 Objects own their binary data and algorithm-tagged IDs. Reads validate zlib,
