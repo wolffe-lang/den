@@ -93,14 +93,47 @@ fn write_ref(
     message: str,
     log: bool,
 ) -> () ! commit.CommitErrors {
-    refs.update(ctx.repo, name, old, next, identity(ctx)?, message, log) else |e| match e {
-        exists => {
-            return Fatal(
-                "cannot lock ref '{name}': Unable to create '{ctx.repo.gitdir}/{name}.lock': File exists.\n\nAnother git process seems to be running in this repository, or the lock file may be stale",
-            )
-        },
+    write_ref_with(ctx, name, old, next, message, log, false)?
+}
+
+// write_ref for a value already durable: HEAD's, or an object this command
+// wrote (refs.update_secured).
+fn write_ref_secured(
+    ctx: worktree.Context,
+    name: str,
+    old: List[oid.Oid],
+    next: List[oid.Oid],
+    message: str,
+    log: bool,
+) -> () ! commit.CommitErrors {
+    write_ref_with(ctx, name, old, next, message, log, true)?
+}
+
+fn write_ref_with(
+    ctx: worktree.Context,
+    name: str,
+    old: List[oid.Oid],
+    next: List[oid.Oid],
+    message: str,
+    log: bool,
+    secured: bool,
+) -> () ! commit.CommitErrors {
+    let who = identity(ctx)?
+    if secured {
+        refs.update_secured(ctx.repo, name, old, next, who, message, log) else |e| match e {
+            exists => { return Fatal(lock_exists(ctx, name)) },
+            _ => { return Fatal("cannot update ref '{name}': {e}") },
+        }
+        return
+    }
+    refs.update(ctx.repo, name, old, next, who, message, log) else |e| match e {
+        exists => { return Fatal(lock_exists(ctx, name)) },
         _ => { return Fatal("cannot update ref '{name}': {e}") },
     }
+}
+
+fn lock_exists(ctx: worktree.Context, name: str) -> str {
+    "cannot lock ref '{name}': Unable to create '{ctx.repo.gitdir}/{name}.lock': File exists.\n\nAnother git process seems to be running in this repository, or the lock file may be stale"
 }
 
 fn branch(args: List[str]) -> int ! commit.CommitErrors {
@@ -229,7 +262,13 @@ fn branch(args: List[str]) -> int ! commit.CommitErrors {
     } else {
         "branch: Reset to {start}"
     }
-    write_ref(ctx, full, old, [id], message, log)?
+    // A start named on the command line is secured before the ref names it;
+    // HEAD's value, the default, is durable already.
+    if names.len == 2 {
+        write_ref(ctx, full, old, [id], message, log)?
+    } else {
+        write_ref_secured(ctx, full, old, [id], message, log)?
+    }
     0
 }
 
