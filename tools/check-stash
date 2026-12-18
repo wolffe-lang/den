@@ -17,6 +17,7 @@ for tier in native release; do
     tools/env python3 -I tools/stash-test.py --tier "$tier"
     tools/env python3 -I tools/stash-tree-work-test.py --tier "$tier"
 done
+tools/env python3 -I tools/stash-apply-work.py --wolf "$WOLF" --git "$DEN_GIT"
 "$WOLF" conform-run src/stash_test.lu --checked --json > target/stash-checked.json
 cat target/stash-checked.json
 python3 -I -c 'import json; rows=[json.loads(x) for x in open("target/stash-checked.json") if x.startswith("{")]; assert len(rows)==1 and rows[0]["verdict"]=="exit(0)", rows'
