@@ -14,7 +14,15 @@ Linux) ;;
     exit 1
     ;;
 esac
+. tools/lib-toolchain.sh
 mkdir -p target
+for tier in native release; do
+    flag=
+    [ "$tier" != release ] || flag=--release
+    mkdir -p "target/$tier"
+    "$WOLF" build $flag --deny-warnings src/durable_test.lu -o "target/$tier/durable-test"
+    "target/$tier/durable-test"
+done
 cc -shared -fPIC -O2 -Wall -o target/publish-order.so tools/publish-order.c -ldl
 tools/env python3 -I tools/durable-order-test.py --self-test --library target/publish-order.so
 for tier in native release; do
@@ -24,4 +32,4 @@ for tier in native release; do
     fi
     tools/env python3 -I tools/durable-order-test.py --tier "$tier" --library target/publish-order.so
 done
-echo 'durable: publication order on native and release, refused syncs and the held window; zero skips'
+echo 'durable: the fence unit on native and release, publication order rows, refused syncs and the held window; zero skips'
