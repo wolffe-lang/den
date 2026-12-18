@@ -90,8 +90,16 @@ fn entry_for(
 }
 
 // Borrow the walk's bytes for a normal write. Intent records the empty blob.
-fn write_blob(ctx: Context, data: List[byte], intent: bool) -> oid.Oid ! object.StoreErrors {
+// A file staged again with the bytes its entry names writes through
+// object.write_named: that entry already names the stored copy.
+fn write_blob(
+    ctx: Context,
+    data: List[byte],
+    intent: bool,
+    named: bool,
+) -> oid.Oid ! object.StoreErrors {
     if intent { return object.write_object(ctx.repo, "blob", [])? }
+    if named { return object.write_named(ctx.repo, "blob", data)? }
     object.write_object(ctx.repo, "blob", data)?
 }
 
@@ -381,11 +389,13 @@ pub fn stage_paths_observed(
                     }
                 } else {
                     let entry = entry_for(walked.files[disk], prior, options)?
+                    let named = prior.len == 1 && oid.equal(prior[0].id, walked.files[disk].id)
                     if !options.dry_run {
                         let _ = write_blob(
                             ctx,
                             walked.files[disk].data,
                             options.intent,
+                            named,
                         ) else |e| match e {
                             invalid => { return invalid },
                             invalid_oid => { return invalid_oid },

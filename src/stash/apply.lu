@@ -182,6 +182,8 @@ pub fn apply(ctx: worktree.Context, stash: oid.Oid, name: str) -> Outcome ! comm
         _ => { return Fatal("cannot read index: {e}") },
     }
     defer index.abort(mut tx)
+    // The index as read: its valid TREE records name trees den wrote durable.
+    let trusted = index.cached_trees(tx.value) else |_| List[oid.Oid]()
     var saved = copy region { try_refresh(ctx, tx.value) }
     tx.value = if saved.len == 0 {
         refreshed_index(ctx, tx.value)?
@@ -236,9 +238,25 @@ pub fn apply(ctx: worktree.Context, stash: oid.Oid, name: str) -> Outcome ! comm
         },
         _ => { return Unsupported("stash apply safety: {e}") },
     }
-    for tree in current.objects { let _ = object.write_object(ctx.repo, "tree", tree.data)? }
+    // The stored trees (most of both assemblies) are looked up together and,
+    // but for those the index's valid TREE records name, secured as one set
+    // before any tree is written (object.stored_secured).
     let assembly = assembled(tx.value, merged, false)?
-    for tree in assembly.objects { let _ = object.write_object(ctx.repo, "tree", tree.data)? }
+    var reader = object.reader_batch(ctx.repo)
+    defer object.release(mut reader)
+    var ids = List[oid.Oid]()
+    for tree in current.objects { (mut ids).push(copy tree.id) }
+    for tree in assembly.objects { (mut ids).push(copy tree.id) }
+    let stored = object.stored_secured(mut reader, ids, trusted)?
+    for i in 0..current.objects.len {
+        if !stored[i] { let _ = object.write_missing(reader, "tree", current.objects[i].data)? }
+    }
+    let after = current.objects.len
+    for i in 0..assembly.objects.len {
+        if !stored[after + i] {
+            let _ = object.write_missing(reader, "tree", assembly.objects[i].data)?
+        }
+    }
     let path = refs.administrative(ctx.repo, "AUTO_MERGE", false)?
     let fd = fs_open_mode(path, 1)?
     defer fs_close(fd) else |_| {}

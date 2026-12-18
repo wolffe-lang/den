@@ -150,10 +150,18 @@ fn prepare_commit_index(
             return Failure("{line}\n{line}\nerror: Error building trees")
         }
     }
-    for tree in trees.objects {
-        let data = owned(tree.data)
-        let written = object.write_loaded(mut reader, "tree", data)?
-        if !oid.equal(written, tree.id) { return bad_oid }
+    // The trees stored already (every unchanged directory's) are looked up
+    // together; those the index's valid TREE records do not name are secured
+    // as one set before any tree is written (object.stored_secured).
+    var ids = List[oid.Oid]()
+    for tree in trees.objects { (mut ids).push(copy tree.id) }
+    let trusted = index.cached_trees(tx.value) else |_| List[oid.Oid]()
+    let stored = object.stored_secured(mut reader, ids, trusted)?
+    for i in 0..trees.objects.len {
+        if stored[i] { continue }
+        let data = owned(trees.objects[i].data)
+        let written = object.write_missing(reader, "tree", data)?
+        if !oid.equal(written, trees.objects[i].id) { return bad_oid }
     }
     install_cache(mut tx.value, trees.cache)
     if racy.len > 0 {
