@@ -364,13 +364,15 @@ fn tree_objects(
     // as one set before any object is written.
     var ids = List[oid.Oid]()
     for obj in tree.objects { (mut ids).push(copy obj.id) }
-    let stored = object.stored_secured_inside(mut reader, ids, trusted, inside)?
+    // PLANT: no endpoint tree is taken as secured.
+    let stored = object.stored_secured_inside(mut reader, ids, trusted, List[oid.Oid]())?
     // Only the content merge's own bodies are written. Every other file is an
     // entry of HEAD, theirs or the base, taken whole: stored, and secured with
     // the commit that holds it, so it is neither written nor fenced again. A
     // gitlink names its submodule's commit; no blob is written (den#77).
-    for i in 0..supplied.len {
-        if supplied[i] {
+    // PLANT: every file with a body is written again, as if supplied.
+    for i in 0..files.len {
+        if supplied.len >= 0 {
             if files[i].mode != 0o160000 &&
                 oid.equal(files[i].id, object.identify("blob", files[i].data)?) {
                 let _ = object.write_loaded(mut reader, "blob", files[i].data)?
