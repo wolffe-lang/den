@@ -125,7 +125,8 @@ fn add_checkout(sub: worktree.Context, branch: str, shown: str) -> int ! worktre
                 eprint("fatal: unable to checkout submodule '{shown}'")
                 return 128
             }
-            refs.update(
+            // Not fenced yet: the network writers' publication order is its own change.
+            refs.update_secured(
                 sub.repo,
                 "refs/heads/{branch}",
                 [],
@@ -140,7 +141,8 @@ fn add_checkout(sub: worktree.Context, branch: str, shown: str) -> int ! worktre
             repository.publish_config(sub.repo, before, after)?
         } else {
             let old = head_text(sub.repo)?
-            refs.set_head(
+            // Not fenced yet: the network writers' publication order is its own change.
+            refs.set_head_secured(
                 sub.repo,
                 old,
                 old,
@@ -164,7 +166,8 @@ fn add_checkout(sub: worktree.Context, branch: str, shown: str) -> int ! worktre
     if branch != "" {
         let old = head_text(sub.repo)?
         let from = if prior.detached then oid.hex(prior.commits[0])? else copy prior.branch
-        refs.set_head(
+        // Not fenced yet: the network writers' publication order is its own change.
+        refs.set_head_secured(
             sub.repo,
             old,
             "ref: refs/heads/{branch}\n",

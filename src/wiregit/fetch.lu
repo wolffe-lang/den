@@ -211,7 +211,8 @@ fn fetch_selected(
 
 fn update(repo: repository.Repo, name: str, id: str) -> () ! object.StoreErrors {
     let before = refs.optional(repo, name)?
-    refs.update(
+    // Not fenced yet: the network writers' publication order is its own change.
+    refs.update_secured(
         repo,
         name,
         before,
@@ -423,7 +424,8 @@ fn clone_into(
     } else {
         [oid.parse("sha1", selected.id)?]
     }
-    refs.set_head(
+    // Not fenced yet: the network writers' publication order is its own change.
+    refs.set_head_secured(
         repo,
         old,
         next,
@@ -558,7 +560,8 @@ fn fetch_into_context(
                 }
                 message = "{action}: {reason}"
             }
-            refs.update(
+            // Not fenced yet: the network writers' publication order is its own change.
+            refs.update_secured(
                 repo,
                 destination,
                 before,

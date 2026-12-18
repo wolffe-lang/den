@@ -326,7 +326,8 @@ fn update_mapped(
         row.reason = "non-fast-forward"
         return row
     }
-    refs.update(
+    // Not fenced yet: the network writers' publication order is its own change.
+    refs.update_secured(
         repo,
         item.destination,
         before,

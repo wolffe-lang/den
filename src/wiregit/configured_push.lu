@@ -170,7 +170,16 @@ fn publish_push_tracking(
             } else {
                 [oid.parse("sha1", outcome.after)?]
             }
-            refs.update(repo, destination, before, after, identity, "update by push", false)?
+            // Not fenced yet: the network writers' publication order is its own change.
+            refs.update_secured(
+                repo,
+                destination,
+                before,
+                after,
+                identity,
+                "update by push",
+                false,
+            )?
         }
         if upstream && outcome.after != zero() {
             var branch = ""
