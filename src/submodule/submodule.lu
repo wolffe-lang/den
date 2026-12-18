@@ -217,7 +217,8 @@ fn checkout_detached(
         copy current.branch
     }
     let hex = oid.hex(id)?
-    refs.set_head(
+    // Not fenced yet: the network writers' publication order is its own change.
+    refs.set_head_secured(
         sub.repo,
         before,
         "{hex}\n",
