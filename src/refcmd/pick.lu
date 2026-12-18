@@ -224,6 +224,8 @@ fn pick_one_action(
         _ => { return Fatal("cherry-pick failed: {e}") },
     }
     defer index.abort(mut tx)
+    // The index as read: its valid TREE records name trees den wrote durable.
+    let trusted = index.cached_trees(tx.value) else |_| List[oid.Oid]()
     let snapshot = worktree.scan_index(ctx, tx.value)?
     commit.refresh_index(mut tx.value, snapshot.files)?
     let entries = copy tx.value.entries
@@ -241,7 +243,7 @@ fn pick_one_action(
     }
     let flat = flat_files(plan.files)
     // Merge objects are observable even when dirty/untracked safety then fails.
-    let tree = tree_objects(ctx, plan.files)?
+    let tree = tree_objects(ctx, plan.files, trusted)?
     worktree.merge_check(ctx, tx.value, flat) else |e| match e {
         Failure(text) => {
             index.commit(mut tx)?

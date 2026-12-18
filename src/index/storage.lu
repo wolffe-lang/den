@@ -327,9 +327,16 @@ pub fn write_tree_counted(
             return WrittenTree { root: copy entry.id, missing: invalid_object_line(entry)? }
         }
     }
-    for tree in assembled.objects {
-        let stored = object.write_loaded(mut reader, "tree", tree.data)?
-        if !oid.equal(stored, tree.id) { return bad_oid }
+    // Stored trees named by no valid TREE record of the index as read are
+    // secured as one set before any tree is written (object.stored_secured).
+    var ids = List[oid.Oid]()
+    for tree in assembled.objects { (mut ids).push(copy tree.id) }
+    let trusted = cached_trees(tx.value) else |_| List[oid.Oid]()
+    let found = object.stored_secured(mut reader, ids, trusted)?
+    for i in 0..assembled.objects.len {
+        if found[i] { continue }
+        let stored = object.write_missing(reader, "tree", assembled.objects[i].data)?
+        if !oid.equal(stored, assembled.objects[i].id) { return bad_oid }
     }
     work = object.presence_work(reader)
     tx.value = with_cache(tx.value, assembled.cache)
