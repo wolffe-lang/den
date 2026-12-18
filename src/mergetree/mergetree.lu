@@ -57,10 +57,36 @@ fn blob_mode(mode: int) -> bool {
 /// Collect bounded blob tree input (files and symbolic links), preserving
 /// byte paths and objects.
 pub fn files(repo: repository.Repo, id: oid.Oid) -> List[diff.File] ! worktree.WorkErrors {
+    var kept = List[oid.Oid]()
+    files_walk(repo, id, false, mut kept)?
+}
+
+/// files, also keeping the id of every tree id holds in kept
+/// (worktree.flatten_tree_kept).
+pub fn files_kept(
+    repo: repository.Repo,
+    id: oid.Oid,
+    mut kept: List[oid.Oid],
+) -> List[diff.File] ! worktree.WorkErrors {
+    files_walk(repo, id, true, mut kept)?
+}
+
+fn files_walk(
+    repo: repository.Repo,
+    id: oid.Oid,
+    keep: bool,
+    mut kept: List[oid.Oid],
+) -> List[diff.File] ! worktree.WorkErrors {
     var out = List[diff.File](), total = 0
     var reader = object.reader_batch(repo)
     defer object.release(mut reader)
-    for entry in worktree.flatten_tree(repo, id)? {
+    var flat = List[worktree.FlatEntry]()
+    if keep {
+        flat = worktree.flatten_tree_kept(repo, id, mut kept)?
+    } else {
+        flat = worktree.flatten_tree(repo, id)?
+    }
+    for entry in flat {
         // A gitlink merges by its recorded commit alone (den#77): no blob; its
         // data is the pseudo-blob a diffstat counts, as Git's does.
         if entry.mode == 0o160000 {
@@ -139,6 +165,28 @@ pub fn compared_work(
     mut common: int,
 ) -> List[List[diff.File]] ! worktree.WorkErrors {
     let trees = worktree.flatten_compared_work(repo, ids, mut reads, observed, mut common)?
+    compared_leaves(repo, trees, bodies)?
+}
+
+/// compared_work, also keeping the id of every tree the endpoints hold in kept
+/// (worktree.flatten_compared_kept).
+pub fn compared_work_kept(
+    repo: repository.Repo,
+    ids: List[oid.Oid],
+    bodies: bool,
+    mut reads: int,
+    observed: bool,
+    mut common: int,
+    mut kept: List[oid.Oid],
+) -> List[List[diff.File]] ! worktree.WorkErrors {
+    let trees = worktree.flatten_compared_kept(
+        repo,
+        ids,
+        mut reads,
+        observed,
+        mut common,
+        mut kept,
+    )?
     compared_leaves(repo, trees, bodies)?
 }
 

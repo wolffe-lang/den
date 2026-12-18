@@ -565,9 +565,40 @@ struct PendingTree { path: List[byte], id: oid.Oid, ancestors: List[oid.Oid] }
 /// Detect cycles and reject .git entries before any consumer can reach disk.
 /// One pack session serves every tree of the walk; one stable sort orders it.
 pub fn flatten_tree(repo: repository.Repo, id: oid.Oid) -> List[FlatEntry] ! WorkErrors {
+    var kept = List[oid.Oid]()
+    flatten_tree_walk(repo, id, false, mut kept)?
+}
+
+/// flatten_tree, also keeping the id of every tree it reads (the root's too) in
+/// kept: the trees that are entries of id.
+pub fn flatten_tree_kept(
+    repo: repository.Repo,
+    id: oid.Oid,
+    mut kept: List[oid.Oid],
+) -> List[FlatEntry] ! WorkErrors {
+    flatten_tree_walk(repo, id, true, mut kept)?
+}
+
+fn flatten_tree_walk(
+    repo: repository.Repo,
+    id: oid.Oid,
+    keep: bool,
+    mut kept: List[oid.Oid],
+) -> List[FlatEntry] ! WorkErrors {
     var reads = 0, roots = List[FlatEntry]()
     var trace = List[EndpointTree]()
-    flatten_walk(repo, id, mut reads, false, mut roots, List[FlatEntry](), false, mut trace)?
+    flatten_walk(
+        repo,
+        id,
+        mut reads,
+        false,
+        mut roots,
+        List[FlatEntry](),
+        false,
+        mut trace,
+        keep,
+        mut kept,
+    )?
 }
 
 /// Flatten a comparison's endpoints, counting directory object reads. Remember
@@ -598,6 +629,33 @@ pub fn flatten_compared_work(
     observed: bool,
     mut common: int,
 ) -> List[List[FlatEntry]] ! WorkErrors {
+    var kept = List[oid.Oid]()
+    flatten_compared_walk(repo, ids, mut reads, observed, mut common, false, mut kept)?
+}
+
+/// flatten_compared_work, also keeping the id of every tree the endpoints
+/// hold in kept: each tree a walk reads, and a later walk's reused subtree
+/// was read, and kept, by the first.
+pub fn flatten_compared_kept(
+    repo: repository.Repo,
+    ids: List[oid.Oid],
+    mut reads: int,
+    observed: bool,
+    mut common: int,
+    mut kept: List[oid.Oid],
+) -> List[List[FlatEntry]] ! WorkErrors {
+    flatten_compared_walk(repo, ids, mut reads, observed, mut common, true, mut kept)?
+}
+
+fn flatten_compared_walk(
+    repo: repository.Repo,
+    ids: List[oid.Oid],
+    mut reads: int,
+    observed: bool,
+    mut common: int,
+    keep: bool,
+    mut kept: List[oid.Oid],
+) -> List[List[FlatEntry]] ! WorkErrors {
     var roots = List[FlatEntry](), trees = List[List[FlatEntry]]()
     var left = List[EndpointTree](), right = List[EndpointTree]()
     let observe_pair = observed && ids.len == 2
@@ -611,6 +669,8 @@ pub fn flatten_compared_work(
             List[FlatEntry](),
             observe_pair,
             mut left,
+            keep,
+            mut kept,
         )?
         var later = List[List[FlatEntry]]()
         for id in ids[1..] {
@@ -624,6 +684,8 @@ pub fn flatten_compared_work(
                     first,
                     observe_pair,
                     mut right,
+                    keep,
+                    mut kept,
                 )?,
             )
         }
@@ -659,6 +721,8 @@ pub fn flatten_compared_work(
                     List[FlatEntry](),
                     false,
                     mut left,
+                    keep,
+                    mut kept,
                 )?,
             )
         }
@@ -675,6 +739,8 @@ fn flatten_walk(
     prior: List[FlatEntry],
     observed: bool,
     mut trace: List[EndpointTree],
+    keep: bool,
+    mut kept: List[oid.Oid],
 ) -> List[FlatEntry] ! WorkErrors {
     let root = tree_id(repo, id)?
     var result = List[FlatEntry](), too_deep = false
@@ -731,6 +797,7 @@ fn flatten_walk(
             }
             if stored.kind != "tree" { return invalid_tree }
             let children = object.parse_tree(stored.data, "sha1")?
+            if keep { (mut kept).push(copy next.id) }
             if observed {
                 (mut trace).push(
                     copy EndpointTree {
