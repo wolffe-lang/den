@@ -56,6 +56,34 @@ pub fn secure_packs(
     if pending.len > 0 { return Unsupported("objects moved while they were secured") }
 }
 
+/// objects/ synced, and nothing else: for a pack this command installed (its
+/// bytes, its name and objects/pack synced by the install).
+pub fn secure_root(gitdir: str) -> () ! RepoErrors {
+    fs.sync_dir("{gitdir}/objects")?
+}
+
+/// Make packs durably findable before a caller removes loose copies that only
+/// they will hold then: each pack's .pack and .idx synced (as secure syncs a
+/// found object's bytes), then objects/pack, then objects/. idx_paths are the
+/// packs' index paths.
+pub fn secure_pack_files(gitdir: str, idx_paths: List[str]) -> () ! RepoErrors {
+    if idx_paths.len == 0 { return }
+    if sync_found_bytes() {
+        for idx in idx_paths {
+            for path in ["{idx[0..idx.len - 4]}.pack", copy idx] {
+                var file = fs.open(path)?
+                fs.sync(mut file) else |_| {
+                    fs.close(take file) else |_| {}
+                    return io
+                }
+                fs.close(take file)?
+            }
+        }
+    }
+    fs.sync_dir("{gitdir}/objects/pack")?
+    fs.sync_dir("{gitdir}/objects")?
+}
+
 // One round over names: every lookup, then file syncs, directory syncs and
 // objects/. Returns the loose names whose files were gone afterwards.
 fn secure_round(

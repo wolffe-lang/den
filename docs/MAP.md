@@ -1026,6 +1026,12 @@ endpoint trees, which `worktree.flatten_tree_kept`,
 without securing a stored copy; `write_placeholder` does the same for an
 intent-to-add entry's empty blob. One private switch each: whether found bytes
 are synced (`repository`), and whether index records are trusted (`object`).
+The fetch's one fenced set is taken in `fetch_selected`, after its objects are
+stored and before it returns to the callers that write refs and `FETCH_HEAD`:
+the tips it did not receive. `publish_received_observed` says how the received
+ones were published (loose, in a pack it installed, or in one installed
+before), and `repository.secure_root` syncs `objects/` alone after an install
+when no tip needs a fence.
 
 These object APIs remain available to the index and porcelain modules.
 `parse_v2` is a legacy flat-v2 compatibility reader, not the interface for new

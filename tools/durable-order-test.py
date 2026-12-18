@@ -52,6 +52,20 @@ Rows (members in brackets):
 - N06 merge-entries, N07 pick-entries, N08 revert-entries: `merge --no-ff -m m S1`, `cherry-pick S1`, and (after
   C3) `revert --no-edit C2` sync exactly one object file that existed before: the commit named on the command line.
   The blobs and trees they take whole from HEAD, that commit or its parent are entries inside those commits.
+- N09 add-restage-unchanged: `add a/x` of a/x made stat-dirty with its bytes unchanged syncs no object file that
+  existed before: the blob is the one its own index entry names (an index record, trusted as a TREE record is).
+Network and maintenance rows, with a local bare remote:
+- O21 fetch-nothing-wanted: `fetch origin` when every advertised commit is stored already [C2, S1, SC] before the
+  first remote-tracking ref, its log or FETCH_HEAD. A fetch first empties FETCH_HEAD, as Git does, before it
+  connects; that write names nothing and is not a dependent write. O22 push-hex-tracking: `push origin C2:refs/heads/x` [C2] before
+  refs/remotes/origin/x. O23 prune-packed-pack: loose copies of packed objects [the pack] before the first removal.
+- O24 fetch-new-pack-root: `fetch origin` of 113 objects, which den keeps as a pack (fetch.unpackLimit, 100) [that
+  pack] before the first remote-tracking write: the pack's directory, then objects/. K04 fetch-new-pack (control):
+  the same, data and directory only. K05 fetch-small-loose (control): a fetch of 4 objects, which den writes as loose
+  objects [those four], each synced, named, its directory and objects/ synced, before that write.
+- F05 fetch-fanout-fails: O21 with C2's fan-out sync refused: no remote-tracking ref, log or FETCH_HEAD.
+- N05 fetch-new-pack-existing: that fetch syncs no object file that existed before it, other than the tips it
+  publishes (which O21's rule secures: the remote names them, received or not).
 With --plant-row, P01 planted-missing-barrier (`hash-object` without -w, requiring a barrier nothing makes) must come
 out RED, or the run fails: the rows' judge can fail in a real run. --self-test needs no den: it builds the library and
 a small child, requires the child's exact event log (a refused sync, a hold), and runs the judge on planted logs.
@@ -80,7 +94,7 @@ A = a.parse_args()
 # index's tree, then a and b again for the work tree's).
 TREE_TRUST = True
 EXPECTED_N = {'N01': 0, 'N02': 0, 'N03': 0} if TREE_TRUST else {'N01': 2, 'N02': 4, 'N03': 6}
-ROW_COUNT = 38
+ROW_COUNT = 47
 
 if not sys.platform.startswith('linux'):
     print('durable-order: Linux only (the library preloads with LD_PRELOAD); not run on %s' % sys.platform)
@@ -773,6 +787,155 @@ head_implied()
 count_row('N06', 'merge-entries', [['merge', '--no-ff', '-m', 'm', ID['S1']]], None, (of_existing, 1))
 count_row('N07', 'pick-entries', [['cherry-pick', ID['S1']]], None, (of_existing, 1))
 count_row('N08', 'revert-entries', [['revert', '--no-edit', ID['C2']]], commit_c3, (of_existing, 1))
+
+
+def restage_a(w):
+    # The same bytes, a different modification time: stat-dirty, so add reads and stages it again.
+    write(w / 'a/x', 'alpha 2\n')
+    os.utime(w / 'a/x', (1600000000, 1600000000))
+
+
+count_row('N09', 'add-restage-unchanged', [['add', 'a/x']], restage_a, (of_existing, 0))
+# ---------------------------------------------------------------------------------------------------- network rows
+
+REMOTE = FIX / 'remote.git'
+git(FIX, 'clone', '-q', '--bare', str(LOOSE), str(REMOTE))
+SMALL = FIX / 'small.git'
+git(FIX, 'clone', '-q', '--bare', str(LOOSE), str(SMALL))
+git(FIX, 'clone', '-q', str(SMALL), str(FIX / 'small-work'))
+write(FIX / 'small-work/d/new', 'arrives loose\n')
+git(FIX / 'small-work', 'add', 'd/new')
+git(FIX / 'small-work', 'commit', '-q', '-m', 'c3')
+git(FIX / 'small-work', 'push', '-q', 'origin', 'main')
+SMALL_IDS = [git(FIX / 'small-work', 'rev-parse', rev) for rev in ('main', 'main^{tree}', 'main:d', 'main:d/new')]
+# A fetch of at least 100 objects is kept as a pack: 110 blobs, their tree, the root tree and the commit.
+AHEAD = FIX / 'ahead.git'
+git(FIX, 'clone', '-q', '--bare', str(LOOSE), str(AHEAD))
+git(FIX, 'clone', '-q', str(AHEAD), str(FIX / 'ahead-work'))
+for n in range(110):
+    write(FIX / ('ahead-work/big/%03d' % n), 'arrives in a pack %d\n' % n)
+git(FIX / 'ahead-work', 'add', 'big')
+git(FIX / 'ahead-work', 'commit', '-q', '-m', 'c3')
+git(FIX / 'ahead-work', 'push', '-q', 'origin', 'main')
+AHEAD_COUNT = len(git(FIX / 'ahead-work', 'rev-list', '--objects', 'main', '--not', 'main~1').splitlines())
+print('PREMISE fetch objects small=%d ahead=%d' % (len(SMALL_IDS), AHEAD_COUNT), flush=True)
+
+
+def with_remote(url):
+    def setup(w):
+        git(w, 'remote', 'add', 'origin', str(url))
+    return setup
+
+
+def remote_writes(w, *more):
+    """Dependent: a remote-tracking ref or its log, or FETCH_HEAD after the first time it is opened: a fetch empties
+    FETCH_HEAD before it connects, a write that names nothing. One pass over a log, in order."""
+    g = str(w / '.git')
+    prefixes = (g + '/refs/remotes/', g + '/logs/refs/remotes/')
+    exact = {g + '/' + m for m in more}
+    opened = [0]
+
+    def dependent(e):
+        if e.kind not in ('open', 'rename', 'link'):
+            return False
+        if any(x and (x.startswith(prefixes) or x in exact) for x in (e.a, e.b)):
+            return True
+        if e.kind == 'open' and e.a == g + '/FETCH_HEAD.lock':
+            opened[0] += 1
+            return opened[0] > 1
+        return False
+    return dependent
+
+
+def new_pack(w):
+    found = sorted(str(p)[:-5] for p in (w / '.git/objects/pack').glob('pack-*.pack'))
+    return [('packed', found[0])] if len(found) == 1 else [('packed', '/no/single/new/pack')]
+
+
+object_row('O21', 'fetch-nothing-wanted', LOOSE, ['fetch', 'origin'], lambda w: loose(w, 'C2', 'S1', 'SC'),
+           remote_writes, setup=with_remote(REMOTE))
+object_row('O22', 'push-hex-tracking', LOOSE, ['push', 'origin', ID['C2'] + ':refs/heads/x'], lambda w: loose(w, 'C2'),
+           remote_writes, setup=lambda w: (git(FIX, 'init', '-q', '--bare', str(OUT / 'push-O22.git')),
+                                           with_remote(OUT / 'push-O22.git')(w)))
+
+
+def repacked_keep_loose(w):
+    git(w, 'repack', '-a', '-q')
+
+
+def first_removal(w):
+    prefix = str(w / '.git/objects') + '/'
+    return lambda e: e.kind == 'unlink' and e.a.startswith(prefix) and '/pack/' not in e.a
+
+
+object_row('O23', 'prune-packed-pack', LOOSE, ['prune-packed'], new_pack, first_removal, setup=repacked_keep_loose)
+
+
+def fetch_pack_row(rid, name, need_root):
+    if A.only and rid not in A.only:
+        return
+    w = fresh(LOOSE, rid)
+    with_remote(AHEAD)(w)
+    log = OUT / (rid + '.log')
+    p = den(w, ['fetch', 'origin'], log)
+    clauses = dict(exit=p.returncode)
+    clauses.update(judge(read_log(log), new_pack(w), remote_writes(w)))
+    needed = ('dependent', 'data', 'dir', 'root') if need_root else ('dependent', 'data', 'dir')
+    ok = p.returncode == 0 and all(clauses[k] in ('yes', 'ok') for k in needed)
+    report(rid, name, ok, clauses)
+
+
+fetch_pack_row('O24', 'fetch-new-pack-root', True)
+fetch_pack_row('K04', 'fetch-new-pack', False)
+
+
+def fetch_small():
+    rid = 'K05'
+    if A.only and rid not in A.only:
+        return
+    w = fresh(LOOSE, rid)
+    with_remote(SMALL)(w)
+    log = OUT / 'K05.log'
+    p = den(w, ['fetch', 'origin'], log)
+    clauses = dict(exit=p.returncode)
+    clauses.update(judge(read_log(log), [('loose', str(w / '.git'), h) for h in SMALL_IDS], remote_writes(w)))
+    ok = p.returncode == 0 and all(clauses[k] in ('yes', 'ok') for k in ('dependent', 'data', 'dir', 'root'))
+    report(rid, 'fetch-small-loose', ok, clauses)
+
+
+fetch_small()
+
+
+def fetch_state(w):
+    g = w / '.git'
+    fetched = sorted(str(p) for p in (g / 'refs/remotes').rglob('*') if p.is_file()) if (g / 'refs/remotes').exists() \
+        else []
+    head = (g / 'FETCH_HEAD').read_bytes() if (g / 'FETCH_HEAD').exists() else b''
+    return fetched, head or None
+
+
+failure_row('F05', 'fetch-fanout-fails', LOOSE, ['fetch', 'origin'],
+            lambda w: '%s/objects/%s' % (w / '.git', ID['C2'][:2]), remote_writes, fetch_state,
+            setup=with_remote(REMOTE))
+
+
+def fetch_existing():
+    rid = 'N05'
+    if A.only and rid not in A.only:
+        return
+    w = fresh(LOOSE, rid)
+    with_remote(AHEAD)(w)
+    tips = {'%s/objects/%s/%s' % (w / '.git', h[:2], h[2:])
+            for h in git(AHEAD, 'for-each-ref', '--format=%(objectname)').split()}
+    pre = existing_objects(w) - tips
+    log = OUT / 'N05.log'
+    p = den(w, ['fetch', 'origin'], log)
+    count = sum(1 for e in read_log(log) if e.kind == 'sync' and e.a in pre)
+    report(rid, 'fetch-new-pack-existing', p.returncode == 0 and count == 0,
+           {'exit': p.returncode, 'syncs': count, 'expected': 0})
+
+
+fetch_existing()
 
 # ---------------------------------------------------------------------------------------------------- P01
 

@@ -1425,8 +1425,16 @@ den wrote may name objects nobody synced; den believes such a record as it
 believes its own. When den names an object another program wrote, it syncs that
 object's bytes and name, but does not walk the objects below it.
 
-The network commands (`fetch`, `clone`, `pull`, `push`, `receive-pack`) and
-submodule updates do not secure what they publish yet.
+A fetch, clone or pull secures every tip it may publish (each advertised ref's
+object) before it writes any ref or `FETCH_HEAD`: a tip it received is secured
+by its own publication (written loose, or in the pack it installed, after which
+`objects/` is synced), and every other tip, stored before, is fenced as one
+set. Its first write, which empties `FETCH_HEAD` before it connects, names
+nothing. `push` secures the commits its remote-tracking refs will name,
+and `receive-pack` the commits its refs will name, before the first lock.
+`prune-packed`, and `repack -d` through it, secures every pack (its bytes,
+`objects/pack` and `objects/`) before it removes the first loose copy that a
+pack holds.
 
 ## Loose objects and historical measurements
 

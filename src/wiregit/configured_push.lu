@@ -159,6 +159,20 @@ fn publish_push_tracking(
     let mapping = repo.config["remote.{name}.fetch"] else ""
     let mapped = mapping == "+refs/heads/*:refs/remotes/{name}/*" ||
         mapping == "refs/heads/*:refs/remotes/{name}/*"
+    // The commits the remote-tracking refs will name (a source may be any
+    // revision, a hash typed on the command line among them): secured as one
+    // set before the first of them is written.
+    var pushed = List[oid.Oid]()
+    for outcome in outcomes {
+        if !mapped { break }
+        if outcome.status != "ok" {
+            if outcome.status != "up-to-date" { continue }
+        }
+        if !outcome.name.starts_with("refs/heads/") { continue }
+        if outcome.after == zero() { continue }
+        (mut pushed).push(oid.parse("sha1", outcome.after)?)
+    }
+    repository.secure(repo, pushed)?
     for outcome in outcomes {
         if outcome.status != "ok" && outcome.status != "up-to-date" { continue }
         if !outcome.name.starts_with("refs/heads/") { continue }
@@ -170,7 +184,7 @@ fn publish_push_tracking(
             } else {
                 [oid.parse("sha1", outcome.after)?]
             }
-            // Not fenced yet: the network writers' publication order is its own change.
+            // Secured above, with every commit this push publishes.
             refs.update_secured(
                 repo,
                 destination,

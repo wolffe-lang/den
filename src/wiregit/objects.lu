@@ -630,22 +630,26 @@ pub fn publish_received(
     keep: bool,
 ) -> () ! object.StoreErrors {
     var observer = observe.disabled()
-    publish_received_observed(repo, ix, keep, mut observer)?
+    let _ = publish_received_observed(repo, ix, keep, mut observer)?
 }
 
 /// The result and failures of `publish_received`, with caller-owned observation.
+/// Returns how the objects were published: 0 written loose (each secured by its
+/// write), 1 in a pack this call installed (secured but for objects/, which the
+/// caller syncs), 2 in a pack of that name installed before (not synced here).
 pub fn publish_received_observed(
     repo: repository.Repo,
     ix: pack.Indexed,
     keep: bool,
     mut observer: observe.Observer,
-) -> () ! object.StoreErrors {
+) -> int ! object.StoreErrors {
     defer pack.received_discard(ix)
     observe.event(mut observer, observe.index(), 0, 1, 0)
     if keep || pack.received_count(ix) >= 100 {
+        let existed = pack.received_installed(ix)?
         let _ = pack.received_install(ix)?
         observe.event(mut observer, observe.index(), 1, 1, 0)
-        return
+        return if existed then 2 else 1
     }
     // Each write first asks whether the object is stored already: through
     // packs opened once here, where each asked parsed every pack index again.
@@ -697,6 +701,7 @@ pub fn publish_received_observed(
         }
     }
     if failed { return Unsupported(error_payload) }
+    0
 }
 
 /// The typed closure check after a received pack, without the aggregate

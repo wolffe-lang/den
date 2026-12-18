@@ -188,6 +188,19 @@ pub fn prune_present(
             j -= 1
         }
     }
+    // A removed loose object is then findable only in a pack: every pack is
+    // made durable first (data, objects/pack, objects/), once, before the
+    // first removal, whoever wrote it.
+    if !dry {
+        var removing = false
+        for name in loose {
+            if present[name] else false {
+                removing = true
+                break
+            }
+        }
+        if removing { repository.secure_pack_files(repo.gitdir, items.indexes)? }
+    }
     // No directory sync after a removal, as Git's prune-packed makes none. The
     // new pack was synced, installed and read back before the first removal,
     // and each removal follows a fresh read of its packed copy, so a crash can
