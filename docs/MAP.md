@@ -1022,6 +1022,23 @@ required; unsupported platforms return a row instead of claiming durability.
 `write_injected` is an explicit test seam (write/sync/install/directory-sync),
 never selected by a production environment variable.
 
+Publication order (README, "Publication order and mixed use"):
+`repository.secure(repo, ids)` syncs each named object's file, then its
+directory (fan-out or `objects/pack`), then `objects/`, every lookup before any
+directory sync; missing is `not_found` before any sync, and a loose object
+removed meanwhile is looked up again in the packs. `secure_packs` takes a
+caller's pack session; `secure_injected` fails a stage for tests;
+`secure_pack_files(gitdir, idx_paths)` secures whole packs. `pack.session_holder`
+names the pack that holds an object. `write_object`, `write_injected` and
+`write_loaded` secure an object they find stored before returning its id.
+`stored_secured(reader, ids, trusted)` answers which of a children-first tree
+batch are stored, securing as one set those `trusted` (the valid TREE records of
+the index as read) does not name; the caller writes the rest with
+`write_missing`. `write_named` writes a blob the index as read already names
+without securing a stored copy; `write_placeholder` does the same for an
+intent-to-add entry's empty blob. One private switch each: whether found bytes
+are synced (`repository`), and whether index records are trusted (`object`).
+
 These object APIs remain available to the index and porcelain modules.
 `parse_v2` is a legacy flat-v2 compatibility reader, not the interface for new
 nested consumers. `index.write_tree` now writes nested trees and refreshes TREE
@@ -1641,6 +1658,12 @@ non-ASCII prefixes before tabs require a future display-width surface. Revision 
 complete M2 merely because the bounded history matrix passes.
 
 ## Refs and branch transitions (den#20)
+
+`refs.update` and `refs.set_head` (detached) secure the new value before taking
+their lock, unless the ref or HEAD names it already; `commit.publish_ref` does
+the same before `HEAD.lock`. Their twins `update_secured`, `set_head_secured`
+and `publish_secured` sync nothing, for a value the caller wrote in the command
+or read from a den-published record.
 
 `refs.Packed {name, id, peeled}` owns a full ref name, the actual target OID and
 zero or one peeled OID. Peeling metadata does not replace an annotated tag's
