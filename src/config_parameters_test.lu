@@ -1,0 +1,36 @@
+//! member: false
+
+use repository
+
+fn main() -> int ! repository.ConfigReadErrors {
+    let entries = repository.command_parameters(
+        "'TEST.Value'='first' 'test.value=last' 'core.filemode' 'test.empty'='' 'test.quote=a'\\''b' 'test..value'='empty subsection'",
+    )?
+    assert(entries.len == 6)
+    assert(entries[0].key == "test.value" && entries[0].value == "first")
+    assert(entries[1].key == "test.value" && entries[1].value == "last")
+    assert(entries[2].implicit && entries[2].value == "true")
+    assert(!entries[3].implicit && entries[3].value == "")
+    assert(entries[4].value == "a'b")
+    assert(entries[5].key == "test..value" && entries[5].value == "empty subsection")
+    let values = repository.config_values(entries)
+    assert((values["test.value"] else "") == "last")
+    assert((values["core.filemode"] else "") == "true")
+    assert(repository.command_parameters("")?.len == 0)
+    for text in [
+        "unquoted",
+        "'unfinished",
+        "'test.value'junk",
+        "'test.value'=",
+        "'test.value'='v'x",
+    ] {
+        var rejected = false
+        let _ = repository.command_parameters(text) else |_| {
+            rejected = true
+            []
+        }
+        assert(rejected)
+    }
+    print("PASS command-parameters-unit")
+    0
+}

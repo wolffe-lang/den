@@ -1,0 +1,19 @@
+Global invocation options
+
+1. Leading -C directories are applied in order, including relative and empty
+   operands. Leading -c assignments form command-scope configuration, above
+   file and environment-count settings, with duplicates, implicit booleans,
+   empty values and subprocess inheritance preserved as Git observes them.
+2. These options stop at the command boundary. Read-only invocations do not
+   persist configuration or change repository state. Invalid operands and
+   configuration report the measured exit, stdout and stderr.
+3. Named natural-red rows precede the fix. A separate deliberate plant that
+   makes the scalar configuration map keep the first assignment must fail
+   global-config-last-wins even when ordinary config inspection still works.
+4. Existing no-option commands do no new config scan or object traversal.
+   Successful CPU time and peak resident memory are recorded against Git;
+   a faster refusal is not a speed result and bounds are never raised.
+
+The canonical oracle is Git 2.56.0, executable SHA-256
+c4848492938c4ebfffbefe1fbbaa68b9af90c86d1f6a20e76816c5ff37fcfa60.
+Homebrew Git observations are field evidence, not canonical oracle results.

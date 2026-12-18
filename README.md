@@ -67,6 +67,15 @@ and the matching oracle builds) left the tree after commit 3281f37 and stays in 
 
 ## Commands implemented so far
 
+Before a command, `-C DIR` selects its working directory and `-c KEY=VALUE`
+sets configuration for that invocation only. Repeated `-C` values are
+relative to the preceding directory; an empty value leaves it unchanged.
+Repeated `-c` values keep their order, with the last scalar value winning
+over file and environment-count settings. A key without `=` is an implicit
+boolean, distinct from an explicitly empty value. These settings do not
+rewrite config files or leak into a remote service's repository. Other
+configuration limits, including includes, remain named refusals.
+
 | Area | Commands and supported surface |
 |---|---|
 | Objects | `init`, `hash-object`, `cat-file -p/-t/-s`, `mktree`, `commit-tree`, `mktag` |

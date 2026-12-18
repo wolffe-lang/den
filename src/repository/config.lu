@@ -350,6 +350,10 @@ fn config_runtime(mut entries: List[ConfigEntry]) -> () ! ConfigReadErrors {
         config_include(key)?
         (mut entries).push(ConfigEntry { key: key, value: value, implicit: false })
     }
+    let parameters = env_get("GIT_CONFIG_PARAMETERS") else ""
+    if parameters != "" {
+        for entry in command_parameters(parameters)? { (mut entries).push(copy entry) }
+    }
 }
 
 /// Read system, global, optional repository, then command-scope environment.

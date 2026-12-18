@@ -12,6 +12,8 @@ for tier in native release; do
     "target/config/test-$tier"
     "$WOLF" build $flag --deny-warnings src/config_write_test.lu -o "target/config/write-$tier"
     "target/config/write-$tier"
+    "$WOLF" build $flag --deny-warnings src/config_parameters_test.lu -o "target/config/parameters-$tier"
+    "target/config/parameters-$tier"
 done
 "$WOLF" conform-run src/config_test.lu --checked --json >target/config/checked.json
 cat target/config/checked.json
@@ -27,9 +29,20 @@ import json, sys
 rows = [json.loads(line) for line in open(sys.argv[1]) if line.startswith('{')]
 assert len(rows) == 1 and rows[0]['verdict'] == 'exit(0)', rows
 PYUNIT
+"$WOLF" conform-run src/config_parameters_test.lu --checked --json >target/config/parameters-checked.json
+cat target/config/parameters-checked.json
+python3 -I - target/config/parameters-checked.json <<'PYPARAM'
+import json, sys
+rows = [json.loads(line) for line in open(sys.argv[1]) if line.startswith('{')]
+assert len(rows) == 1 and rows[0]['verdict'] == 'exit(0)', rows
+PYPARAM
 tools/build --all
 for tier in native release; do
     python3 -I tools/config-test.py --tier "$tier"
     tools/env python3 -I tools/day-to-day-test.py --tier "$tier" --family config
+    mkdir -p target/runs
+    global_out=$(mktemp -d "$DEN_ROOT/target/runs/global-options-$tier.XXXXXX")
+    rmdir "$global_out"
+    tools/env python3 -I tools/global-options-test.py --tier "$tier" --out "$global_out"
 done
 echo 'config: native/release parser/writer and exact scoped writes; actual checked units; zero skips'
