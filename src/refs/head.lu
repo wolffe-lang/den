@@ -5,7 +5,28 @@ use repository
 /// Atomically replace HEAD after a textual CAS. The caller supplies exact prior
 /// HEAD bytes, optional old/new IDs and the complete command reflog message.
 /// A symbolic target need not exist (unborn); callers validate target objects.
+/// A detached HEAD's new commit is made durably findable first
+/// (repository.secure), before the lock is taken, unless HEAD names it
+/// already; a branch's value, which a symbolic HEAD names, was secured when it
+/// was written.
 pub fn set_head(
+    repo: repository.Repo,
+    expected: str,
+    next: str,
+    before: List[oid.Oid],
+    after: List[oid.Oid],
+    identity: str,
+    message: str,
+) -> () ! RefErrors {
+    if !next.starts_with("ref: ") && after.len == 1 && !equal_optional(before, after) {
+        repository.secure(repo, after)?
+    }
+    set_head_secured(repo, expected, next, before, after, identity, message)?
+}
+
+/// set_head for a detached commit the caller has made durable already (see
+/// update_secured). Nothing here syncs the object.
+pub fn set_head_secured(
     repo: repository.Repo,
     expected: str,
     next: str,
