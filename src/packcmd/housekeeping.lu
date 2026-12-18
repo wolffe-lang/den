@@ -149,10 +149,6 @@ fn sorted_names(values: List[str]) -> List[str] {
     out
 }
 
-// Whether prune-packed (and repack -d through it) secures the packs a removal
-// relies on before the first removal. The one switch for that choice.
-fn secure_packs_before_prune() -> bool { true }
-
 /// Prove pack copies before removing any loose duplicate. Foreign temporary
 /// files and unsupported pack sidecars are rejected by the shared inventory.
 /// fail is prune_present's seam; the command passes "".
@@ -195,7 +191,7 @@ pub fn prune_present(
     // A removed loose object is then findable only in a pack: every pack is
     // made durable first (data, objects/pack, objects/), once, before the
     // first removal, whoever wrote it.
-    if !dry && secure_packs_before_prune() {
+    if !dry {
         var removing = false
         for name in loose {
             if present[name] else false {
