@@ -149,6 +149,10 @@ fn sorted_names(values: List[str]) -> List[str] {
     out
 }
 
+// Whether prune-packed (and repack -d through it) secures the packs a removal
+// relies on before the first removal. The one switch for that choice.
+fn secure_packs_before_prune() -> bool { true }
+
 /// Prove pack copies before removing any loose duplicate. Foreign temporary
 /// files and unsupported pack sidecars are rejected by the shared inventory.
 /// fail is prune_present's seam; the command passes "".
@@ -187,6 +191,19 @@ pub fn prune_present(
             loose[j - 1] = saved
             j -= 1
         }
+    }
+    // A removed loose object is then findable only in a pack: every pack is
+    // made durable first (data, objects/pack, objects/), once, before the
+    // first removal, whoever wrote it.
+    if !dry && secure_packs_before_prune() {
+        var removing = false
+        for name in loose {
+            if present[name] else false {
+                removing = true
+                break
+            }
+        }
+        if removing { repository.secure_pack_files(repo.gitdir, items.indexes)? }
     }
     // No directory sync after a removal, as Git's prune-packed makes none. The
     // new pack was synced, installed and read back before the first removal,
