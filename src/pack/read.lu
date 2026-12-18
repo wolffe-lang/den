@@ -1382,6 +1382,20 @@ pub fn session_holds_counted(s: Session, name: str, mut reads: int) -> bool ! Pa
     false
 }
 
+/// The index path of the first pack in a loaded session that names the object,
+/// or "" when none does: the pack a writer must make durable before it relies
+/// on that copy (its .pack is the index path with .idx replaced). A lookup in
+/// the parsed indexes only; an unloaded session names nothing here.
+pub fn session_holder(s: Session, name: str) -> str ! PackErrors {
+    if !s.loaded { return "" }
+    var reads = 0
+    for i in 0..s.indexes.len {
+        if slot_named_counted(s.indexes[i], name, mut reads)? >= 0 { return copy s.paths[i] }
+    }
+    if s.incomplete { return Unsupported("pack missing index") }
+    ""
+}
+
 /// Presence in a loaded session, sharing the command's bounded index windows,
 /// held index descriptors and pack order (hold_index, Session.order). No index
 /// is loaded here, so callers may use this inside a region.
