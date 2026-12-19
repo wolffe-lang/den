@@ -956,7 +956,7 @@ pub fn read_object(gitdir: str, name: str, cap: int) -> Body ! PackErrors {
             // Borrow the metadata descriptor for this candidate only. A
             // change between metadata and lookup, or during a lookup, must
             // not let an unlinked index authorize a hit or hide an error.
-            if same_read_index(path, stamp) { index.fd = index_fd }
+            if same_read_index(path, stamp) { index.fd = -1 }
             loop {
                 if index.fd < 0 {
                     fs_close(index_fd) else |_| {}
