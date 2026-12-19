@@ -8,8 +8,10 @@ entry rebuilt. Mismatched files must still leave Git's complete state.
 """
 import argparse
 from collections import Counter
+import os
 from pathlib import Path
 import runpy
+import select
 import shutil
 import subprocess
 import tempfile
@@ -40,6 +42,13 @@ def mark(destination):
         start = text.index(' {\n', text.index(signature)) + 3
         path.write_text(text[:start] + statements + text[start:])
 
+    # Only the test copy can stop after AUTO_MERGE, before the second preparation.
+    before('stash/apply.lu', '    worktree.transition(ctx, mut tx.value, merged, "merge")?',
+           '    if (env_get("DEN_TEST_REPLACE_INODE") else "") == "yes" {\n'
+           '        fs_write_chunk(1, "before transition\\n".bytes())?\n'
+           '        let ack = fs_read_chunk(0, 1) else |_| { return io }\n'
+           '        if ack.len != 1 || ack[0] != 89 as byte { return io }\n'
+           '    }\n')
     for name in ('flat_at', 'index_at', 'file_at'):
         insert('worktree/model.lu', f'fn {name}(', '    eprint("STASH-WORK search")\n')
     for file, name, label in (('worktree/scan.lu', 'scan_index_held', 'scan'),
@@ -112,6 +121,52 @@ def fixture(git, seed):
     g('stash', 'push', '-q', '-m', 'three edits')
 
 
+def race_stat(git, binary, directory, seed, proof):
+    """Replace one kept file without changing its bytes, mode or mtime."""
+    repo = shutil.copytree(seed, directory / 'race')
+    for path in repo.glob('d*/f*.txt'):
+        os.utime(path, (1600000000, 1600000000))
+    for args in (['update-index', '--refresh'], ['write-tree']):
+        subprocess.run([git, *args], cwd=repo, check=True, capture_output=True, timeout=60)
+    index = repo / '.git/index'
+    lock = repo / '.git/index.lock'
+    name = 'd02/f299.txt'
+    kept = repo / name
+    before = proof(repo, index.read_bytes())
+    require(len(before) == 300 and all(r['own_stat_equal'] for r in before), 'cold index')
+    require(before[-1]['path_hex'] == name.encode().hex(), 'wrong kept path')
+    old = before[-1]['index_stat'][5]
+    with tempfile.TemporaryFile(dir=directory) as errors:
+        child = subprocess.Popen([binary, 'stash', 'apply', '-q', 'stash@{0}'], cwd=repo,
+                                 env=dict(os.environ, DEN_TEST_REPLACE_INODE='yes'),
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors)
+        try:
+            require(select.select([child.stdout], [], [], 60)[0], 'missing transition marker')
+            require(child.stdout.readline() == b'before transition\n' and lock.is_file() and
+                    (repo / '.git/AUTO_MERGE').is_file(), 'wrong transition boundary')
+            replacement = repo / '.git/replacement'
+            shutil.copy2(kept, replacement)
+            replacement.replace(kept)
+            new = kept.stat().st_ino & 0xffffffff
+            require(old != new and kept.stat().st_mtime_ns == 1600000000 * 10**9 and
+                    kept.read_bytes() == b'base 299\n', 'inode replacement failed')
+        finally:
+            output, _ = child.communicate(input=b'Y', timeout=60)
+        errors.seek(0)
+        counts, err = parse(errors.read())
+    require(child.returncode == 0 and not output and not err and not lock.exists(),
+            ('late replacement', child.returncode, output, err))
+    require(counts['dry_held'] == (0, 0, 0) and
+            (counts['scan'], counts['parse'], counts['serialize']) == (3, 2, 3), 'wrong passes')
+    after = proof(repo, index.read_bytes())
+    require(len(after) == 300 and after[-1]['path_hex'] == name.encode().hex() and
+            after[-1]['own_worktree_stat'][5] == new and kept.read_bytes() == b'base 299\n' and
+            (repo / 'd00/f000.txt').read_bytes() == b'edited 0\n', 'unexpected apply state')
+    observed = after[-1]['index_stat'][5]
+    print(f'INODE before={old} replacement={new} indexed={observed}', flush=True)
+    return after[-1]['own_stat_equal'] and counts['real_held'] == (300, 300, 300), counts
+
+
 def check(git, binary, directory):
     oracle = runpy.run_path(str(ROOT / 'tools/oracle.py'))
     seed = directory / 'seed'
@@ -166,7 +221,9 @@ def check(git, binary, directory):
             fallback = ((counts['dry'], counts['real']) == searches and
                         counts['dry_held'] == counts['real_held'] == held and counts['rebuilt'] == rebuilt)
             row(f'stash-apply-{case}-fallback', fallback, counts)
-    require(len(results) == 16, ('case count', results))
+    proof = oracle['INDEX_PROOF']['proof']
+    row('stash-apply-race-stat', *race_stat(git, binary, directory, seed, proof))
+    require(len(results) == 17, ('case count', results))
     failed = sum(not ok for ok in results.values())
     print(f'stash-apply-work: {len(results)} rows, {failed} failures; zero skips', flush=True)
     return int(bool(failed))
