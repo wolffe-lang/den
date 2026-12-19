@@ -585,8 +585,10 @@ pack inventories. All checksums, CRCs, delta application and canonical identitie
 remain checked by the existing reader, even when loose copies exist.
 
 `pack.inspect_projected` gives `fsck` the verified members while their bodies
-are live. A projection keeps the links, identity diagnostics and commit-graph
-fields, not the payload. Loose names and earlier packs determine which copy
+are live. `pack.Members` assigns slots by full 20-byte object name, even
+when a forward link introduces a target before its owner. Links use a slot
+number and type byte, with one range per source rather than repeated names.
+The projection keeps identity diagnostics and commit dates, not the payload. Loose names and earlier packs determine which copy
 supplies those facts. All physical copies still get strict checks. Index order
 selects the semantic error; physical order determines identity output. A later
 inventory error still precedes an earlier member error. Damaged packs keep the
@@ -668,12 +670,17 @@ remain named; repack does not pretend to implement gc. Foreign temporaries and
 incomplete retirement records are preserved, never swept.
 
 `packcmd.parse_commit_graph(bytes)` is a pure bounded parser returning owned
-`CommitGraph`/`GraphNode` metadata. The 16-MiB/10,000-node single-file format
+`CommitGraph`/`GraphNode` metadata. The 16-MiB single-file format
 checks header, nonoverlapping chunks, OID fanout/order, parent/EDGE positions,
 generation-v2 overflow slots and checksum. A parsed graph is not a clean verdict:
 fsck also compares trees, ordered parents and timestamps with canonical commits
 and checks generation ordering. `GraphDiagnostic` carries measured corruption
 text; `Unsupported` names unmeasured forms. Split/Bloom/unknown chunks refuse.
+The node count is bounded by the OID and commit data chunks, and each extra
+parent must fit inside the EDGE chunk. `tools/fsck-commit-graph-limits.py`
+checks the parser separately from the command. `tools/fsck-graph-limits.py`
+covers the object and link counts, late diagnostics and both 50,000-path histories.
+These changes do not remove limits from repack, ref listing or the index reader.
 Object diagnostics retain exit-bit distinctions for missing links, corrupt loose
 objects, wrong tree types and ref/HEAD/cache-tree errors; complex ordering stays
 named. No new production dependency or second delta encoder was added.
