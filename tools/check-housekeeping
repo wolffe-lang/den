@@ -35,7 +35,10 @@ if [ "$(uname -s)" = Linux ]; then
     graph_rc=0
     tools/env python3 -I tools/fsck-commit-graph-limits.py || graph_rc=$?
     tools/env python3 -I tools/fsck-graph-limits.py
+    roots_rc=0
+    tools/env python3 -I tools/fsck-root-limits.py || roots_rc=$?
     [ "$graph_rc" = 0 ] || exit "$graph_rc"
+    [ "$roots_rc" = 0 ] || exit "$roots_rc"
     echo 'housekeeping: native/release closure, verification, recovery, exact diagnostics and actual checked; zero skips'
 else
     echo 'SKIP fsck-pack-work reason=needs-Linux-libc; not measured'
