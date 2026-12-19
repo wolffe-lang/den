@@ -1,0 +1,182 @@
+// fsck's strict physical walk and its logical object order are different.
+// Project facts while a verified body is live. Never retain a blob, commit
+// message or tree payload, and do not publish a diagnostic out of order.
+use object
+use oid
+use pack
+use repository
+use walk
+
+struct CheckedObject {
+    name: str,
+    kind: str,
+    length: int,
+    identity: str,
+    problem: str,
+    targets: List[Link],
+    link_count: int,
+    cumulative: int,
+    // Commit-graph comparison needs only these fields from walk.parse.
+    tree: str,
+    parents: List[oid.Oid],
+    timestamp: int,
+}
+
+fn retained_edges(facts: List[CheckedObject]) -> int {
+    if facts.len == 0 then 0 else facts[facts.len - 1].cumulative
+}
+
+fn empty_checked(name: str, kind: str, length: int, prior: int) -> CheckedObject {
+    CheckedObject {
+        name: copy name,
+        kind: copy kind,
+        length: length,
+        identity: "",
+        problem: "",
+        targets: List[Link](),
+        link_count: 0,
+        cumulative: prior,
+        tree: "",
+        parents: List[oid.Oid](),
+        timestamp: 0,
+    }
+}
+
+fn checked_object(name: str, body: object.Object, prior: int) -> CheckedObject {
+    var row = empty_checked(name, body.kind, body.data.len, prior)
+    row.identity = identity_diagnostic(name, body) else |e| match e {
+        Unsupported(message) => { row.problem = copy message; return row },
+        _ => { row.problem = "fsck identity diagnostics"; return row },
+    }
+    row.targets = links(body) else |e| match e {
+        Unsupported(message) => { row.problem = copy message; return row },
+        _ => { row.problem = "fsck malformed link diagnostics"; return row },
+    }
+    row.link_count = row.targets.len
+    row.cumulative += row.link_count
+    // A refused input must not accumulate every link simply because the
+    // walk reaches it out of order. Keep counts for the logical pass so
+    // it can still choose the original first error. No successful graph
+    // reaches this case.
+    if row.cumulative > 100000 {
+        row.targets = List[Link]()
+        return row
+    }
+    if body.kind == "commit" {
+        let id = oid.parse("sha1", name) else |_| { return row }
+        let value = walk.parse(id, body.data) else |_| { return row }
+        row.tree = oid.hex(value.tree) else ""
+        row.timestamp = value.timestamp
+        row.parents = copy value.parents
+    }
+    row
+}
+
+fn project_object(name: str, body: pack.Body, prior: int) -> (CheckedObject, int) {
+    if body.data.len > 16777216 {
+        return (empty_checked(name, body.kind, body.data.len, prior), prior)
+    }
+    // A verified blob has no outgoing links or commit identity to parse.
+    let data = if body.kind == "blob" then List[byte]() else copy body.data
+    var row = checked_object(name, object.Object { kind: copy body.kind, data: data }, prior)
+    row.length = body.data.len
+    let next = row.cumulative
+    (row, next)
+}
+
+fn loose_fact(
+    repo: repository.Repo,
+    name: str,
+    mut facts: List[CheckedObject],
+) -> bool ! object.StoreErrors {
+    let id = oid.parse("sha1", name)?
+    region loose_body {
+        let body = object.read_object(repo, id, 16777216) else |_| { return false }
+        let row = checked_object(name, body, retained_edges(facts))
+        (mut facts).push(copy row)
+    }
+    true
+}
+
+// Four pack errors may have to wait until the remaining inventory checks
+// finish. Preserve their kind, not just the text of Unsupported.
+struct PendingCheck { code: int, message: str }
+
+fn pending_check(value: PendingCheck) -> () ! pack.PackErrors {
+    if value.code == 1 { return Unsupported(value.message) }
+    if value.code == 2 { return not_found }
+    if value.code == 3 { return denied }
+    if value.code == 4 { return io }
+}
+
+struct CheckedStore {
+    loose: List[str],
+    names: List[str],
+    physical: List[List[str]],
+    facts: List[CheckedObject],
+}
+
+fn checked_store(repo: repository.Repo, split: bool) -> CheckedStore ! object.StoreErrors {
+    let paths = pack.paths(repo.gitdir)?
+    // Know the loose shadows up front, but defer any loose inventory error:
+    // pair checks, loose inventory, split graph, strict inspection, then
+    // semantic errors is the command's existing failure order.
+    var loose_error = PendingCheck { code: 0, message: "" }
+    let (loose, _) = loose_inventory(repo) else |e| {
+        match e {
+            Unsupported(message) => { loose_error.code = 1; loose_error.message = copy message },
+            not_found => { loose_error.code = 2 },
+            denied => { loose_error.code = 3 },
+            io => { loose_error.code = 4 },
+        }
+        (List[str](), 0)
+    }
+    var seen = Map[str, bool](), names = List[str](), physical = List[List[str]]()
+    var facts = List[CheckedObject](), packed = List[str]()
+    for name in loose {
+        if !(seen[name] else false) { seen[name] = true; (mut names).push(copy name) }
+    }
+    var first = PendingCheck { code: 0, message: "" }
+    for path in paths {
+        var verified = false
+        let start = packed.len
+        let result = pack.inspect_projected(
+            path,
+            seen,
+            10000,
+            retained_edges(facts),
+            project_object,
+            mut facts,
+            mut packed,
+            mut verified,
+        ) else |e| {
+            // A later pair's inventory failure takes precedence over a
+            // member error. All pack handles have already been released.
+            var current = PendingCheck { code: 0, message: "" }
+            match e {
+                Unsupported(message) => { current.code = 1; current.message = copy message },
+                not_found => { current.code = 2 },
+                denied => { current.code = 3 },
+                io => { current.code = 4 },
+            }
+            if !verified { pending_check(current)? }
+            let _ = pair_size(path)?
+            if first.code == 0 { first = current }
+            continue
+        }
+        let _ = pair_size(path)?
+        for slot in start..packed.len {
+            let name = packed[slot]
+            if !(seen[name] else false) { seen[name] = true; (mut names).push(copy name) }
+        }
+        var order = List[str]()
+        (mut order).reserve(result.objects.len)
+        for entry in result.objects { (mut order).push(copy entry.name) }
+        (mut physical).push(take order)
+    }
+    pending_check(loose_error)?
+    if split { return Unsupported("fsck split commit-graph validation") }
+    pending_check(first)?
+    if names.len > 10000 { return Unsupported("fsck object count limit") }
+    CheckedStore { loose: loose, names: names, physical: physical, facts: facts }
+}

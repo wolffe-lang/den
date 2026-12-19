@@ -584,6 +584,15 @@ includes the header/reference/zlib bytes. `paths` and `names` provide validated
 pack inventories. All checksums, CRCs, delta application and canonical identities
 remain checked by the existing reader, even when loose copies exist.
 
+`pack.inspect_projected` gives `fsck` the verified members while their bodies
+are live. A projection keeps the links, identity diagnostics and commit-graph
+fields, not the payload. Loose names and earlier packs determine which copy
+supplies those facts. All physical copies still get strict checks. Index order
+selects the semantic error; physical order determines identity output. A later
+inventory error still precedes an earlier member error. Damaged packs keep the
+same offset-order diagnostic scan. `tools/fsck-pack-work.py` counts opens on
+the release and checks a separate build's physical offsets and parser calls.
+
 `packcmd` implements stdin object lists to `pack-objects` with the repository's
 `objects/pack/pack` output base; `--delta-base-offset`, zero/default window/depth
 and quiet/no-reuse forms; `verify-pack` and its exact verbose listing/histogram;

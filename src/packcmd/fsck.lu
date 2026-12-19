@@ -5,7 +5,6 @@ use commit_format
 use index
 use object
 use oid
-use pack
 use refs
 use repository
 use stashlog
@@ -309,7 +308,7 @@ fn checked_reflogs(
 // by object directory (one line per directory, or a named refusal: within
 // a directory the order is the file system's), then one pack's objects in
 // pack order.
-fn identity_order(items: Inventory, lines: Map[str, str]) -> List[str] ! object.StoreErrors {
+fn identity_order(items: CheckedStore, lines: Map[str, str]) -> List[str] ! object.StoreErrors {
     var loose = List[str](), loose_set = Map[str, bool](), dirs = Map[str, bool]()
     for name in items.loose {
         if (lines[name] else "") == "" { continue }
@@ -323,15 +322,15 @@ fn identity_order(items: Inventory, lines: Map[str, str]) -> List[str] ! object.
     var out = List[str]()
     for name in sorted_names(loose) { (mut out).push(copy lines[name] else "") }
     var packs = 0
-    for path in items.indexes {
+    for group in items.physical {
         var found = false
-        for entry in pack.inspect(path)?.objects {
-            if (lines[entry.name] else "") == "" { continue }
-            if loose_set[entry.name] else false {
+        for name in group {
+            if (lines[name] else "") == "" { continue }
+            if loose_set[name] else false {
                 return Unsupported("fsck identity diagnostics for an object both loose and packed")
             }
             found = true
-            (mut out).push(copy lines[entry.name] else "")
+            (mut out).push(copy lines[name] else "")
         }
         if found { packs += 1 }
     }
@@ -356,45 +355,44 @@ fn fsck(args: List[str]) -> int ! object.StoreErrors {
     for (key, _) in repo.config.pairs() {
         if key.starts_with("fsck.") { return Unsupported("fsck configuration") }
     }
-    let items = inventory(repo)?
     let check_graph = (repo.config["core.commitgraph"] else "true") != "false"
-    if check_graph && fs.exists("{repo.gitdir}/objects/info/commit-graphs") {
-        return Unsupported("fsck split commit-graph validation")
-    }
-    for path in items.indexes { let _ = pack.inspect(path)? }
-    var names = List[str](),
-        kinds = Map[str, str](),
-        used = Map[str, bool](),
-        all_links = List[ValidationLink](),
-        seen = Map[str, bool]()
+    let split = check_graph && fs.exists("{repo.gitdir}/objects/info/commit-graphs")
+    var items = checked_store(repo, split)?
+    var kinds = Map[str, str](), used = Map[str, bool](), all_links = List[ValidationLink]()
     var messages = List[str](), broken = List[str](), missing = Map[str, str](), status = 0
-    for name in items.loose {
-        if !(seen[name] else false) { seen[name] = true; (mut names).push(copy name) }
-    }
-    for name in items.packed {
-        if !(seen[name] else false) { seen[name] = true; (mut names).push(copy name) }
-    }
-    if names.len > 10000 { return Unsupported("fsck object count limit") }
-    var total = 0, identities = Map[str, str]()
-    for name in names {
-        let body = object.read_object(repo, oid.parse("sha1", name)?, 16777216) else |_| {
+    var total = 0, identities = Map[str, str](), positions = Map[str, int]()
+    for i in 0..items.facts.len { positions[items.facts[i].name] = i }
+    var edge_count = 0
+    for name in items.names {
+        var at = positions[name] else -1
+        if at < 0 {
+            at = items.facts.len
+            if !loose_fact(repo, name, mut items.facts)? {
+                corrupt_diagnostic(repo, name, mut messages)?
+                status |= 1
+                continue
+            }
+            positions[name] = at
+        }
+        if items.facts[at].length > 16777216 {
             corrupt_diagnostic(repo, name, mut messages)?
             status |= 1
             continue
         }
-        if body.data.len > 134217728 - total { return Unsupported("fsck payload limit") }
-        total += body.data.len
-        let identity = identity_diagnostic(name, body)?
-        if identity != "" { identities[name] = identity }
-        kinds[name] = copy body.kind
-        for link in links(body)? {
+        if items.facts[at].length > 134217728 - total { return Unsupported("fsck payload limit") }
+        total += items.facts[at].length
+        if items.facts[at].problem != "" { return Unsupported(items.facts[at].problem) }
+        if items.facts[at].identity != "" { identities[name] = copy items.facts[at].identity }
+        kinds[name] = copy items.facts[at].kind
+        edge_count += items.facts[at].link_count
+        if edge_count > 100000 { return Unsupported("fsck link count limit") }
+        for link in items.facts[at].targets {
             (mut all_links).push(ValidationLink {
                 source: copy name,
-                kind: copy body.kind,
+                kind: copy items.facts[at].kind,
                 target: copy link,
             })
         }
-        if all_links.len > 100000 { return Unsupported("fsck link count limit") }
     }
     var invalid_sources = Map[str, bool]()
     for edge in all_links {
@@ -513,7 +511,7 @@ fn fsck(args: List[str]) -> int ! object.StoreErrors {
     }
     var tips = List[str]()
     if dangling {
-        for name in names {
+        for name in items.names {
             if (kinds[name] else "") != "" &&
                 !(used[name] else false) &&
                 !(invalid_sources[name] else false) {
@@ -545,7 +543,7 @@ fn fsck(args: List[str]) -> int ! object.StoreErrors {
     }
     if check_graph && fs.exists("{repo.gitdir}/objects/info/commit-graph") {
         let bytes = repository.read_bytes("{repo.gitdir}/objects/info/commit-graph", 16777216)?
-        return status | verify_commit_graph(repo, bytes)?
+        return status | verify_commit_graph(bytes, items.facts, positions)?
     }
     status
 }

@@ -114,15 +114,70 @@ fn entry_meta(
 /// passed (verify_walk). A pack the walk refuses is scanned again in offset
 /// order (inspect_scan), so the failure named is the first one in the pack, as before.
 pub fn inspect(path: str) -> Inspection ! PackErrors {
+    var results = List[int](), slots = List[str](), verified = false
+    inspect_projected(
+        path,
+        Map[str, bool](),
+        0,
+        0,
+        discard_body,
+        mut results,
+        mut slots,
+        mut verified,
+    )?
+}
+
+fn discard_body(name: str, body: Body, prior: int) -> (int, int) {
+    (name.len + body.data.len, prior)
+}
+
+/// Inspect one pair, optionally collecting a projection of each verified body
+/// that does not already have a logical owner. Every physical copy is checked.
+/// The returned inspection is in pack order; names appended to slots are in
+/// index order. The callback carries a scalar from seed to bound total
+/// storage. A zero limit disables both outputs. Project at most limit
+/// results and none for a pack larger than that: a single such pack already
+/// exceeds the caller's unique-object limit. The caller discards both
+/// on failure. verified separates inventory errors from later entry errors,
+/// so a command can retain inventory-first diagnostics across several packs.
+pub fn inspect_projected[T](
+    path: str,
+    prior: Map[str, bool],
+    limit: int,
+    seed: int,
+    project: fn(str, Body, int) -> (T, int),
+    mut results: List[T],
+    mut slots: List[str],
+    mut verified: bool,
+) -> Inspection ! PackErrors {
+    verified = false
     let index_fd = fs_open(path)?
     defer fs_close(index_fd) else |_| {}
+    let table_stat = if limit > 0 {
+        fs_fstat_record(index_fd) else |_| { return io }
+    } else {
+        List[int]()
+    }
     var index = load_index_at(path, index_fd)?
     if !path.ends_with(".idx") { return Unsupported("pack index pathname") }
-    let fd = open_pack("{path[0..path.len - 4]}.pack")?
+    let data_path = "{path[0..path.len - 4]}.pack"
+    let fd = open_pack(data_path)?
     defer fs_close(fd) else |_| {}
+    let data_stat = if limit > 0 { fs_fstat_record(fd) else |_| { return io } } else { List[int]() }
     let end = verify(fd, index)?
     var error_payload = "", failed = false
-    var result = verify_walk(fd, end, mut index, true) else |e| match e {
+    verified = true
+    var result = project_walk(
+        fd,
+        end,
+        mut index,
+        true,
+        prior,
+        limit,
+        seed,
+        project,
+        mut results,
+    ) else |e| match e {
         Unsupported(message) => {
             error_payload = copy message
             failed = true
@@ -143,6 +198,15 @@ pub fn inspect(path: str) -> Inspection ! PackErrors {
         return Unsupported(error_payload)
     }
     if file_size(index_fd)? != index.size { return Unsupported("pack index changed") }
+    if limit > 0 {
+        if !same_read_index(path, table_stat) { return Unsupported("pack index changed") }
+        if !same_read_index(data_path, data_stat) { return Unsupported("pack changed") }
+        let first = slots.len
+        for _ in 0..index.count { (mut slots).push("") }
+        for at in 0..index.count {
+            slots[first + index.by_offset[at]] = copy result.objects[at].name
+        }
+    }
     result.bytes = end + 20
     result
 }
@@ -202,7 +266,23 @@ fn entry_link(fd: int, end: int, index: Index, offset: int, next: int) -> (int, 
 /// walk (each stream ends where the next entry starts; no entry header over
 /// 16 MiB). Validation before install (strict false) makes the checks it made.
 fn verify_walk(fd: int, end: int, mut index: Index, strict: bool) -> Inspection ! PackErrors {
+    var ignored = List[int]()
+    project_walk(fd, end, mut index, strict, Map[str, bool](), 0, 0, discard_body, mut ignored)?
+}
+
+fn project_walk[T](
+    fd: int,
+    end: int,
+    mut index: Index,
+    strict: bool,
+    prior: Map[str, bool],
+    limit: int,
+    seed: int,
+    project: fn(str, Body, int) -> (T, int),
+    mut results: List[T],
+) -> Inspection ! PackErrors {
     order(mut index)?
+    var state = seed
     let count = index.by_offset.len
     var parent = List[int](), done = List[bool](), objects = List[PackedEntry]()
     (mut parent).reserve(count)
@@ -333,6 +413,13 @@ fn verify_walk(fd: int, end: int, mut index: Index, strict: bool) -> Inspection 
                         let at = offset_rank(index, offset)
                         objects[at].kind = copy body.kind
                         objects[at].length = body.data.len
+                        if results.len < limit &&
+                            count <= limit &&
+                            !(prior[objects[at].name] else false) {
+                            let (row, next_state) = project(objects[at].name, body, state)
+                            state = next_state
+                            (mut results).push(copy row)
+                        }
                         if path.len > 0 {
                             objects[at].depth = path.len
                             let base_name = name_hex(index, path[path.len - 1])?

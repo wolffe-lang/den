@@ -1028,7 +1028,11 @@ sizes without hashing pack payloads or retaining every packed object name.
 Its metadata counting path has no fixed pack-size or loose-object-count cap;
 stat's allocated blocks are 512-byte units, converted to KiB only for display.
 Unavailable allocation metadata is a named refusal. `fsck --full` checks
-objects, typed links and HEAD/ref/index/reflog roots without writes. It supports
+objects, typed links and HEAD/ref/index/reflog roots without writes. It currently
+refuses repositories with more than 10,000 distinct objects, more than 100,000
+links or more than 128 MiB of object data in total. Individual object reads and
+the index read are limited to 16 MiB each. These are den limits, not Git limits.
+A refusal is not a completed check. `fsck` supports
 `--no-dangling`, `--no-reflogs` and `--no-progress`. Single-file commit graphs
 validate chunk framing, fanout, object names, parent edges, checksums and object
 database metadata, including corrected generations. Missing objects, corrupt
