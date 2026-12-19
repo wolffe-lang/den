@@ -885,6 +885,56 @@ fn indexes(gitdir: str) -> List[str] ! PackErrors {
     listed
 }
 
+// The descriptor must still name the same regular file with the same
+// size, permissions, owner, device/inode and full modification/change times.
+// A missing stat field or a failed check takes the original per-read path.
+fn same_read_index(path: str, stamp: List[int]) -> bool {
+    let current = fs_lstat(path) else |_| { return false }
+    if stamp.len != 20 || current.len != 20 || stamp[0] != 0 { return false }
+    let required: int = 247507
+    if stamp[3] & current[3] & required != required { return false }
+    for i in [0, 1, 4, 6, 7, 9, 10, 14, 15, 16, 17] {
+        if stamp[i] != current[i] { return false }
+    }
+    true
+}
+
+fn read_named(
+    fd: int,
+    end: int,
+    mut index: Index,
+    name: str,
+    mut found: bool,
+) -> Body ! PackErrors {
+    let slot = slot_named(index, name)?
+    found = slot >= 0
+    if !found { return Body { kind: "", data: List[byte]() } }
+    var seen = Map[int, bool](),
+        total: int = 0,
+        none = no_cache(),
+        windows = lookup_windows(),
+        read_n: int = 0,
+        reserved_n: int = 0,
+        window_n: int = 0
+    var sorted_n: int = 0, resolved_n: int = 0
+    unpack_ordered(
+        fd,
+        end,
+        mut index,
+        slot,
+        mut seen,
+        mut total,
+        mut read_n,
+        mut reserved_n,
+        mut window_n,
+        mut none,
+        mut windows,
+        0,
+        mut sorted_n,
+        mut resolved_n,
+    )?
+}
+
 /// Full-width lookup. Loose precedence is the caller's responsibility.
 pub fn read_object(gitdir: str, name: str, cap: int) -> Body ! PackErrors {
     // A read's diagnostic is built in candidate: it is copied out and raised
@@ -895,57 +945,54 @@ pub fn read_object(gitdir: str, name: str, cap: int) -> Body ! PackErrors {
         // Per-pack scratch is reclaimed; the returned body is explicitly owned.
         var result = Body { kind: "", data: List[byte]() }, found = false
         region candidate {
-            var index = load_read_index(path)?
+            let index_fd = fs_open(path)?
+            var closed = false
+            defer { if !closed { fs_close(index_fd) else |_| {} } }
+            let stamp = fs_fstat_record(index_fd) else |_| { return io }
+            var index = read_index_at(path, index_fd, false)?
             let fd = open_pack("{path[0..path.len - 4]}.pack")?
             defer fs_close(fd) else |_| {}
             let end = bounds(fd, index)?
-            let slot = slot_named(index, name)?
-            if slot >= 0 {
-                var seen = Map[int, bool](),
-                    total: int = 0,
-                    none = no_cache(),
-                    windows = lookup_windows(),
-                    read_n: int = 0,
-                    reserved_n: int = 0,
-                    window_n: int = 0
-                var sorted_n: int = 0, resolved_n: int = 0
-                let value = unpack_ordered(
-                    fd,
-                    end,
-                    mut index,
-                    slot,
-                    mut seen,
-                    mut total,
-                    mut read_n,
-                    mut reserved_n,
-                    mut window_n,
-                    mut none,
-                    mut windows,
-                    0,
-                    mut sorted_n,
-                    mut resolved_n,
-                ) else |e| match e {
-                    Unsupported(message) => {
-                        error_payload = copy message
-                        failed = true
-                        break
-                    },
-                    not_found => { return not_found },
-                    denied => { return denied },
-                    io => { return io },
+            // Borrow the metadata descriptor for this candidate only. A
+            // change between metadata and lookup, or during a lookup, must
+            // not let an unlinked index authorize a hit or hide an error.
+            if same_read_index(path, stamp) { index.fd = index_fd }
+            loop {
+                if index.fd < 0 {
+                    fs_close(index_fd) else |_| {}
+                    closed = true
                 }
-                result = copy value
-                found = true
+                var fault = 0
+                let value = read_named(fd, end, mut index, name, mut found) else |e| {
+                    match e {
+                        Unsupported(message) => { error_payload = copy message; fault = 1 },
+                        not_found => { fault = 2 },
+                        denied => { fault = 3 },
+                        io => { fault = 4 },
+                    }
+                    Body { kind: "", data: List[byte]() }
+                }
+                if index.fd >= 0 && !same_read_index(path, stamp) {
+                    // Drop derived offsets and retry once with the original
+                    // metadata and fresh opens, including the size checks.
+                    index.fd = -1
+                    index.ordered = false
+                    continue
+                }
+                if fault == 1 { failed = true; break }
+                if fault == 2 { return not_found }
+                if fault == 3 { return denied }
+                if fault == 4 { return io }
+                if found { result = copy value }
+                break
             }
         }
+        if failed { return Unsupported(error_payload) }
         if found {
-            if result.data.len > cap {
-                return Unsupported(capped(cap))
-            }
+            if result.data.len > cap { return Unsupported(capped(cap)) }
             return result
         }
     }
-    if failed { return Unsupported(error_payload) }
     if incomplete { return Unsupported("pack missing index") }
     not_found
 }
