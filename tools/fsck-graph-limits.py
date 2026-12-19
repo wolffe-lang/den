@@ -152,13 +152,23 @@ def compare(name, repo, shape, den, results):
         require(reference['status'] and b'missingEmail' in stderr and shape['head'].encode() in stderr,
                 ('missing late identity problem', reference))
     elif shape['damage'] == 'link':
-        require(reference['status'] and b'broken link from' in stdout and shape['tree'].encode() in stdout and
-                b'missing blob ' + MISSING.hex().encode() in stdout, ('missing late link problem', reference))
+        # Both the old refusal and Git exit 2 here. Require the tree first,
+        # then the target and its missing-object line, all on stdout.
+        tree = b'be433e1702a44a5158f712d5b4aafbe7392f2514'
+        target = MISSING.hex().encode()
+        expected = (b'broken link from    tree ' + tree + b'\n              to    blob ' +
+                    target + b'\nmissing blob ' + target + b'\n')
+        require(shape['tree'].encode() == tree and reference['status'] == 2 and
+                stdout == expected and not stderr, ('late link diagnostic order', reference))
     else:
         require(reference['status'] == 0 and not stdout and not stderr, ('bad healthy fixture', reference))
     actual = capture(repo, den)
     require(PACK['snapshot'](repo) == before, ('den changed input', name))
     good = actual == reference
+    if shape['damage'] == 'link':
+        print('DIAGNOSTIC fsck-c2-late-link tree-then-target-then-missing '
+              f"stdout={int(bytes.fromhex(actual['stdout']) == expected)} "
+              f"stderr-empty={int(not actual['stderr'])} status={actual['status']}", flush=True)
     results[name] = dict(ok=good, git=reference, den=actual, shape=shape)
     print('PASS' if good else 'FAIL', name, flush=True)
     print(f"GRAPH {name} objects={shape['objects']} links={shape['links']} loose={shape['loose']} "
