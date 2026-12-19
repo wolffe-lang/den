@@ -1,0 +1,54 @@
+//! member: false
+
+// Built only beside the marked test copy of src/den.lu.
+use std.fs
+use object
+use oid
+use pack
+use repository
+
+fn batch(opened: bool) -> () ! object.StoreErrors {
+    let plain = repository.open(".git")?
+    var repo = if opened then object.opened(plain) else plain
+    defer object.release_opened(mut repo)
+    if opened && !repo.packs.loaded { return invalid }
+    let input = repository.read_bytes("names", 10000)?
+    let names = str_from_utf8(input) else |_| { return invalid }
+    var output = fs.stdout()
+    for name in names.split("\n") {
+        if name == "" { continue }
+        eprint("read {name}")
+        let id = oid.parse("sha1", name)?
+        let value = object.read_object(repo, id, 1000000)?
+        fs.write_chunk(mut output, "{name} {value.kind} {value.data.len}\n".bytes())?
+        fs.write_chunk(mut output, value.data)?
+        fs.write_chunk(mut output, "\n".bytes())?
+    }
+}
+
+// One raw lookup per attempt, without the object store's error-path retry.
+fn attempt(name: str, cap: int) {
+    let value = pack.read_object(".git", name, cap) else |e| {
+        print("error {e}")
+        return
+    }
+    print("{value.kind} {value.data.len}")
+}
+
+fn run(args: List[str]) -> () ! object.StoreErrors {
+    if args.len == 1 && args[0] == "direct" { return batch(false)? }
+    if args.len == 1 && args[0] == "opened" { return batch(true)? }
+    if args.len != 3 { return invalid }
+    let cap = args[2].to_int() else |_| { return invalid }
+    if args[0] == "once" { attempt(args[1], cap); return }
+    if args[0] != "repeat" { return invalid }
+    let before = fs.entries("/proc/self/fd")?.len
+    for _ in 0..32 { attempt(args[1], cap) }
+    let after = fs.entries("/proc/self/fd")?.len
+    print("descriptors {before} {after}")
+}
+
+fn main() -> int {
+    run(env_args()) else |e| { eprint("{e}"); return 1 }
+    0
+}
