@@ -75,15 +75,16 @@ def init(repo):
         git(repo, 'config', k, v)
 
 
-def history(repo):
-    # 65 revisions: 2,048 files, 21 leaf directories, one file touched per revision.
+def history(repo, files=2048, shared=False):
+    # 65 revisions, 100 paths per directory, one file touched per revision.
     stream = bytearray()
     for rev in range(65):
         subject = f'step-{rev:03d}'.encode()
         stream.extend(f'commit refs/heads/main\ncommitter Fixture <fixture@example.invalid> {1700000000 + rev} +0000\ndata {len(subject)}\n'.encode() + subject + b'\n')
-        for i in range(2048) if rev == 0 else [2047]:
+        for i in range(files) if rev == 0 else [files - 1]:
             flavor = 'base' if not rev else f'history-{rev:03d}'
-            body = f'fixture file {i:06d}\nline before\nvalue: {flavor}\nline after\nend file {i:06d}\n'.encode()
+            number = i % 2048 if not rev and shared else i
+            body = f'fixture file {number:06d}\nline before\nvalue: {flavor}\nline after\nend file {number:06d}\n'.encode()
             path = f'd{i // 100:05d}/f{i:06d}.txt'
             stream.extend(f'M 100644 inline {path}\ndata {len(body)}\n'.encode() + body + b'\n')
         stream.extend(b'\n')
