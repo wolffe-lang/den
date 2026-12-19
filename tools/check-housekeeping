@@ -24,9 +24,12 @@ for tier in native release; do
 done
 "$WOLF" conform-run src/pack_reuse_test.lu --checked --json > target/pack-reuse-checked.json
 python3 -I -c 'import json; rows=[json.loads(x) for x in open("target/pack-reuse-checked.json") if x.startswith("{")]; assert len(rows)==1 and rows[0]["verdict"]=="exit(0)",rows'
+slots_rc=0
+python3 -I tools/checked-fsck-slots.py "$WOLF" || slots_rc=$?
 "$WOLF" conform-run src/housekeeping_test.lu --checked --json > target/housekeeping-checked.json
 cat target/housekeeping-checked.json
 python3 -I -c 'import json; rows=[json.loads(x) for x in open("target/housekeeping-checked.json") if x.startswith("{")]; assert len(rows)==1 and rows[0]["verdict"]=="exit(0)",rows'
+[ "$slots_rc" = 0 ] || exit "$slots_rc"
 if [ "$(uname -s)" = Linux ]; then
     tools/env python3 -I tools/fsck-pack-work.py --wolf "$WOLF"
     graph_rc=0
