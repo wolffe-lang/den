@@ -44,7 +44,9 @@ fn graph_equal(a: List[byte], b: List[byte]) -> bool {
     true
 }
 
-fn graph_name(data: List[byte], pos: int) -> str { graph_hex(data[pos..pos + 20]) }
+fn graph_name(data: List[byte], pos: int) -> str {
+    copy region { graph_hex(data[pos..pos + 20]) }
+}
 
 fn graph_double(text: str) -> CommitGraph ! GraphErrors { GraphDiagnostic("{text}\n{text}") }
 
@@ -132,7 +134,7 @@ pub fn parse_commit_graph(data: List[byte]) -> CommitGraph ! GraphErrors {
         }
         last = current
     }
-    if n > 10000 { return Unsupported("fsck commit-graph object count limit") }
+    // The two chunk widths bound n before allocating any node storage.
     if (lengths["4f49444c"] else 0) != n * 20 {
         return graph_double(
             "error: commit-graph OID lookup chunk is the wrong size\nerror: commit-graph required OID lookup chunk missing or corrupted",
@@ -154,6 +156,7 @@ pub fn parse_commit_graph(data: List[byte]) -> CommitGraph ! GraphErrors {
         return Unsupported("fsck commit-graph edge length")
     }
     var nodes = List[GraphNode](), prior = "", bucket = 0
+    (mut nodes).reserve(n)
     for i in 0..n {
         let name = graph_name(data, ids + 20 * i)
         if i > 0 && name <= prior { return Unsupported("fsck commit-graph OID ordering") }
@@ -179,7 +182,8 @@ pub fn parse_commit_graph(data: List[byte]) -> CommitGraph ! GraphErrors {
             if edges < 0 { return Unsupported("fsck commit-graph missing extra edges") }
             var slot = p2 - 2147483648, done = false
             while !done {
-                if slot >= (lengths["45444745"] else 0) / 4 || parents.len >= 10000 {
+                // Check every parent up to the actual end of the EDGE chunk.
+                if slot >= (lengths["45444745"] else 0) / 4 {
                     return Unsupported("fsck commit-graph extra edge range")
                 }
                 let raw = graph_u32(data, edges + slot * 4)
