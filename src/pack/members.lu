@@ -1,0 +1,213 @@
+// Logical owners and typed links for a strict inspection. Slot indices never
+// change when the directory grows. The key is always the full 20 bytes.
+
+/// Outgoing links occupy one span per non-blob; the source is implicit.
+pub struct MemberSpan {
+    first: int,
+    end: int,
+    length: int,
+    timestamp: int,
+}
+
+/// The projection callback's temporary answer for a single verified body.
+/// Each reference is one type byte followed by a raw 20-byte object name.
+pub struct Projection {
+    refs: List[byte],
+    timestamp: int,
+    identity: str,
+    problem: str,
+}
+
+/// Empty projection for a body with no links or diagnostic.
+pub fn projection() -> Projection {
+    Projection { refs: List[byte](), timestamp: -1, identity: "", problem: "" }
+}
+
+/// Compact facts shared across the loose inventory and successive pairs.
+/// Logical order is loose, then by index slot within each pack. Physical
+/// order records every occurrence, including those with an earlier owner.
+pub struct Members {
+    directory: List[int],
+    raw: List[byte],
+    kinds: List[byte],
+    detail: List[int],
+    logical: List[int],
+    loose: int,
+    physical: List[int],
+    packs: List[int],
+    spans: List[MemberSpan],
+    targets: List[int],
+    expected: List[byte],
+    identities: Map[int, str],
+    problems: Map[int, str],
+}
+
+/// Start an inspection without retaining any body or open descriptor.
+pub fn members() -> Members {
+    Members {
+        directory: List[int](),
+        raw: List[byte](),
+        kinds: List[byte](),
+        detail: List[int](),
+        logical: List[int](),
+        loose: 0,
+        physical: List[int](),
+        packs: [0],
+        spans: List[MemberSpan](),
+        targets: List[int](),
+        expected: List[byte](),
+        identities: Map[int, str](),
+        problems: Map[int, str](),
+    }
+}
+
+fn member_bucket(g: Members, raw: List[byte], pos: int) -> int {
+    let mask = g.directory.len - 1
+    var bucket = be32(raw, pos) & mask
+    loop {
+        let slot = g.directory[bucket]
+        if slot < 0 || compare_name(g.raw, slot, raw, pos) == 0 { return bucket }
+        bucket = bucket + 1 & mask
+    }
+}
+
+fn reserve_members(mut g: Members, count: int) -> () ! PackErrors {
+    // Bound byte offsets by the machine's addressable range, not a count policy.
+    if count > 9223372036854775807 / 20 { return Unsupported("object inventory size overflow") }
+    if count <= g.directory.len / 2 { return }
+    var size = 64
+    while size / 2 < count { size *= 2 }
+    (mut g.directory).clear()
+    (mut g.directory).reserve(size)
+    for _ in 0..size { (mut g.directory).push(-1) }
+    for slot in 0..g.kinds.len {
+        let bucket = member_bucket(g, g.raw, slot * 20)
+        g.directory[bucket] = slot
+    }
+    (mut g.raw).reserve(count * 20)
+    (mut g.kinds).reserve(count)
+    (mut g.detail).reserve(count)
+    (mut g.logical).reserve(count)
+}
+
+fn intern_member(mut g: Members, raw: List[byte], pos: int) -> int ! PackErrors {
+    if g.directory.len == 0 { reserve_members(mut g, 1)? }
+    var bucket = member_bucket(g, raw, pos)
+    let old = g.directory[bucket]
+    if old >= 0 { return old }
+    let slot = g.kinds.len
+    if slot >= g.directory.len / 2 {
+        reserve_members(mut g, slot + 1)?
+        bucket = member_bucket(g, raw, pos)
+    }
+    g.directory[bucket] = slot
+    for i in pos..pos + 20 { (mut g.raw).push(raw[i]) }
+    (mut g.kinds).push(0 as byte)
+    (mut g.detail).push(0)
+    slot
+}
+
+/// An edge can introduce a name before its actual owner is encountered.
+/// Return a negative occurrence for an already owned name, never a new slot.
+pub fn claim_member(mut g: Members, raw: List[byte], pos: int) -> int ! PackErrors {
+    if pos < 0 || pos > raw.len - 20 { return Unsupported("pack object identity") }
+    let slot = intern_member(mut g, raw, pos)?
+    if g.kinds[slot] != 0 as byte { return -1 - slot }
+    g.kinds[slot] = 5 as byte
+    (mut g.logical).push(slot)
+    slot
+}
+
+/// Look up a raw object name without interning a new root.
+pub fn member_slot(g: Members, raw: List[byte]) -> int {
+    if raw.len != 20 || g.directory.len == 0 { return -1 }
+    g.directory[member_bucket(g, raw, 0)]
+}
+
+/// Look up an already canonical hexadecimal name.
+pub fn named_member(g: Members, name: str) -> int {
+    region key { return member_slot(g, raw_name(name)) }
+}
+
+/// Format an identifier only when a caller needs its spelling.
+pub fn member_name(g: Members, slot: int) -> str {
+    let hex = "0123456789abcdef".bytes()
+    var text = List[byte]()
+    (mut text).reserve(40)
+    for i in slot * 20..slot * 20 + 20 {
+        let b = g.raw[i] as int
+        (mut text).push(hex[b / 16])
+        (mut text).push(hex[b % 16])
+    }
+    str_from_utf8(text) else ""
+}
+
+/// An unresolved target or an unreadable loose owner has no verified kind.
+pub fn member_kind(g: Members, slot: int) -> int {
+    if slot < 0 || g.kinds[slot] == 5 as byte { return 0 }
+    g.kinds[slot] as int
+}
+
+/// The span index, or -1 for a blob or missing object.
+pub fn member_span(g: Members, slot: int) -> int {
+    if g.detail[slot] < 0 then -1 - g.detail[slot] else -1
+}
+
+/// Transfer only scalar facts out of a body's decoding region. Blobs need
+/// no span. A negative detail encodes the wide index of a non-blob span.
+pub fn record_member(
+    mut g: Members,
+    slot: int,
+    kind: str,
+    length: int,
+    row: Projection,
+) -> () ! PackErrors {
+    if row.refs.len % 21 != 0 { return Unsupported("pack projection framing") }
+    g.kinds[slot] = kind_code(kind) as byte
+    if row.problem != "" { g.problems[slot] = copy row.problem }
+    if row.identity != "" { g.identities[slot] = copy row.identity }
+    if kind == "blob" {
+        g.detail[slot] = length
+        return
+    }
+    let first = g.targets.len
+    var i = 0
+    while i < row.refs.len {
+        let target = intern_member(mut g, row.refs, i + 1)?
+        (mut g.targets).push(target)
+        (mut g.expected).push(row.refs[i])
+        i += 21
+    }
+    g.detail[slot] = -1 - g.spans.len
+    (mut g.spans).push(MemberSpan {
+        first: first,
+        end: g.targets.len,
+        length: length,
+        timestamp: row.timestamp,
+    })
+}
+
+// Assign logical owners before the depth-first delta walk. Read names by
+// block through the same validated handle, not one file open per slot.
+fn member_order(index: Index, mut g: Members) -> List[int] ! PackErrors {
+    reserve_members(mut g, g.kinds.len + index.count)?
+    var slots = List[int](), first = 0
+    (mut slots).reserve(index.count)
+    while first < index.count {
+        let n = if index.count - first > 2048 then 2048 else index.count - first
+        region block {
+            let bytes = index_span(index, 1032 + first * 20, n * 20)?
+            for i in 0..n {
+                let slot = claim_member(mut g, bytes, i * 20)?
+                (mut slots).push(slot)
+            }
+        }
+        first += n
+    }
+    for node in index.by_offset {
+        let slot = slots[node]
+        (mut g.physical).push(if slot < 0 then -1 - slot else slot)
+    }
+    (mut g.packs).push(g.physical.len)
+    slots
+}
