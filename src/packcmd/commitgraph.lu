@@ -2,7 +2,7 @@
 // gitformat-commit-graph(5); diagnostic text measured with pinned Git 2.56.0.
 use hash
 use object
-use oid
+use pack
 
 /// Unsupported names an unmeasured/bounded form; GraphDiagnostic is exact
 /// measured fsck corruption text. Neither is a successful validation.
@@ -240,11 +240,12 @@ pub fn parse_commit_graph(data: List[byte]) -> CommitGraph ! GraphErrors {
     }
 }
 
-fn verify_commit_graph(
-    bytes: List[byte],
-    facts: List[CheckedObject],
-    positions: Map[str, int],
-) -> int ! object.StoreErrors {
+fn member_length(items: pack.Members, slot: int) -> int {
+    let span = pack.member_span(items, slot)
+    if span < 0 then items.detail[slot] else items.spans[span].length
+}
+
+fn verify_commit_graph(bytes: List[byte], items: pack.Members) -> int ! object.StoreErrors {
     let graph = parse_commit_graph(bytes) else |e| match e {
         Unsupported(feature) => { return Unsupported(feature) },
         GraphDiagnostic(text) => { eprint(text); return 16 },
@@ -254,44 +255,57 @@ fn verify_commit_graph(
         (mut errors).push("the commit-graph file has incorrect checksum and is likely corrupt")
     }
     for node in graph.nodes {
-        let at = positions[node.name] else -1
-        if at < 0 {
+        let at = pack.named_member(items, node.name)
+        if pack.member_kind(items, at) == 0 {
             (mut errors).push("error: Could not read {node.name}")
             (mut errors).push(
                 "failed to parse commit {node.name} from object database for commit-graph",
             )
             continue
         }
-        if facts[at].length > 134217728 - total {
+        if member_length(items, at) > 134217728 - total {
             return Unsupported("fsck commit-graph payload limit")
         }
-        total += facts[at].length
-        if facts[at].kind != "commit" {
+        total += member_length(items, at)
+        if pack.member_kind(items, at) != 1 {
             return Unsupported("fsck commit-graph non-commit diagnostics")
         }
-        if facts[at].tree == "" {
+        let span = pack.member_span(items, at)
+        if span < 0 || items.spans[span].timestamp < 0 {
             return Unsupported("fsck commit-graph malformed commit diagnostics")
         }
-        let tree = facts[at].tree
+        let timestamp = items.spans[span].timestamp
+        var tree = "", parent_count = 0
+        for edge in items.spans[span].first..items.spans[span].end {
+            if items.expected[edge] == 2 as byte {
+                tree = pack.member_name(items, items.targets[edge])
+            } else {
+                parent_count += 1
+            }
+        }
+        if tree == "" { return Unsupported("fsck commit-graph malformed commit diagnostics") }
         if node.tree != tree {
             (mut errors).push(
                 "root tree OID for commit {node.name} in commit-graph is {node.tree} != {tree}",
             )
         }
-        if node.timestamp != facts[at].timestamp {
+        if node.timestamp != timestamp {
             (mut errors).push(
-                "commit date for commit {node.name} in commit-graph is {node.timestamp} != {facts[at].timestamp}",
+                "commit date for commit {node.name} in commit-graph is {node.timestamp} != {timestamp}",
             )
         }
-        if node.parents.len != facts[at].parents.len {
+        if node.parents.len != parent_count {
             return Unsupported("fsck commit-graph parent count diagnostics")
         }
-        for i in 0..node.parents.len {
-            let actual = graph.nodes[node.parents[i]].name,
-                expected = oid.hex(facts[at].parents[i])?
-            if actual != expected {
+        var i = 0
+        for edge in items.spans[span].first..items.spans[span].end {
+            if items.expected[edge] == 2 as byte { continue }
+            let actual = graph.nodes[node.parents[i]].name
+            if pack.named_member(items, actual) != items.targets[edge] {
+                let expected = pack.member_name(items, items.targets[edge])
                 (mut errors).push("commit-graph parent for {node.name} is {actual} != {expected}")
             }
+            i += 1
         }
         var expected = if graph.version2 then node.timestamp else 1
         for parent in node.parents {

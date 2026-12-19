@@ -114,46 +114,38 @@ fn entry_meta(
 /// passed (verify_walk). A pack the walk refuses is scanned again in offset
 /// order (inspect_scan), so the failure named is the first one in the pack, as before.
 pub fn inspect(path: str) -> Inspection ! PackErrors {
-    var results = List[int](), slots = List[str](), verified = false
-    inspect_projected(
-        path,
-        Map[str, bool](),
-        0,
-        0,
-        discard_body,
-        mut results,
-        mut slots,
-        mut verified,
-    )?
+    var ignored = members(), verified = false
+    inspect_pair(path, false, discard_body, mut ignored, mut verified)?
 }
 
-fn discard_body(name: str, body: Body, prior: int) -> (int, int) {
-    (name.len + body.data.len, prior)
+fn discard_body(name: str, body: Body) -> Projection {
+    let _ = name.len + body.data.len
+    projection()
 }
 
-/// Inspect one pair, optionally collecting a projection of each verified body
-/// that does not already have a logical owner. Every physical copy is checked.
-/// The returned inspection is in pack order; names appended to slots are in
-/// index order. The callback carries a scalar from seed to bound total
-/// storage. A zero limit disables both outputs. Project at most limit
-/// results and none for a pack larger than that: a single such pack already
-/// exceeds the caller's unique-object limit. The caller discards both
-/// on failure. verified separates inventory errors from later entry errors,
-/// so a command can retain inventory-first diagnostics across several packs.
-pub fn inspect_projected[T](
+/// Project each logical owner directly into compact slots during strict
+/// verification. All physical copies are checked. Discard the graph on
+/// failure; verified distinguishes inventory errors from later failures.
+pub fn inspect_projected(
     path: str,
-    prior: Map[str, bool],
-    limit: int,
-    seed: int,
-    project: fn(str, Body, int) -> (T, int),
-    mut results: List[T],
-    mut slots: List[str],
+    project: fn(str, Body) -> Projection,
+    mut graph: Members,
+    mut verified: bool,
+) -> () ! PackErrors {
+    let _ = inspect_pair(path, true, project, mut graph, mut verified)?
+}
+
+fn inspect_pair(
+    path: str,
+    compact: bool,
+    project: fn(str, Body) -> Projection,
+    mut graph: Members,
     mut verified: bool,
 ) -> Inspection ! PackErrors {
     verified = false
     let index_fd = fs_open(path)?
     defer fs_close(index_fd) else |_| {}
-    let table_stat = if limit > 0 {
+    let table_stat = if compact {
         fs_fstat_record(index_fd) else |_| { return io }
     } else {
         List[int]()
@@ -163,7 +155,7 @@ pub fn inspect_projected[T](
     let data_path = "{path[0..path.len - 4]}.pack"
     let fd = open_pack(data_path)?
     defer fs_close(fd) else |_| {}
-    let data_stat = if limit > 0 { fs_fstat_record(fd) else |_| { return io } } else { List[int]() }
+    let data_stat = if compact { fs_fstat_record(fd) else |_| { return io } } else { List[int]() }
     let end = verify(fd, index)?
     var error_payload = "", failed = false
     verified = true
@@ -172,11 +164,9 @@ pub fn inspect_projected[T](
         end,
         mut index,
         true,
-        prior,
-        limit,
-        seed,
+        compact,
         project,
-        mut results,
+        mut graph,
     ) else |e| match e {
         Unsupported(message) => {
             error_payload = copy message
@@ -198,14 +188,9 @@ pub fn inspect_projected[T](
         return Unsupported(error_payload)
     }
     if file_size(index_fd)? != index.size { return Unsupported("pack index changed") }
-    if limit > 0 {
+    if compact {
         if !same_read_index(path, table_stat) { return Unsupported("pack index changed") }
         if !same_read_index(data_path, data_stat) { return Unsupported("pack changed") }
-        let first = slots.len
-        for _ in 0..index.count { (mut slots).push("") }
-        for at in 0..index.count {
-            slots[first + index.by_offset[at]] = copy result.objects[at].name
-        }
     }
     result.bytes = end + 20
     result
@@ -266,23 +251,21 @@ fn entry_link(fd: int, end: int, index: Index, offset: int, next: int) -> (int, 
 /// walk (each stream ends where the next entry starts; no entry header over
 /// 16 MiB). Validation before install (strict false) makes the checks it made.
 fn verify_walk(fd: int, end: int, mut index: Index, strict: bool) -> Inspection ! PackErrors {
-    var ignored = List[int]()
-    project_walk(fd, end, mut index, strict, Map[str, bool](), 0, 0, discard_body, mut ignored)?
+    var ignored = members()
+    project_walk(fd, end, mut index, strict, false, discard_body, mut ignored)?
 }
 
-fn project_walk[T](
+fn project_walk(
     fd: int,
     end: int,
     mut index: Index,
     strict: bool,
-    prior: Map[str, bool],
-    limit: int,
-    seed: int,
-    project: fn(str, Body, int) -> (T, int),
-    mut results: List[T],
+    compact: bool,
+    project: fn(str, Body) -> Projection,
+    mut graph: Members,
 ) -> Inspection ! PackErrors {
     order(mut index)?
-    var state = seed
+    let slots = if compact then member_order(index, mut graph)? else List[int]()
     let count = index.by_offset.len
     var parent = List[int](), done = List[bool](), objects = List[PackedEntry]()
     (mut parent).reserve(count)
@@ -291,7 +274,7 @@ fn project_walk[T](
         (mut parent).push(-1)
         (mut done).push(false)
     }
-    if strict { (mut objects).reserve(count) }
+    if strict && !compact { (mut objects).reserve(count) }
     // Headers in blocks of 4,096 entries, each block's header bytes freed with
     // its region; sizes kept for the rows.
     var sizes = List[int]()
@@ -325,7 +308,7 @@ fn project_walk[T](
         if strict && size > 16777216 {
             return Unsupported("limit: a pack object larger than 16777216 bytes")
         }
-        if strict {
+        if strict && !compact {
             (mut objects).push(PackedEntry {
                 name: name_hex(index, slot)?,
                 kind: "",
@@ -409,17 +392,18 @@ fn project_walk[T](
                         failed = true
                         break
                     }
-                    if strict {
+                    if compact {
+                        // A shadowed member was still inflated and verified.
+                        // Only its logical owner supplies semantic facts.
+                        let slot = slots[node]
+                        if slot >= 0 {
+                            let row = project(member_name(graph, slot), body)
+                            record_member(mut graph, slot, body.kind, body.data.len, row)?
+                        }
+                    } else if strict {
                         let at = offset_rank(index, offset)
                         objects[at].kind = copy body.kind
                         objects[at].length = body.data.len
-                        if results.len < limit &&
-                            count <= limit &&
-                            !(prior[objects[at].name] else false) {
-                            let (row, next_state) = project(objects[at].name, body, state)
-                            state = next_state
-                            (mut results).push(copy row)
-                        }
                         if path.len > 0 {
                             objects[at].depth = path.len
                             let base_name = name_hex(index, path[path.len - 1])?

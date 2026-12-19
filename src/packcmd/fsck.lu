@@ -5,6 +5,7 @@ use commit_format
 use index
 use object
 use oid
+use pack
 use refs
 use repository
 use stashlog
@@ -12,8 +13,6 @@ use zlib
 
 /// Typed canonical-object graph edge, shared by validators and wire closure.
 pub struct Link { name: str, kind: str }
-
-struct ValidationLink { source: str, kind: str, target: Link }
 
 fn linked_name(bytes: List[byte]) -> str ! object.StoreErrors {
     let name = str_from_utf8(bytes) else |_| { return Unsupported("fsck object header bytes") }
@@ -255,12 +254,26 @@ fn loose_diagnostic(
     true
 }
 
+// Incoming links, roots, and invalid commit sources are independent. A
+// cache-tree marks an object used but is not itself a default reference.
+struct Connectivity { flags: List[byte], roots: int }
+
+fn mark_used(mut state: Connectivity, slot: int, flag: int) {
+    state.flags[slot] = (state.flags[slot] as int | flag) as byte
+}
+
+fn add_root(mut state: Connectivity, slot: int) {
+    if slot < 0 { return }
+    if state.flags[slot] as int & 2 == 0 { state.roots += 1 }
+    mark_used(mut state, slot, 3)
+}
+
 fn checked_reflogs(
     repo: repository.Repo,
     relative: str,
     depth: int,
-    kinds: Map[str, str],
-    mut roots: Map[str, bool],
+    items: pack.Members,
+    mut state: Connectivity,
     mut messages: List[str],
 ) -> () ! object.StoreErrors {
     if depth > 32 { return Unsupported("fsck reflog depth") }
@@ -280,7 +293,7 @@ fn checked_reflogs(
     for name in sorted_names(names) {
         let child = if relative == "" then name else "{relative}/{name}"
         if (types[name] else -1) == 1 {
-            checked_reflogs(repo, child, depth + 1, kinds, mut roots, mut messages)?
+            checked_reflogs(repo, child, depth + 1, items, mut state, mut messages)?
         } else if (types[name] else -1) == 0 {
             let records = stashlog.parse(
                 repository.read_bytes("{repo.gitdir}/logs/{child}", 16777216)?,
@@ -288,17 +301,18 @@ fn checked_reflogs(
             for record in records {
                 for id in [record.before, record.after] {
                     if id == "0000000000000000000000000000000000000000" { continue }
-                    if (kinds[id] else "") == "" {
+                    let slot = pack.named_member(items, id)
+                    if pack.member_kind(items, slot) == 0 {
                         (mut messages).push("error: {child}: invalid reflog entry {id}")
                     } else {
-                        roots[id] = true
+                        add_root(mut state, slot)
                     }
                 }
             }
         } else {
             return Unsupported("fsck reflog file type")
         }
-        if roots.len > 10000 || messages.len > 10000 {
+        if state.roots > 10000 || messages.len > 10000 {
             return Unsupported("fsck reflog count limit")
         }
     }
@@ -308,34 +322,63 @@ fn checked_reflogs(
 // by object directory (one line per directory, or a named refusal: within
 // a directory the order is the file system's), then one pack's objects in
 // pack order.
-fn identity_order(items: CheckedStore, lines: Map[str, str]) -> List[str] ! object.StoreErrors {
-    var loose = List[str](), loose_set = Map[str, bool](), dirs = Map[str, bool]()
-    for name in items.loose {
-        if (lines[name] else "") == "" { continue }
+fn identity_order(items: pack.Members) -> List[str] ! object.StoreErrors {
+    var loose = List[str](), loose_set = Map[int, bool](), dirs = Map[str, bool]()
+    for i in 0..items.loose {
+        let slot = items.logical[i]
+        if (items.identities[slot] else "") == "" { continue }
+        let name = pack.member_name(items, slot)
         if dirs[name[0..2]] else false {
             return Unsupported("fsck identity diagnostics within one object directory")
         }
         dirs[name[0..2]] = true
-        loose_set[name] = true
+        loose_set[slot] = true
         (mut loose).push(copy name)
     }
     var out = List[str]()
-    for name in sorted_names(loose) { (mut out).push(copy lines[name] else "") }
+    for name in sorted_names(loose) {
+        let slot = pack.named_member(items, name)
+        (mut out).push(copy items.identities[slot] else "")
+    }
     var packs = 0
-    for group in items.physical {
+    for group in 1..items.packs.len {
         var found = false
-        for name in group {
-            if (lines[name] else "") == "" { continue }
-            if loose_set[name] else false {
+        for i in items.packs[group - 1]..items.packs[group] {
+            let slot = items.physical[i]
+            if (items.identities[slot] else "") == "" { continue }
+            if loose_set[slot] else false {
                 return Unsupported("fsck identity diagnostics for an object both loose and packed")
             }
             found = true
-            (mut out).push(copy lines[name] else "")
+            (mut out).push(copy items.identities[slot] else "")
         }
         if found { packs += 1 }
     }
     if packs > 1 { return Unsupported("fsck identity diagnostics across packs") }
     out
+}
+
+fn wrong_link(
+    items: pack.Members,
+    source: int,
+    edge: int,
+    mut state: Connectivity,
+    mut messages: List[str],
+) -> () ! object.StoreErrors {
+    let target = items.targets[edge]
+    let name = pack.member_name(items, target), from_name = pack.member_name(items, source)
+    let kind = pack.member_kind(items, source), expected = items.expected[edge] as int
+    let actual = type_text(pack.member_kind(items, target))
+    (mut messages).push("error: object {name} is a {actual}, not a {type_text(expected)}")
+    if kind == 2 {
+        (mut messages).push("error in tree {from_name}: broken links")
+    } else if kind == 1 && expected == 2 {
+        (mut messages).push("error: bad tree pointer {name} in commit {from_name}")
+        (mut messages).push("error: {from_name}: object corrupt or missing")
+        mark_used(mut state, source, 4)
+    } else {
+        return Unsupported("fsck wrong-type parent or tag diagnostics")
+    }
 }
 
 fn fsck(args: List[str]) -> int ! object.StoreErrors {
@@ -358,99 +401,83 @@ fn fsck(args: List[str]) -> int ! object.StoreErrors {
     let check_graph = (repo.config["core.commitgraph"] else "true") != "false"
     let split = check_graph && fs.exists("{repo.gitdir}/objects/info/commit-graphs")
     var items = checked_store(repo, split)?
-    var kinds = Map[str, str](), used = Map[str, bool](), all_links = List[ValidationLink]()
     var messages = List[str](), broken = List[str](), missing = Map[str, str](), status = 0
-    var total = 0, identities = Map[str, str](), positions = Map[str, int]()
-    for i in 0..items.facts.len { positions[items.facts[i].name] = i }
-    var edge_count = 0
-    for name in items.names {
-        var at = positions[name] else -1
-        if at < 0 {
-            at = items.facts.len
-            if !loose_fact(repo, name, mut items.facts)? {
-                corrupt_diagnostic(repo, name, mut messages)?
-                status |= 1
-                continue
-            }
-            positions[name] = at
-        }
-        if items.facts[at].length > 16777216 {
-            corrupt_diagnostic(repo, name, mut messages)?
+    var total = 0
+    for i in 0..items.logical.len {
+        let slot = items.logical[i]
+        if i < items.loose && !loose_fact(repo, slot, mut items)? {
+            corrupt_diagnostic(repo, pack.member_name(items, slot), mut messages)?
             status |= 1
             continue
         }
-        if items.facts[at].length > 134217728 - total { return Unsupported("fsck payload limit") }
-        total += items.facts[at].length
-        if items.facts[at].problem != "" { return Unsupported(items.facts[at].problem) }
-        if items.facts[at].identity != "" { identities[name] = copy items.facts[at].identity }
-        kinds[name] = copy items.facts[at].kind
-        edge_count += items.facts[at].link_count
-        if edge_count > 100000 { return Unsupported("fsck link count limit") }
-        for link in items.facts[at].targets {
-            (mut all_links).push(ValidationLink {
-                source: copy name,
-                kind: copy items.facts[at].kind,
-                target: copy link,
-            })
-        }
-    }
-    var invalid_sources = Map[str, bool]()
-    for edge in all_links {
-        let link = edge.target
-        let actual = kinds[link.name] else ""
-        if actual == "" {
-            if (missing[link.name] else link.kind) != link.kind {
-                return Unsupported("fsck conflicting missing types")
-            }
-            missing[link.name] = copy link.kind
-            status |= 2
-        } else if actual != link.kind {
-            (mut messages).push("error: object {link.name} is a {actual}, not a {link.kind}")
-            if edge.kind == "tree" {
-                (mut messages).push("error in tree {edge.source}: broken links")
-            } else if edge.kind == "commit" && link.kind == "tree" {
-                (mut messages).push("error: bad tree pointer {link.name} in commit {edge.source}")
-                (mut messages).push("error: {edge.source}: object corrupt or missing")
-                invalid_sources[edge.source] = true
-            } else {
-                return Unsupported("fsck wrong-type parent or tag diagnostics")
-            }
+        let length = member_length(items, slot)
+        if length > 16777216 {
+            corrupt_diagnostic(repo, pack.member_name(items, slot), mut messages)?
+            items.kinds[slot] = 0 as byte
             status |= 1
+            continue
         }
-        used[link.name] = true
+        if length > 134217728 - total { return Unsupported("fsck payload limit") }
+        total += length
+        let problem = items.problems[slot] else ""
+        if problem != "" { return Unsupported(problem) }
     }
-    var roots = Map[str, bool]()
+    var state = Connectivity { flags: List[byte](), roots: 0 }
+    (mut state.flags).reserve(items.kinds.len)
+    for _ in 0..items.kinds.len { (mut state.flags).push(0 as byte) }
+    for source in items.logical {
+        let span = pack.member_span(items, source)
+        if span < 0 { continue }
+        for edge in items.spans[span].first..items.spans[span].end {
+            let target = items.targets[edge], expected = items.expected[edge] as int
+            let actual = pack.member_kind(items, target)
+            if actual == 0 {
+                let name = pack.member_name(items, target), kind = type_text(expected)
+                if (missing[name] else kind) != kind {
+                    return Unsupported("fsck conflicting missing types")
+                }
+                missing[name] = copy kind
+                status |= 2
+            } else if actual != expected {
+                wrong_link(items, source, edge, mut state, mut messages)?
+                status |= 1
+            }
+            mark_used(mut state, target, 1)
+        }
+    }
     let references = refs.list(repo, "refs/")?
     for reference in references {
         let name = oid.hex(reference.id)?
-        if (kinds[name] else "") == "" {
+        let kind = pack.member_kind(items, pack.member_slot(items, reference.id.bytes))
+        if kind == 0 {
             (mut messages).push("error: {reference.name}: invalid sha1 pointer {name}")
             status |= 2
             continue
         }
-        if reference.name.starts_with("refs/heads/") && (kinds[name] else "") != "commit" {
+        if reference.name.starts_with("refs/heads/") && kind != 1 {
             (mut messages).push("error: {reference.name}: not a commit")
             status |= 8
         }
-        roots[name] = true
+        add_root(mut state, pack.member_slot(items, reference.id.bytes))
     }
     for id in refs.optional(repo, "HEAD")? {
         let name = oid.hex(id)?
-        if (kinds[name] else "") == "" {
+        let kind = pack.member_kind(items, pack.member_slot(items, id.bytes))
+        if kind == 0 {
             (mut messages).push("error: HEAD: invalid sha1 pointer {name}")
             status |= 2
             continue
         }
-        if (kinds[name] else "") != "commit" {
+        if kind != 1 {
             (mut messages).push("error: HEAD: not a commit")
             status |= 8
         }
-        roots[name] = true
+        add_root(mut state, pack.member_slot(items, id.bytes))
     }
-    let default_references = roots.len
+    let default_references = state.roots
     if logs {
         let count = messages.len
-        checked_reflogs(repo, "", 0, kinds, mut roots, mut messages)?
+        checked_reflogs(repo, "", 0, items, mut state, mut messages)?
         if messages.len != count { status |= 2 }
     }
     if fs.exists("{repo.gitdir}/index") {
@@ -473,49 +500,59 @@ fn fsck(args: List[str]) -> int ! object.StoreErrors {
             return Unsupported("fsck cache-tree diagnostics")
         }
         for id in cached {
-            let name = oid.hex(id)?
-            if (kinds[name] else "") == "" {
+            let slot = pack.member_slot(items, id.bytes), kind = pack.member_kind(items, slot)
+            if kind == 0 {
+                let name = oid.hex(id)?
                 (mut messages).push(
                     "error: {name}: invalid sha1 pointer in cache-tree of {gitdir_display(repo)}/index",
                 )
                 status |= 8
-            } else if (kinds[name] else "") != "tree" {
+            } else if kind != 2 {
                 return Unsupported("fsck cache-tree type diagnostics")
             } else {
-                used[name] = true
+                mark_used(mut state, slot, 1)
             }
         }
         for entry in value.entries {
             if entry.stat[6] == 0o160000 { continue }
-            let name = oid.hex(entry.id)?
-            if (kinds[name] else "") == "" {
-                missing[name] = "blob"
+            let slot = pack.member_slot(items, entry.id.bytes), kind = pack.member_kind(items, slot)
+            if kind == 0 {
+                missing[oid.hex(entry.id)?] = "blob"
                 status |= 2
-            } else if (kinds[name] else "") != "blob" {
+            } else if kind != 3 {
                 // Git names it and leaves the exit status alone (den#222).
-                (mut messages).push("error: object {name} is a {kinds[name] else ""}, not a blob")
+                let name = oid.hex(entry.id)?
+                (mut messages).push("error: object {name} is a {type_text(kind)}, not a blob")
             }
-            roots[name] = true
+            add_root(mut state, slot)
         }
     }
-    for (name, _) in roots.pairs() { used[name] = true }
-    for edge in all_links {
-        if (missing[edge.target.name] else "") != "" && !(roots[edge.target.name] else false) {
-            var source_kind = edge.kind, target_kind = edge.target.kind
-            while source_kind.len < 7 { source_kind = " {source_kind}" }
-            while target_kind.len < 7 { target_kind = " {target_kind}" }
-            (mut broken).push(
-                "broken link from {source_kind} {edge.source}\n              to {target_kind} {edge.target.name}",
-            )
+    if missing.len > 0 {
+        for source in items.logical {
+            let span = pack.member_span(items, source)
+            if span < 0 { continue }
+            for edge in items.spans[span].first..items.spans[span].end {
+                let target = items.targets[edge]
+                if pack.member_kind(items, target) != 0 || state.flags[target] as int & 2 != 0 {
+                    continue
+                }
+                var source_kind = type_text(pack.member_kind(items, source))
+                var target_kind = type_text(items.expected[edge] as int)
+                while source_kind.len < 7 { source_kind = " {source_kind}" }
+                while target_kind.len < 7 { target_kind = " {target_kind}" }
+                let from_name = pack.member_name(items, source),
+                    to_name = pack.member_name(items, target)
+                (mut broken).push(
+                    "broken link from {source_kind} {from_name}\n              to {target_kind} {to_name}",
+                )
+            }
         }
     }
-    var tips = List[str]()
+    var tips = List[int]()
     if dangling {
-        for name in items.names {
-            if (kinds[name] else "") != "" &&
-                !(used[name] else false) &&
-                !(invalid_sources[name] else false) {
-                (mut tips).push(copy name)
+        for slot in items.logical {
+            if pack.member_kind(items, slot) != 0 && state.flags[slot] == 0 as byte {
+                (mut tips).push(slot)
             }
         }
         // Git's hash-table iteration is not sorted OID order. Until measured,
@@ -526,24 +563,24 @@ fn fsck(args: List[str]) -> int ! object.StoreErrors {
         return Unsupported("fsck multiple dangling or missing object order")
     }
     if broken.len > 1 { return Unsupported("fsck multiple broken-link order") }
-    if identities.len > 0 {
+    if items.identities.len > 0 {
         if messages.len > 0 {
             return Unsupported("fsck identity diagnostics beside other diagnostics")
         }
-        for line in identity_order(items, identities)? { eprint(line) }
+        for line in identity_order(items)? { eprint(line) }
         status |= 1
     }
     for message in messages { eprint(message) }
     if default_references == 0 { eprint("notice: No default references") }
     for line in broken { print(line) }
     for (name, kind) in missing.pairs() { print("missing {kind} {name}") }
-    for name in tips {
-        let kind = kinds[name] else ""
-        print("dangling {kind} {name}")
+    for slot in tips {
+        let kind = type_text(pack.member_kind(items, slot))
+        print("dangling {kind} {pack.member_name(items, slot)}")
     }
     if check_graph && fs.exists("{repo.gitdir}/objects/info/commit-graph") {
         let bytes = repository.read_bytes("{repo.gitdir}/objects/info/commit-graph", 16777216)?
-        return status | verify_commit_graph(bytes, items.facts, positions)?
+        return status | verify_commit_graph(bytes, items)?
     }
     status
 }
