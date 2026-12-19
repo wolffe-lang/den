@@ -134,7 +134,7 @@ pub fn parse_commit_graph(data: List[byte]) -> CommitGraph ! GraphErrors {
         }
         last = current
     }
-    // The two chunk widths bound n before allocating any node storage.
+    if n > 10000 { return Unsupported("fsck commit-graph object count limit") }
     if (lengths["4f49444c"] else 0) != n * 20 {
         return graph_double(
             "error: commit-graph OID lookup chunk is the wrong size\nerror: commit-graph required OID lookup chunk missing or corrupted",
@@ -183,7 +183,7 @@ pub fn parse_commit_graph(data: List[byte]) -> CommitGraph ! GraphErrors {
             var slot = p2 - 2147483648, done = false
             while !done {
                 // Check every parent up to the actual end of the EDGE chunk.
-                if slot >= (lengths["45444745"] else 0) / 4 {
+                if slot >= (lengths["45444745"] else 0) / 4 || parents.len >= 10000 {
                     return Unsupported("fsck commit-graph extra edge range")
                 }
                 let raw = graph_u32(data, edges + slot * 4)

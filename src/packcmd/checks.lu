@@ -72,5 +72,6 @@ fn checked_store(repo: repository.Repo, split: bool) -> pack.Members ! object.St
     pending_check(loose_error)?
     if split { return Unsupported("fsck split commit-graph validation") }
     pending_check(first)?
+    if graph.logical.len > 10000 { return Unsupported("fsck object count limit") }
     graph
 }

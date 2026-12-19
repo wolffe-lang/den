@@ -122,7 +122,7 @@ fn loose_bucket(
     mut blocks: int,
 ) -> () ! pack.PackErrors {
     for item in fs.entries("{root}/{prefix}")? {
-        if !compact && loose.len >= 10000 {
+        if (if compact then graph.logical.len else loose.len) >= 10000 {
             return Unsupported("object inventory count limit")
         }
         let suffix = str_from_utf8(item.name) else |_| {

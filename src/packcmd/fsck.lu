@@ -422,6 +422,7 @@ fn fsck(args: List[str]) -> int ! object.StoreErrors {
         let problem = items.problems[slot] else ""
         if problem != "" { return Unsupported(problem) }
     }
+    if items.targets.len > 100000 { return Unsupported("fsck link count limit") }
     var state = Connectivity { flags: List[byte](), roots: 0 }
     (mut state.flags).reserve(items.kinds.len)
     for _ in 0..items.kinds.len { (mut state.flags).push(0 as byte) }
