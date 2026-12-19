@@ -73,15 +73,7 @@ fn checked_object(name: str, body: object.Object, prior: int) -> CheckedObject {
 }
 
 fn project_object(name: str, body: pack.Body, prior: int) -> (CheckedObject, int) {
-    if body.data.len > 16777216 {
-        return (empty_checked(name, body.kind, body.data.len, prior), prior)
-    }
-    // A verified blob has no outgoing links or commit identity to parse.
-    let data = if body.kind == "blob" then List[byte]() else copy body.data
-    var row = checked_object(name, object.Object { kind: copy body.kind, data: data }, prior)
-    row.length = body.data.len
-    let next = row.cumulative
-    (row, next)
+    (empty_checked(name, body.kind, body.data.len, prior), prior)
 }
 
 fn loose_fact(

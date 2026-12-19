@@ -361,7 +361,7 @@ fn fsck(args: List[str]) -> int ! object.StoreErrors {
     var kinds = Map[str, str](), used = Map[str, bool](), all_links = List[ValidationLink]()
     var messages = List[str](), broken = List[str](), missing = Map[str, str](), status = 0
     var total = 0, identities = Map[str, str](), positions = Map[str, int]()
-    for i in 0..items.facts.len { positions[items.facts[i].name] = i }
+    (mut items.facts).clear()
     var edge_count = 0
     for name in items.names {
         var at = positions[name] else -1
