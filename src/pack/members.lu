@@ -63,11 +63,18 @@ pub fn members() -> Members {
 
 fn member_bucket(g: Members, raw: List[byte], pos: int) -> int {
     let mask = g.directory.len - 1
-    var bucket = be32(raw, pos) & mask
+    let home = be32(raw, pos) & mask
+    let first = g.directory[home]
+    if first < 0 || compare_name(g.raw, first, raw, pos) == 0 { return home }
+    // Derive the step only on collision. An odd step visits every bucket
+    // of a power-of-two directory; at most half are occupied. The suffix
+    // changes the probe sequence, never the full identifier comparison.
+    let step = 2 * be32(raw, pos + 16) + 1
+    var bucket = home
     loop {
+        bucket = bucket + step & mask
         let slot = g.directory[bucket]
         if slot < 0 || compare_name(g.raw, slot, raw, pos) == 0 { return bucket }
-        bucket = bucket + 1 & mask
     }
 }
 
