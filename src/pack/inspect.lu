@@ -119,6 +119,7 @@ pub fn inspect(path: str) -> Inspection ! PackErrors {
         path,
         Map[str, bool](),
         0,
+        0,
         discard_body,
         mut results,
         mut slots,
@@ -126,12 +127,15 @@ pub fn inspect(path: str) -> Inspection ! PackErrors {
     )?
 }
 
-fn discard_body(name: str, body: Body) -> int { name.len + body.data.len }
+fn discard_body(name: str, body: Body, prior: int) -> (int, int) {
+    (name.len + body.data.len, prior)
+}
 
 /// Inspect one pair, optionally collecting a projection of each verified body
 /// that does not already have a logical owner. Every physical copy is checked.
 /// The returned inspection is in pack order; names appended to slots are in
-/// index order. A zero limit disables both outputs. Project at most limit
+/// index order. The callback carries a scalar from seed to bound total
+/// storage. A zero limit disables both outputs. Project at most limit
 /// results and none for a pack larger than that: a single such pack already
 /// exceeds the caller's unique-object limit. The caller discards both
 /// on failure. verified separates inventory errors from later entry errors,
@@ -140,7 +144,8 @@ pub fn inspect_projected[T](
     path: str,
     prior: Map[str, bool],
     limit: int,
-    project: fn(str, Body) -> T,
+    seed: int,
+    project: fn(str, Body, int) -> (T, int),
     mut results: List[T],
     mut slots: List[str],
     mut verified: bool,
@@ -169,6 +174,7 @@ pub fn inspect_projected[T](
         true,
         prior,
         limit,
+        seed,
         project,
         mut results,
     ) else |e| match e {
@@ -261,7 +267,7 @@ fn entry_link(fd: int, end: int, index: Index, offset: int, next: int) -> (int, 
 /// 16 MiB). Validation before install (strict false) makes the checks it made.
 fn verify_walk(fd: int, end: int, mut index: Index, strict: bool) -> Inspection ! PackErrors {
     var ignored = List[int]()
-    project_walk(fd, end, mut index, strict, Map[str, bool](), 0, discard_body, mut ignored)?
+    project_walk(fd, end, mut index, strict, Map[str, bool](), 0, 0, discard_body, mut ignored)?
 }
 
 fn project_walk[T](
@@ -271,10 +277,12 @@ fn project_walk[T](
     strict: bool,
     prior: Map[str, bool],
     limit: int,
-    project: fn(str, Body) -> T,
+    seed: int,
+    project: fn(str, Body, int) -> (T, int),
     mut results: List[T],
 ) -> Inspection ! PackErrors {
     order(mut index)?
+    var state = seed
     let count = index.by_offset.len
     var parent = List[int](), done = List[bool](), objects = List[PackedEntry]()
     (mut parent).reserve(count)
@@ -408,7 +416,8 @@ fn project_walk[T](
                         if results.len < limit &&
                             count <= limit &&
                             !(prior[objects[at].name] else false) {
-                            let row = project(objects[at].name, body)
+                            let (row, next_state) = project(objects[at].name, body, state)
+                            state = next_state
                             (mut results).push(copy row)
                         }
                         if path.len > 0 {
