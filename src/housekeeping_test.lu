@@ -1,5 +1,6 @@
 //! member: false
 
+use pack
 use packcmd
 
 fn rejects(bytes: List[byte], needle: str, diagnostic: bool) -> bool {
@@ -14,7 +15,40 @@ fn rejects(bytes: List[byte], needle: str, diagnostic: bool) -> bool {
     refused
 }
 
+// Equal prefixes, differing final octets and a directory rehash. A link to
+// an unseen object creates a placeholder, not a second logical owner.
+fn member_checks() -> () ! pack.PackErrors {
+    var graph = pack.members(), raw = List[byte]()
+    for _ in 0..20 { (mut raw).push(0 as byte) }
+    raw[0] = 255 as byte
+    let source = pack.claim_member(mut graph, raw, 0)?
+    var row = pack.projection()
+    (mut row.refs).push(3 as byte)
+    raw[19] = 200 as byte
+    for b in raw { (mut row.refs).push(b) }
+    pack.record_member(mut graph, source, "tree", 30, row)?
+    let target = graph.targets[0]
+    assert(pack.member_kind(graph, target) == 0 && graph.logical.len == 1)
+    for i in 1..201 {
+        raw[19] = i as byte
+        let slot = pack.claim_member(mut graph, raw, 0)?
+        assert(slot >= 0)
+        pack.record_member(mut graph, slot, "blob", i, pack.projection())?
+    }
+    assert(graph.logical.len == 201 && graph.kinds.len == 201)
+    assert(pack.member_kind(graph, target) == 3 && graph.logical[200] == target)
+    for i in 0..201 {
+        raw[19] = i as byte
+        assert(pack.member_slot(graph, raw) == graph.logical[i])
+        let duplicate = pack.claim_member(mut graph, raw, 0)?
+        assert(duplicate == -1 - graph.logical[i])
+    }
+    assert(graph.logical.len == 201 && graph.targets.len == 1)
+}
+
 fn main() -> int {
+    member_checks() else |e| { eprint("{e}"); return 1 }
+    print("PASS fsck-member-slots collision, growth, placeholder and duplicate")
     var bytes = List[byte]()
     assert(rejects(bytes, "size", false))
     for _ in 0..64 { (mut bytes).push(0 as byte) }
