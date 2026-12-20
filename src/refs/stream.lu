@@ -36,7 +36,9 @@ pub fn fsck_refs(repo: repository.Repo) -> FsckRefs ! RefErrors {
     packed_stream(repo, mut packed)?
     let packed_order = arena_order(packed.names, packed.ends)
     for r in 1..packed_order.len {
-        if arena_compare(packed, packed_order[r - 1], packed, packed_order[r]) == 0 { return invalid_oid }
+        if arena_compare(packed, packed_order[r - 1], packed, packed_order[r]) == 0 {
+            return invalid_oid
+        }
     }
     var loose = empty_refs()
     loose_walk(repo, packed, packed_order, mut loose)?
@@ -127,7 +129,13 @@ fn packed_stream(repo: repository.Repo, mut out: FsckRefs) -> () ! RefErrors {
         io => { return io },
     }
     defer fs.close(take f) else |_| {}
-    var walk = PackedWalk { utf8: true, sound: true, records: false, peeled: false, key: List[byte]() }
+    var walk = PackedWalk {
+        utf8: true,
+        sound: true,
+        records: false,
+        peeled: false,
+        key: List[byte](),
+    }
     for _ in 0..20 { (mut walk.key).push(0 as byte) }
     var rest = List[byte]()
     loop {
@@ -195,7 +203,12 @@ fn packed_record(buf: List[byte], s: int, e: int, mut walk: PackedWalk, mut out:
 
 // list's walk of the loose refs under refs/, every entry read as list reads it,
 // except that a symbolic ref's packed target is found in packed (in order).
-fn loose_walk(repo: repository.Repo, packed: FsckRefs, order: List[int], mut out: FsckRefs) -> () ! RefErrors {
+fn loose_walk(
+    repo: repository.Repo,
+    packed: FsckRefs,
+    order: List[int],
+    mut out: FsckRefs,
+) -> () ! RefErrors {
     var pending = ["refs"]
     while pending.len > 0 {
         let dir = (mut pending).pop() else |_| { return invalid }
