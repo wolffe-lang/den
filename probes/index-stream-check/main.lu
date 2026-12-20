@@ -214,8 +214,9 @@ fn family(label: str, path: str, valid: List[byte], mut tally: Tally) {
 }
 
 fn work(args: List[str]) -> () ! index.IndexErrors {
-    if args.len != 2 { return invalid }
-    let path = "{args[1]}/index"
+    // env_args excludes the program's own name: the one argument is args[0].
+    if args.len != 1 { return invalid }
+    let path = "{args[0]}/index"
     var tally = Tally { cases: 0, failures: 0, states: [0, 0, 0, 0, 0] }
     // The bases are built outside the regions their cases run in.
     let v2 = base(2, 1500, 700, 1, false)?
