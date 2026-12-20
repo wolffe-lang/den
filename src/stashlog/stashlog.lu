@@ -18,10 +18,9 @@ pub fn parse(data: List[byte]) -> List[Record] ! LogErrors {
     for i in 0..data.len {
         if data[i] != 10 as byte { continue }
         let line = data[start..i]
+        let whole = framed(data, start, i - start)
         start = i + 1
-        if line.len < 82 || line[40] != 32 as byte || line[81] != 32 as byte {
-            return Unsupported("stash malformed reflog record")
-        }
+        if !whole { return Unsupported("stash malformed reflog record") }
         if out.len >= 100000 { return Unsupported("stash reflog limit") }
         let before = str_from_utf8(line[0..40])?, after = str_from_utf8(line[41..81])?
         let _ = oid.parse("sha1", before)?
@@ -32,6 +31,38 @@ pub fn parse(data: List[byte]) -> List[Record] ! LogErrors {
     }
     if start != data.len { return Unsupported("stash unterminated reflog record") }
     out
+}
+
+// A record's frame (data[start..start + len], its LF left out): at least 82
+// bytes, with a space after each forty-digit id. parse and fsck share it.
+fn framed(data: List[byte], start: int, len: int) -> bool {
+    len >= 82 && data[start + 40] == 32 as byte && data[start + 81] == 32 as byte
+}
+
+fn digit(c: int) -> int {
+    if c >= 48 && c <= 57 { return c - 48 }
+    if c >= 97 && c <= 102 { return c - 87 }
+    if c >= 65 && c <= 70 { return c - 55 }
+    -1
+}
+
+/// fsck's reflog stream: whether the record at data[start..start + len] (its
+/// LF left out) is framed as parse requires.
+pub fn fsck_framed(data: List[byte], start: int, len: int) -> bool {
+    framed(data, start, len)
+}
+
+/// fsck's reflog stream: the forty digits at data[at..at + 40], which parse
+/// accepts exactly when oid.parse("sha1", ...) does (hexadecimal, either case),
+/// decoded into key[0..20]. False when parse would refuse them.
+pub fn fsck_id(data: List[byte], at: int, mut key: List[byte]) -> bool {
+    for k in 0..20 {
+        let hi = digit(data[at + 2 * k] as int)
+        let lo = digit(data[at + 2 * k + 1] as int)
+        if hi < 0 || lo < 0 { return false }
+        key[k] = (hi * 16 + lo) as byte
+    }
+    true
 }
 
 /// The message after the record's TAB, or empty.
