@@ -131,6 +131,12 @@ pub fn member_slot(g: Members, raw: List[byte]) -> int {
     g.directory[member_bucket(g, raw, 0)]
 }
 
+/// member_slot for the twenty bytes of raw at pos, without copying them out.
+pub fn member_slot_at(g: Members, raw: List[byte], pos: int) -> int {
+    if pos < 0 || pos > raw.len - 20 || g.directory.len == 0 { return -1 }
+    g.directory[member_bucket(g, raw, pos)]
+}
+
 /// Look up an already canonical hexadecimal name.
 pub fn named_member(g: Members, name: str) -> int {
     region key { return member_slot(g, raw_name(name)) }
