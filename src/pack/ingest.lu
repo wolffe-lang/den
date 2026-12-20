@@ -5,6 +5,7 @@
 // back by offset and inflated one at a time; deltas resolve depth-first from
 // disk with the bodies on the walk's path bounded. No implementation source.
 use std.fs
+use fsync
 use hash
 use observe
 use oid
@@ -642,7 +643,7 @@ pub fn received_index_observed(
     mut observer: observe.Observer,
 ) -> Indexed ! PackErrors {
     if r.fd < 0 { return Unsupported("pack receiver closed") }
-    fs_sync(r.fd) else |_| { return Unsupported("pack write failed") }
+    fsync.descriptor(r.fd, "pack") else |_| { return Unsupported("pack write failed") }
     fs_close(r.fd) else |_| { return Unsupported("pack write failed") }
     r.fd = -1
     var t = empty_table()
@@ -734,7 +735,7 @@ fn temporary(dir: str, prefix: str, bytes: List[byte]) -> str ! PackErrors {
             fs_close(file.fd) else |_| {}
             return Unsupported("pack write failed")
         }
-        fs_sync(file.fd) else |_| {
+        fsync.descriptor(file.fd, "pack") else |_| {
             fs_close(file.fd) else |_| {}
             return Unsupported("pack write failed")
         }
@@ -783,7 +784,7 @@ pub fn received_install(ix: Indexed) -> str ! PackErrors {
             idx_owned = false
         }
         fs.remove(ix.path) else |_| {}
-        fs.sync_dir(ix.dir) else |_| { return io }
+        fsync.dir(ix.dir, "pack") else |_| { return io }
         return name
     }
     fs.move_file(ix.path, "{stem}.pack") else |_| { return io }
@@ -799,6 +800,6 @@ pub fn received_install(ix: Indexed) -> str ! PackErrors {
     fs.move_file(idx_path, "{stem}.idx") else |_| { return io }
     idx_owned = false
     published = true
-    fs.sync_dir(ix.dir) else |_| { return io }
+    fsync.dir(ix.dir, "pack") else |_| { return io }
     name
 }

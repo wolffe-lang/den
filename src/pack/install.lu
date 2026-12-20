@@ -1,5 +1,6 @@
 // Publication is separate from construction and from gc/repack policy.
 use std.fs
+use fsync
 use oid
 
 /// Every object of a pack about to be published, each rebuilt once from a base
@@ -121,8 +122,8 @@ pub fn install_injected(gitdir: str, value: Encoded, fail: str) -> str ! PackErr
     fs.write_chunk(mut packfile, value.data) else |_| { return io }
     fs.write_chunk(mut idxfile, value.index) else |_| { return io }
     if fail == "sync" { return io }
-    fs.sync(mut packfile) else |_| { return io }
-    fs.sync(mut idxfile) else |_| { return io }
+    fsync.file(mut packfile, "pack") else |_| { return io }
+    fsync.file(mut idxfile, "pack") else |_| { return io }
     fs_close(packfile.fd) else |_| { return io }
     pack_closed = true
     fs_close(idxfile.fd) else |_| { return io }
@@ -136,7 +137,7 @@ pub fn install_injected(gitdir: str, value: Encoded, fail: str) -> str ! PackErr
         if fail == "idx-rename" { return io }
         fs.move_file("{temporary}.idx", "{stem}.idx") else |_| { return io }
         idx_owned = false
-        fs.sync_dir(dir) else |_| { return io }
+        fsync.dir(dir, "pack") else |_| { return io }
         return copy value.name
     }
     if fs.exists("{stem}.pack") || fs.exists("{stem}.idx") {
@@ -155,6 +156,6 @@ pub fn install_injected(gitdir: str, value: Encoded, fail: str) -> str ! PackErr
     idx_owned = false
     published = true
     if fail == "directory-sync" { return io }
-    fs.sync_dir(dir) else |_| { return io }
+    fsync.dir(dir, "pack") else |_| { return io }
     copy value.name
 }

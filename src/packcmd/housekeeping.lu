@@ -1,6 +1,7 @@
 // Selection, construction, verified publication and retirement are separate.
 // Policy derives only from git-repack/prune-packed and the housekeeping work's binary captures (den#37).
 use std.fs
+use fsync
 use index
 use object
 use observe
@@ -354,14 +355,14 @@ pub fn recover_repack(repo: repository.Repo, fail: str) -> () ! object.StoreErro
                 return Unsupported("repack retirement replacement changed")
             }
         }
-        if fs.exists("{stem}.pack") { fs.remove("{stem}.pack")?; fs.sync_dir(dir)? }
+        if fs.exists("{stem}.pack") { fs.remove("{stem}.pack")?; fsync.dir(dir, "ordered")? }
         if fail == "after-pack-removal" { return io }
         if fail == "hold-after-pack-removal" { hold_between_removals()? }
-        if fs.exists("{stem}.idx") { fs.remove("{stem}.idx")?; fs.sync_dir(dir)? }
-        if fs.exists("{stem}.rev") { fs.remove("{stem}.rev")?; fs.sync_dir(dir)? }
+        if fs.exists("{stem}.idx") { fs.remove("{stem}.idx")?; fsync.dir(dir, "ordered")? }
+        if fs.exists("{stem}.rev") { fs.remove("{stem}.rev")?; fsync.dir(dir, "ordered")? }
     }
     fs.remove(journal)?
-    fs.sync_dir("{repo.gitdir}/objects/info")?
+    fsync.dir("{repo.gitdir}/objects/info", "ordered")?
 }
 
 /// Keep all old objects until the new pair is fully read back. Failure seams
@@ -593,8 +594,8 @@ fn retire_packs(
     var file = fs.create_new_with_mode(journal, 0o444)?
     defer fs_close(file.fd) else |_| {}
     fs.write_chunk(mut file, journal_text.bytes())?
-    fs.sync(mut file)?
-    fs.sync_dir("{repo.gitdir}/objects/info")?
+    fsync.file(mut file, "ordered")?
+    fsync.dir("{repo.gitdir}/objects/info", "ordered")?
     if fail == "after-retirement-record" { return io }
     recover_repack(repo, fail)?
 }
