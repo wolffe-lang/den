@@ -61,20 +61,24 @@ fn revert_command(args: List[str]) -> int ! commit.CommitErrors {
             return Fatal("revert failed")
         }
     }
-    // The trees of HEAD, the reverted commit and its parent.
+    // The trees of HEAD, the reverted commit and its parent, compared as a
+    // cherry-pick compares them (mergetree.compared_indexed): only the bodies
+    // that differ between the three are read, and no tree the index proves.
+    // Every blob and tree of all three was read before.
     var inside = List[oid.Oid]()
-    let ours = mergetree.files_kept(ctx.repo, head.commits[0], mut inside)?
+    var ids = [copy head.commits[0], copy target]
+    if item.parents.len == 1 { (mut ids).push(copy item.parents[0]) }
+    var reads = 0
+    let trees = mergetree.compared_indexed(ctx.repo, ids, tx.value, true, mut reads, mut inside)?
     var theirs = List[diff.File]()
-    if item.parents.len == 1 {
-        theirs = mergetree.files_kept(ctx.repo, item.parents[0], mut inside)?
-    }
+    if item.parents.len == 1 { theirs = copy trees[2] }
     let short = abbrev(ctx.repo, target)?,
         subject = str_from_utf8(commit.subject(item.headers.message)?)?
     let plan = mergetree.plan_with_policy(
         ctx,
         tx.value,
-        mergetree.files_kept(ctx.repo, target, mut inside)?,
-        ours,
+        trees[1],
+        trees[0],
         theirs,
         "HEAD",
         "{short} ({subject})",
