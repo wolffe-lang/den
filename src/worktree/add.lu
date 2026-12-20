@@ -45,7 +45,10 @@ pub fn add_options() -> AddOptions {
     }
 }
 
-fn ensure_filters(ctx: Context) -> () ! WorkErrors {
+/// Refuse, by name, a configuration whose filters den does not apply:
+/// core.autocrlf other than false, core.eol other than lf or native, and the
+/// attribute sources check_attributes refuses.
+pub fn ensure_filters(ctx: Context) -> () ! WorkErrors {
     let autocrlf = ctx.repo.config["core.autocrlf"] else "false"
     if autocrlf != "false" && autocrlf != "0" { return Unsupported("core.autocrlf={autocrlf}") }
     let eol = (ctx.repo.config["core.eol"] else "native").lower()

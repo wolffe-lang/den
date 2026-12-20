@@ -341,7 +341,7 @@ pub fn head_tree(
 /// names HEAD's own tree, HEAD holds exactly the index's entries, so no tree
 /// object is read; otherwise the full walk. copied says which: true when the
 /// answer is the index's entries, copied in order.
-fn head_flat(
+pub fn head_flat(
     ctx: Context,
     value: index.Index,
     commit: oid.Oid,
@@ -363,7 +363,9 @@ fn head_flat(
     flatten_tree(ctx.repo, commit)?
 }
 
-struct Walk {
+/// One worktree walk: the files it found in path order, the directories it
+/// listed, its index lookups and its sort of the files into path order.
+pub struct Walk {
     files: List[FileState],
     directories: List[List[byte]],
     lookups: Lookups,
@@ -392,7 +394,7 @@ fn selector_inside(paths: List[List[byte]], directory: List[byte]) -> bool {
 /// The index file's own mtime (seconds, nanoseconds). An entry whose mtime is
 /// at or after it is racily clean and must be content-checked, git's documented
 /// racy-git rule; [-1, -1] when unknown makes every entry content-checked.
-fn index_time(ctx: Context) -> List[int] {
+pub fn index_time(ctx: Context) -> List[int] {
     let record = fs_lstat("{ctx.repo.gitdir}/index") else |_| { return [-1, -1] }
     if record.len != 20 { return [-1, -1] }
     [record[14] & 4294967295, record[15] & 4294967295]
@@ -584,7 +586,11 @@ pub fn refresh_work() -> RefreshWork {
     RefreshWork { listings: 0, names: 0, stats: 0, probes: 0 }
 }
 
-fn walk_submodules_observed(
+/// The worktree walk status, add and commit make over value's entries: the
+/// files and directories below the root (or below paths), untracked and ignored
+/// ones as asked, submodules as ignore_option says, with its work counted in
+/// work and its progress sent to observer.
+pub fn walk_submodules_observed(
     ctx: Context,
     value: index.Index,
     include_untracked: bool,
@@ -1386,7 +1392,7 @@ fn file_at_cursor(
 /// compare_status_with_warnings without its validation pass, for an index
 /// that index.parse has just validated (the same entry, extension and
 /// cache-span checks serialize repeats).
-fn status_rows(
+pub fn status_rows(
     ctx: Context,
     value: index.Index,
     tree: List[FlatEntry],
