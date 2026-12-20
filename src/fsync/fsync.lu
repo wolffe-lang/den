@@ -121,7 +121,7 @@ pub fn wanted(class: str) -> bool {
     match mode() {
         "none" => false,
         "packs" => class == "pack",
-        _ => true,
+        _ => class == "pack",
     }
 }
 
