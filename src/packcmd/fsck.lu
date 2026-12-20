@@ -389,11 +389,29 @@ fn checked_reflog(
                     break
                 }
                 if line.length == 0 {
-                    bad = !log_record(chunk, p, end - p, child, items, mut state, mut messages, mut ids)
+                    bad = !log_record(
+                        chunk,
+                        p,
+                        end - p,
+                        child,
+                        items,
+                        mut state,
+                        mut messages,
+                        mut ids,
+                    )
                 } else {
                     keep_head(mut line, chunk, p, end)
                     line.length += end - p
-                    bad = !log_record(line.head, 0, line.length, child, items, mut state, mut messages, mut ids)
+                    bad = !log_record(
+                        line.head,
+                        0,
+                        line.length,
+                        child,
+                        items,
+                        mut state,
+                        mut messages,
+                        mut ids,
+                    )
                     (mut line.head).reset()
                     line.length = 0
                 }
@@ -480,9 +498,26 @@ fn checked_reflogs(
     for i in name_order(names) {
         let child = if relative == "" then "{names[i]}" else "{relative}/{names[i]}"
         if kinds[i] == 1 {
-            checked_reflogs(repo, child, depth + 1, items, mut state, mut messages, mut line, mut ids)?
+            checked_reflogs(
+                repo,
+                child,
+                depth + 1,
+                items,
+                mut state,
+                mut messages,
+                mut line,
+                mut ids,
+            )?
         } else if kinds[i] == 0 {
-            checked_reflog("{repo.gitdir}/logs/{child}", child, items, mut state, mut messages, mut line, mut ids)?
+            checked_reflog(
+                "{repo.gitdir}/logs/{child}",
+                child,
+                items,
+                mut state,
+                mut messages,
+                mut line,
+                mut ids,
+            )?
         } else {
             return Unsupported("fsck reflog file type")
         }
@@ -629,7 +664,9 @@ fn fsck(args: List[str]) -> int ! object.StoreErrors {
         let start = if k == 0 then 0 else references.ends[k - 1]
         let refname = str_from_utf8(references.names[start..references.ends[k]]) else ""
         if kind == 0 {
-            (mut messages).push("error: {refname}: invalid sha1 pointer {hex_at(references.ids, k * 20)}")
+            (mut messages).push(
+                "error: {refname}: invalid sha1 pointer {hex_at(references.ids, k * 20)}",
+            )
             status |= 2
             continue
         }
