@@ -144,6 +144,7 @@ say("tools/check-revision" in gate, "T2 shared revision grammar gate is mandator
 say("tools/check-history" in gate, "T2 inherited history gate remains mandatory")
 say("tools/check-refs" in gate, "T2 refs integration gate is mandatory")
 say("tools/check-durable" in gate.splitlines(), "T2 publication order gate is mandatory")
+say("python3 -I tools/check-sync" in gate.splitlines(), "T2 every sync goes through fsync.lu")
 say("tools/check-merge" in gate, "T2 merge integration gate is mandatory")
 say("tools/check-everyday" in gate.splitlines(), "T2 everyday exact-row gate is mandatory")
 say("tools/check-submodule" in gate.splitlines(), "T2 submodule exact-row gate is mandatory")

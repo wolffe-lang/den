@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""check-sync: den issues every sync through src/fsync/fsync.lu, where core.fsync picks which ones run.
+
+A call of fs_sync, fs.sync or fs.sync_dir anywhere else in src/ would sync in every mode, so den's default (only the
+packs it writes) and core.fsync=none would no longer hold. This check fails on any such call outside src/fsync/,
+comments excluded. Before the tree, a self-test plants a call in a scratch tree and requires it to be found by file
+and line, and a clean scratch tree to pass.
+
+    python3 -I tools/check-sync
+"""
+import re
+import sys
+import tempfile
+from pathlib import Path
+
+CALL = re.compile(r'(?<![\w.])fs_sync\(|\bfs\.sync\(|\bfs\.sync_dir\(')
+
+
+def strays(src):
+    found = []
+    for path in sorted(Path(src).rglob('*.lu')):
+        if Path(src, 'fsync') in path.parents:
+            continue
+        for number, line in enumerate(path.read_text(errors='replace').splitlines(), 1):
+            code = line.split('//', 1)[0]
+            if CALL.search(code):
+                found.append('%s:%d' % (path.relative_to(src), number))
+    return found
+
+
+def self_test():
+    with tempfile.TemporaryDirectory() as scratch:
+        src = Path(scratch) / 'src'
+        (src / 'fsync').mkdir(parents=True)
+        (src / 'fsync/fsync.lu').write_text('pub fn file() { fs.sync(mut f)? }\n')
+        (src / 'refs').mkdir()
+        (src / 'refs/write.lu').write_text('// fs.sync(mut f) in a comment is not a call\nfn a() { fsync.file(mut f, "ordered")? }\n')
+        clean = strays(src)
+        (src / 'refs/write.lu').write_text('fn a() {\n    fs_sync(fd)?\n}\n')
+        planted = strays(src)
+    return clean == [] and planted == ['refs/write.lu:2']
+
+
+def main():
+    if not self_test():
+        print('FAIL check-sync: the self-test did not find its planted call, or found one in a clean tree')
+        return 1
+    root = Path(__file__).resolve().parents[1]
+    found = strays(root / 'src')
+    for place in found:
+        print('FAIL check-sync: a sync outside src/fsync/ at src/%s' % place)
+    if found:
+        return 1
+    print('PASS check-sync: every sync in src/ goes through src/fsync/fsync.lu; self-test caught its planted call')
+    return 0
+
+
+sys.exit(main())
