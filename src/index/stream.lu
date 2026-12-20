@@ -1,0 +1,373 @@
+// fsck's index check (git-fsck(1) checks the index file's trailer and every
+// entry it names). The file stays open and is read in 64 KiB windows: no copy
+// of the file and no Entry per path. Every rule is index.parse's; fsck maps any
+// failure to one refusal, so this reports which kind of failure, not which rule.
+use std.fs
+use hash
+use object
+
+/// What fsck needs from an index. state: 0 sound, 1 wrong trailer, 2 malformed,
+/// 3 changed while being read (its size at open differs from the bytes read or
+/// from its size at the end). ids holds the twenty-byte name of every entry that
+/// is not a gitlink, in index order; cached holds the name of every valid
+/// cache-tree record, in record order.
+pub struct FsckIndex {
+    state: int,
+    ids: List[byte],
+    cached: List[byte],
+}
+
+// The parse in progress, carried from one window to the next.
+struct Walk {
+    version: int,
+    count: int,
+    seen: int,
+    end: int,
+    started: bool,
+    failed: bool,
+    previous: List[byte],
+    previous_stage: int,
+    scanned: int,
+    path: List[byte],
+    arena: List[byte],
+    ends: List[int],
+    marks: List[byte],
+    extensions: List[byte],
+}
+
+/// Read and check the index at path as fsck needs it. Open, read and close
+/// failures are errors; everything about the bytes is in the returned state.
+pub fn fsck_index(path: str) -> FsckIndex ! IndexErrors {
+    var f = fs.open(path) else |e| match e {
+        not_found => { return not_found },
+        denied => { return denied },
+        io => { return io },
+    }
+    defer fs.close(take f) else |_| {}
+    let info = fs_fstat_record(f.fd) else |_| { return io }
+    let size = info[1]
+    var out = FsckIndex { state: 0, ids: List[byte](), cached: List[byte]() }
+    var w = Walk {
+        version: 0,
+        count: 0,
+        seen: 0,
+        end: size - 20,
+        started: false,
+        failed: size < 32,
+        previous: List[byte](),
+        previous_stage: 0,
+        scanned: 0,
+        path: List[byte](),
+        arena: List[byte](),
+        ends: List[int](),
+        marks: List[byte](),
+        extensions: List[byte](),
+    }
+    var digest = hash.new1()
+    var trailer = List[byte](), carry = List[byte]()
+    (mut trailer).reserve(20)
+    (mut carry).reserve(8192)
+    var got = 0, at = 0
+    loop {
+        region window {
+            let chunk = fs.read_chunk(mut f, 65536) else |e| match e {
+                eof => { break },
+                io => { return io },
+            }
+            if chunk.len == 0 { break }
+            var body = w.end - got
+            if body < 0 { body = 0 }
+            if body > chunk.len { body = chunk.len }
+            if body > 0 { hash.update1_prefix(mut digest, chunk, body) }
+            for k in body..chunk.len {
+                if got + k < size && trailer.len < 20 { (mut trailer).push(chunk[k]) }
+            }
+            if !w.failed && body > 0 {
+                at = parse_window(mut w, mut carry, chunk, body, got, at, mut out.ids)
+            }
+            got += chunk.len
+            // Past its size at open, the file has changed: read no further.
+            if got > size { break }
+        }
+    }
+    let after = fs_fstat_record(f.fd) else |_| { return io }
+    if got != size || after[1] != size {
+        out.state = 3
+        return out
+    }
+    if size < 20 || !trailer_sound(take digest, trailer) {
+        out.state = 1
+        return out
+    }
+    if w.failed || !w.started || w.seen != w.count || carry.len != 0 || !extensions_sound(w, mut out.cached) {
+        out.state = 2
+    }
+    out
+}
+
+fn trailer_sound(take digest: hash.Digest, trailer: List[byte]) -> bool {
+    if trailer.len != 20 { return false }
+    var zero = true
+    for b in trailer { if b != 0 as byte { zero = false } }
+    if zero { return true }
+    let sum = hash.final1(take digest)
+    for i in 0..20 { if sum[i] != trailer[i] { return false } }
+    true
+}
+
+// One window's body bytes, chunk[0..body], whose first byte is at file offset
+// base. at is the file offset of carry[0]. Returns the file offset of the first
+// byte left unparsed, which is then carry's first byte.
+fn parse_window(
+    mut w: Walk,
+    mut carry: List[byte],
+    chunk: List[byte],
+    body: int,
+    base: int,
+    at: int,
+    mut ids: List[byte],
+) -> int {
+    var p = 0
+    if carry.len > 0 || !w.started {
+        // Complete the straddling header or entry in carry, a piece at a time.
+        // carry index x is chunk index x + shift - before.
+        let before = carry.len
+        // Pieces double, and entry resumes its NUL scan where the last try
+        // stopped (w.scanned), so a long path costs its length, not its square.
+        var taken = 0, shift = 0, offset = at, want = 512
+        loop {
+            if taken == body { return offset }
+            let piece = if body - taken < want then body - taken else want
+            for k in taken..taken + piece { (mut carry).push(chunk[k]) }
+            taken += piece
+            want *= 2
+            if !w.started {
+                if carry.len < 12 { continue }
+                if !header(mut w, carry, mut ids) {
+                    w.failed = true
+                    return offset
+                }
+                drop_front(mut carry, 12)
+                shift += 12
+                offset += 12
+                if w.seen == w.count {
+                    // No entries: what followed the header is extensions.
+                    for b in carry { (mut w.extensions).push(b) }
+                    p = taken
+                    break
+                }
+                if carry.len == 0 { continue }
+            }
+            let r = entry(mut w, carry, 0, offset, carry.len, mut ids)
+            if r == -2 {
+                w.failed = true
+                return offset
+            }
+            if r >= 0 {
+                p = r + shift - before
+                break
+            }
+        }
+        (mut carry).reset()
+    }
+    while !w.failed && w.seen < w.count {
+        let r = entry(mut w, chunk, p, base, body, mut ids)
+        if r == -2 {
+            w.failed = true
+            return base + p
+        }
+        if r == -1 { break }
+        p = r
+    }
+    if w.failed { return base + p }
+    if w.seen == w.count {
+        for k in p..body { (mut w.extensions).push(chunk[k]) }
+        return base + body
+    }
+    for k in p..body { (mut carry).push(chunk[k]) }
+    base + p
+}
+
+// The twelve-byte header at buf[0..12], as index.parse checks it.
+fn header(mut w: Walk, buf: List[byte], mut ids: List[byte]) -> bool {
+    if be(buf, 0, 4) != 0x44495243 { return false }
+    w.version = be(buf, 4, 4)
+    if w.version < 2 || w.version > 4 { return false }
+    w.count = be(buf, 8, 4)
+    if w.count > (w.end - 12) / 64 { return false }
+    (mut ids).reserve(w.count * 20)
+    (mut w.ends).reserve(w.count)
+    (mut w.marks).reserve(w.count)
+    if w.version != 4 { (mut w.arena).reserve(w.end - 12 - 62 * w.count) }
+    w.started = true
+    true
+}
+
+fn drop_front(mut buf: List[byte], n: int) {
+    for k in n..buf.len { buf[k - n] = buf[k] }
+    for _ in 0..n { let _ = (mut buf).pop() else |_| { return } }
+}
+
+// One entry at buf[p..]: the new position, -1 when buf holds too little of it,
+// -2 when it is malformed. limit is where buf's body bytes stop; base is the
+// file offset of buf[0]. Every bound below is index.parse's, against the true
+// end of the entries, so an entry is never judged on a partial window.
+fn entry(mut w: Walk, buf: List[byte], p: int, base: int, limit: int, mut ids: List[byte]) -> int {
+    let left = w.end - (base + p)
+    let room = limit - p
+    if left < 62 { return -2 }
+    if room < 62 { return -1 }
+    let mode = be(buf, p + 24, 4)
+    let flags = be(buf, p + 60, 2)
+    var q = p + 62
+    var extended = 0
+    if flags & 0x4000 != 0 {
+        if w.version == 2 || left - 62 < 2 { return -2 }
+        if room < 64 { return -1 }
+        extended = be(buf, q, 2)
+        q += 2
+    }
+    var stem = 0
+    if w.version == 4 {
+        if q - p == left { return -2 }
+        if q >= limit { return -1 }
+        var b = buf[q] as int
+        var strip: int = b & 127
+        q += 1
+        while b & 128 != 0 {
+            if q - p == left || strip > 33554430 { return -2 }
+            if q >= limit { return -1 }
+            b = buf[q] as int
+            q += 1
+            strip = (strip + 1) * 128 + (b & 127)
+        }
+        if strip > w.previous.len { return -2 }
+        stem = w.previous.len - strip
+    }
+    // Bytes from the entry's start up to p + w.scanned hold no NUL past q.
+    let from = if p + w.scanned > q then p + w.scanned else q
+    let stop = bytes_find(buf, 0 as byte, from) else -1
+    if stop < from || stop >= limit {
+        if limit - p >= left { return -2 }
+        w.scanned = limit - p
+        return -1
+    }
+    if stop - p >= left { return -2 }
+    var next = stop + 1
+    if w.version != 4 {
+        while (next - p) % 8 != 0 {
+            if next - p == left { return -2 }
+            if next >= limit { return -1 }
+            if buf[next] != 0 as byte { return -2 }
+            next += 1
+        }
+    }
+    // The whole entry is in buf: build its path and check it as validate_entry
+    // and validate_entries do.
+    w.scanned = 0
+    (mut w.path).reset()
+    for k in 0..stem { (mut w.path).push(w.previous[k]) }
+    for k in q..stop { (mut w.path).push(buf[k]) }
+    if flags & 0xfff != name_flags(w.path) { return -2 }
+    if mode == 0o40000 { return -2 }
+    let _ = object.mode_text(mode) else |_| { return -2 }
+    if !valid_path(w.path) { return -2 }
+    if extended & 0x9fff != 0 { return -2 }
+    let stage = flags / 4096 % 4
+    if w.seen > 0 {
+        let cmp = byte_compare(w.previous, w.path)
+        if cmp > 0 || cmp == 0 && (w.previous_stage >= stage || w.previous_stage == 0) { return -2 }
+    }
+    if mode != 0o160000 {
+        for k in p + 40..p + 60 { (mut ids).push(buf[k]) }
+    }
+    for b in w.path { (mut w.arena).push(b) }
+    (mut w.ends).push(w.arena.len)
+    (mut w.marks).push((stage + (if extended & 0x2000 != 0 then 4 else 0)) as byte)
+    // This path becomes the previous one; the old buffer is reused next.
+    let done = w.path
+    w.path = w.previous
+    w.previous = done
+    w.previous_stage = stage
+    w.seen += 1
+    next
+}
+
+// The extensions after the entries, as index.parse frames and validates them,
+// then the cache tree's spans against the entries' paths; valid cache-tree
+// names go to cached.
+fn extensions_sound(w: Walk, mut cached: List[byte]) -> bool {
+    var pos = 0
+    var starts = List[int](), sizes = List[int](), names = List[str]()
+    while pos < w.extensions.len {
+        if w.extensions.len - pos < 8 { return false }
+        let signature = str_from_utf8(w.extensions[pos..pos + 4]) else |_| { return false }
+        let size = be(w.extensions, pos + 4, 4)
+        pos += 8
+        if size > w.extensions.len - pos { return false }
+        for name in names { if name == signature { return false } }
+        (mut names).push(signature)
+        (mut starts).push(pos)
+        (mut sizes).push(size)
+        pos += size
+    }
+    var parses = 0
+    for i in 0..names.len {
+        let part = w.extensions[starts[i]..starts[i] + sizes[i]]
+        if names[i] == "TREE" {
+            let nodes = parse_cache_counted(part, mut parses) else |_| { return false }
+            if !spans_sound(w, nodes) { return false }
+            for node in nodes {
+                if node.count >= 0 { for b in node.id { (mut cached).push(b) } }
+            }
+        } else if names[i] == "REUC" {
+            validate_reuc(part) else |_| { return false }
+        } else {
+            return false
+        }
+    }
+    true
+}
+
+// check_spans over the entries' paths in the arena (they are in path order).
+fn spans_sound(w: Walk, nodes: List[CacheNode]) -> bool {
+    let n = w.ends.len
+    for node in nodes {
+        if node.count < 0 { continue }
+        var lo = 0, hi = n
+        if node.path.len > 0 {
+            var bound = owned_path(node.path)
+            (mut bound).push(47 as byte)
+            lo = arena_first(w, bound)
+            bound[bound.len - 1] = 48 as byte
+            hi = arena_first(w, bound)
+        }
+        if hi - lo != node.count { return false }
+        for i in lo..hi {
+            if w.marks[i] != 0 as byte { return false }
+        }
+    }
+    true
+}
+
+// The first entry whose path is at or after key.
+fn arena_first(w: Walk, key: List[byte]) -> int {
+    var lo = 0, hi = w.ends.len
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let start = if mid == 0 then 0 else w.ends[mid - 1]
+        if arena_compare(w.arena, start, w.ends[mid], key) < 0 { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+fn arena_compare(arena: List[byte], start: int, stop: int, key: List[byte]) -> int {
+    var i = 0
+    while start + i < stop && i < key.len {
+        if arena[start + i] != key[i] { return arena[start + i] as int - key[i] as int }
+        i += 1
+    }
+    if stop - start < key.len { return -1 }
+    if stop - start > key.len { return 1 }
+    0
+}

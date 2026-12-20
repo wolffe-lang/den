@@ -20,6 +20,17 @@ fn linked_name(bytes: List[byte]) -> str ! object.StoreErrors {
     oid.hex(id)?
 }
 
+// Lowercase hex of the twenty bytes of raw at pos (fsck's name lists).
+fn hex_at(raw: List[byte], pos: int) -> str {
+    let alphabet = "0123456789abcdef".bytes()
+    var out = List[byte]()
+    for k in pos..pos + 20 {
+        (mut out).push(alphabet[raw[k] as int / 16])
+        (mut out).push(alphabet[raw[k] as int % 16])
+    }
+    str_from_utf8(out) else ""
+}
+
 /// Validate shared tree and header formats and return typed links.
 /// Identity lines are not validated here: receiving, serving and pushing
 /// take every identity Git takes with its defaults (transfer.fsckObjects is
@@ -481,28 +492,26 @@ fn fsck(args: List[str]) -> int ! object.StoreErrors {
         if messages.len != count { status |= 2 }
     }
     if fs.exists("{repo.gitdir}/index") {
-        let data = repository.read_bytes("{repo.gitdir}/index", 16777216) else |_| {
+        // Streamed: no copy of the index and no entry records, whatever its size.
+        let value = index.fsck_index("{repo.gitdir}/index") else |_| {
             return Unsupported("fsck index diagnostics")
         }
+        if value.state == 3 { return Unsupported("fsck index changed while being read") }
         // The trailer, as Git's fsck checks it: the content's SHA-1, or the
         // zeros index.skipHash writes. Anything else ends fsck as Git's ends,
         // after what it has already found.
-        if !index.trailer_holds(data) {
+        if value.state == 1 {
             for message in messages { eprint(message) }
             eprint("error: bad index file sha1 signature")
             eprint("fatal: index file corrupt")
             return 128
         }
-        let value = index.parse(data) else |_| {
-            return Unsupported("fsck index diagnostics")
-        }
-        let cached = index.cached_trees(value) else |_| {
-            return Unsupported("fsck cache-tree diagnostics")
-        }
-        for id in cached {
-            let slot = pack.member_slot(items, id.bytes), kind = pack.member_kind(items, slot)
+        if value.state != 0 { return Unsupported("fsck index diagnostics") }
+        for k in 0..value.cached.len / 20 {
+            let slot = pack.member_slot_at(items, value.cached, k * 20)
+            let kind = pack.member_kind(items, slot)
             if kind == 0 {
-                let name = oid.hex(id)?
+                let name = hex_at(value.cached, k * 20)
                 (mut messages).push(
                     "error: {name}: invalid sha1 pointer in cache-tree of {gitdir_display(repo)}/index",
                 )
@@ -513,15 +522,15 @@ fn fsck(args: List[str]) -> int ! object.StoreErrors {
                 mark_used(mut state, slot, 1)
             }
         }
-        for entry in value.entries {
-            if entry.stat[6] == 0o160000 { continue }
-            let slot = pack.member_slot(items, entry.id.bytes), kind = pack.member_kind(items, slot)
+        for k in 0..value.ids.len / 20 {
+            let slot = pack.member_slot_at(items, value.ids, k * 20)
+            let kind = pack.member_kind(items, slot)
             if kind == 0 {
-                missing[oid.hex(entry.id)?] = "blob"
+                missing[hex_at(value.ids, k * 20)] = "blob"
                 status |= 2
             } else if kind != 3 {
                 // Git names it and leaves the exit status alone (den#222).
-                let name = oid.hex(entry.id)?
+                let name = hex_at(value.ids, k * 20)
                 (mut messages).push("error: object {name} is a {type_text(kind)}, not a blob")
             }
             add_root(mut state, slot)
