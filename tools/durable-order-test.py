@@ -66,6 +66,19 @@ Network and maintenance rows, with a local bare remote:
 - F05 fetch-fanout-fails: O21 with C2's fan-out sync refused: no remote-tracking ref, log or FETCH_HEAD.
 - N05 fetch-new-pack-existing: that fetch syncs no object file that existed before it, other than the tips it
   publishes (which O21's rule secures: the remote names them, received or not).
+Every row above runs with core.fsync=all in its repository's own config: den's ordered mode, which the rows hold.
+Default and mapping rows (core.fsync as each row names; every sync the library sees is counted):
+- D01 commit, D02 add of a new file, D03 add of stored content, D04 tag of a hash, D05 merge, D06 cherry-pick,
+  D07 revert, D08 stash push, D10 fetch of 4 objects (loose): core.fsync unset, den syncs nothing.
+- D09 fetch of 113 objects (kept as a pack), core.fsync unset: exactly the received pack's 4 syncs (its data, its
+  .idx and .rev temporaries, objects/pack), and nothing outside objects/pack.
+- D11 core.fsync=none: every D01 to D10 command and `repack -a -d` sync nothing.
+- D12 core.fsync=pack, D13 core.fsync=committed,-loose-object: commit syncs nothing, as with the default.
+- D14 core.fsync=all: commit makes its 18 ordered syncs. D15 core.fsync=reference, D16 core.fsyncObjectFiles=true
+  (core.fsync unset), D17 an unknown component, D18 core.fsync=all through GIT_CONFIG_COUNT: the same 18.
+- D19 `repack -a -d`, core.fsync unset: the new pack is secured (data, objects/pack, objects/) before the first loose
+  removal, as packs are synced by default.
+- D20 every D01 to D10 command prints the same and exits the same with core.fsync unset and with core.fsync=all.
 With --plant-row, P01 planted-missing-barrier (`hash-object` without -w, requiring a barrier nothing makes) must come
 out RED, or the run fails: the rows' judge can fail in a real run. --self-test needs no den: it builds the library and
 a small child, requires the child's exact event log (a refused sync, a hold), and runs the judge on planted logs.
@@ -94,7 +107,7 @@ A = a.parse_args()
 # index's tree, then a and b again for the work tree's).
 TREE_TRUST = True
 EXPECTED_N = {'N01': 0, 'N02': 0, 'N03': 0} if TREE_TRUST else {'N01': 2, 'N02': 4, 'N03': 6}
-ROW_COUNT = 47
+ROW_COUNT = 67
 
 if not sys.platform.startswith('linux'):
     print('durable-order: Linux only (the library preloads with LD_PRELOAD); not run on %s' % sys.platform)
@@ -340,7 +353,8 @@ GIT = shutil.which('git')
 IDENTITY = dict(GIT_AUTHOR_NAME='Den Tester', GIT_AUTHOR_EMAIL='den@example.invalid', GIT_COMMITTER_NAME='Den Tester',
                 GIT_COMMITTER_EMAIL='den@example.invalid', GIT_AUTHOR_DATE='1700000000 +0000',
                 GIT_COMMITTER_DATE='1700000000 +0000')
-BASE_ENV = {k: v for k, v in os.environ.items() if k not in ('LD_PRELOAD', 'DEN_ORDER_LOG', 'DEN_ORDER_FAIL')}
+BASE_ENV = {k: v for k, v in os.environ.items()
+            if k not in ('LD_PRELOAD', 'DEN_ORDER_LOG', 'DEN_ORDER_FAIL') and not k.startswith('GIT_CONFIG_')}
 BASE_ENV.update(IDENTITY, SHELL='/bin/sh', LC_ALL='C', TZ='UTC')
 if not DEN.is_file() or not GIT:
     sys.exit('durable-order: needs %s and a git on PATH' % DEN)
@@ -407,6 +421,13 @@ git(LOOSE, 'checkout', '-q', 'sidec')
 write(LOOSE / 'a/x', 'alpha conflict\n')
 git(LOOSE, 'commit', '-q', '-a', '-m', 'sc')
 git(LOOSE, 'checkout', '-q', 'main')
+# Every work-tree file 10 s in the past before the index is refreshed: Git writes a directory's cached-tree record
+# invalid when the index is written in the same second as that directory's files, and the rows' trust premise
+# (valid=4 below) must not depend on which second the fixture is built in.
+STAMP = time.time() - 10
+for path in LOOSE.rglob('*'):
+    if '.git' not in path.relative_to(LOOSE).parts:
+        os.utime(path, (STAMP, STAMP), follow_symlinks=False)
 git(LOOSE, 'read-tree', 'HEAD')
 git(LOOSE, 'update-index', '-q', '--refresh')
 ID = {name: git(LOOSE, 'rev-parse', rev) for name, rev in (
@@ -425,10 +446,13 @@ if len(STEMS) != 1 or LEFT:
     sys.exit('durable-order: the packed fixture needs one pack and no loose object')
 
 
-def fresh(fixture, rid):
+def fresh(fixture, rid, fsync='all'):
+    """A copy of the fixture for one row, with core.fsync set in its own config (None: left unset)."""
     w = OUT / 'rows' / rid
     shutil.copytree(fixture, w, symlinks=True)
     git(w, 'update-index', '-q', '--refresh')
+    if fsync is not None:
+        git(w, 'config', 'core.fsync', fsync)
     return w
 
 
@@ -936,6 +960,129 @@ def fetch_existing():
 
 
 fetch_existing()
+
+# ---------------------------------------------------------------------------------------------------- D rows
+# core.fsync picks den's mode (git-config(1)): unset or a set within packs, den syncs only the packs it writes, as
+# Git's default (committed,-loose-object) hardens only packs; none, nothing; a set naming loose-object, index or
+# reference, or any unknown component, the ordered mode every row above holds.
+
+D_CASES = (
+    ('D01', 'commit-default', change_c, ['commit', '-q', '-m', 'd'], None),
+    ('D02', 'add-new-default', lambda w: write(w / 'new.txt', 'brand new content\n'), ['add', 'new.txt'], None),
+    ('D03', 'add-stored-default', lambda w: write(w / 'a/x', 'alpha 1\n'), ['add', 'a/x'], None),
+    ('D04', 'tag-hex-default', None, ['tag', 't1', ID['S1']], None),
+    ('D05', 'merge-default', None, ['merge', '--no-ff', '-m', 'm', ID['S1']], None),
+    ('D06', 'pick-default', None, ['cherry-pick', ID['S1']], None),
+    ('D07', 'revert-default', commit_c3, ['revert', '--no-edit', ID['C2']], None),
+    ('D08', 'stash-default', lambda w: write(w / 'c/z', 'gamma 3\n'), ['stash', 'push', '-q'], None),
+    ('D09', 'fetch-pack-default', None, ['fetch', 'origin'], AHEAD),
+    ('D10', 'fetch-loose-default', None, ['fetch', 'origin'], SMALL),
+)
+# The received pack's syncs (src/pack/ingest.lu): its data (received_index), its .idx and .rev temporaries
+# (temporary), then objects/pack (received_install). Written from the code before the row first ran.
+D09_PACK_SYNCS = 4
+# A commit of one changed directory in ordered mode: three new objects (file, fan-out, objects/ each), the index and
+# .git, COMMIT_EDITMSG, the branch's lock, logs/HEAD, logs, its reflog, logs/refs/heads and refs/heads.
+ORDERED_COMMIT_SYNCS = 18
+
+
+def d_run(rid, setup, args, fsync=None, remote=None, extra=None):
+    """One command on a fresh copy with core.fsync as given; the copy, the result and every sync the library saw."""
+    w = fresh(LOOSE, rid, fsync=fsync)
+    if remote is not None:
+        with_remote(remote)(w)
+    if setup:
+        setup(w)
+    log = OUT / (rid + '.log')
+    p = den(w, args, log, extra=extra)
+    if p.returncode:
+        print('DETAIL %s %s stderr %r' % (rid, args[0], p.stderr[-300:]), flush=True)
+    return w, p, [e for e in read_log(log) if e.kind == 'sync']
+
+
+def wanted(rid):
+    return not A.only or rid in A.only
+
+
+for rid, name, setup, args, remote in D_CASES:
+    if not wanted(rid):
+        continue
+    w, p, syncs = d_run(rid, setup, args, remote=remote)
+    if rid == 'D09':
+        pack_dir = str(w / '.git/objects/pack')
+        outside = [e.a for e in syncs if e.a != pack_dir and not e.a.startswith(pack_dir + '/')]
+        clauses = {'exit': p.returncode, 'syncs': len(syncs), 'expected': D09_PACK_SYNCS, 'outside-pack': len(outside)}
+        ok = p.returncode == 0 and len(syncs) == D09_PACK_SYNCS and not outside
+        if outside:
+            print('DETAIL D09 outside %r' % outside[:4], flush=True)
+    else:
+        clauses = {'exit': p.returncode, 'syncs': len(syncs), 'expected': 0}
+        ok = p.returncode == 0 and not syncs
+        if syncs:
+            print('DETAIL %s synced %r' % (rid, [e.a for e in syncs][:4]), flush=True)
+    report(rid, name, ok, clauses)
+
+if wanted('D11'):
+    exits, total = [], 0
+    for rid, name, setup, args, remote in D_CASES:
+        _, p, syncs = d_run('D11-' + rid, setup, args, fsync='none', remote=remote)
+        exits.append(p.returncode)
+        total += len(syncs)
+    _, p, syncs = d_run('D11-repack', None, ['repack', '-a', '-d', '-q'], fsync='none')
+    exits.append(p.returncode)
+    total += len(syncs)
+    report('D11', 'none-syncs-nothing', not any(exits) and total == 0,
+           {'exit': ','.join(map(str, exits)), 'syncs': total, 'expected': 0})
+
+
+def commit_count(rid, fsync=None, extra=None, setup=None):
+    def both(w):
+        if setup:
+            setup(w)
+        change_c(w)
+    _, p, syncs = d_run(rid, both, ['commit', '-q', '-m', 'd'], fsync=fsync, extra=extra)
+    return p.returncode, len(syncs)
+
+
+for rid, name, fsync, expected in (('D12', 'pack-as-default', 'pack', 0),
+                                   ('D13', 'git-default-written-out', 'committed,-loose-object', 0),
+                                   ('D14', 'all-ordered', 'all', ORDERED_COMMIT_SYNCS),
+                                   ('D15', 'reference-ordered', 'reference', ORDERED_COMMIT_SYNCS),
+                                   ('D17', 'unknown-ordered', 'frobnicate', ORDERED_COMMIT_SYNCS)):
+    if wanted(rid):
+        code, count = commit_count(rid, fsync=fsync)
+        report(rid, name, code == 0 and count == expected, {'exit': code, 'syncs': count, 'expected': expected})
+
+if wanted('D16'):
+    code, count = commit_count('D16', setup=lambda w: git(w, 'config', 'core.fsyncObjectFiles', 'true'))
+    report('D16', 'object-files-ordered', code == 0 and count == ORDERED_COMMIT_SYNCS,
+           {'exit': code, 'syncs': count, 'expected': ORDERED_COMMIT_SYNCS})
+
+if wanted('D18'):
+    code, count = commit_count('D18', extra=dict(GIT_CONFIG_COUNT='1', GIT_CONFIG_KEY_0='core.fsync',
+                                                 GIT_CONFIG_VALUE_0='all'))
+    report('D18', 'environment-ordered', code == 0 and count == ORDERED_COMMIT_SYNCS,
+           {'exit': code, 'syncs': count, 'expected': ORDERED_COMMIT_SYNCS})
+
+if wanted('D19'):
+    w, p, _ = d_run('D19', None, ['repack', '-a', '-d', '-q'])
+    clauses = dict(exit=p.returncode)
+    clauses.update(judge(read_log(OUT / 'D19.log'), new_pack(w), first_removal(w)))
+    report('D19', 'repack-pack-default', p.returncode == 0 and
+           all(clauses[k] in ('yes', 'ok') for k in ('dependent', 'data', 'dir', 'root')), clauses)
+
+if wanted('D20'):
+    differ = []
+    for rid, name, setup, args, remote in D_CASES:
+        seen = []
+        for mode in (None, 'all'):
+            w, p, _ = d_run('D20-%s-%s' % (rid, mode or 'default'), setup, args, fsync=mode, remote=remote)
+            where = str(w).encode()
+            seen.append((p.returncode, p.stdout.replace(where, b'W'), p.stderr.replace(where, b'W')))
+        if seen[0] != seen[1]:
+            differ.append(rid)
+            print('DETAIL D20 %s default %r ordered %r' % (rid, seen[0], seen[1]), flush=True)
+    report('D20', 'output-same-in-every-mode', not differ, {'differ': ','.join(differ) or 'none'})
 
 # ---------------------------------------------------------------------------------------------------- P01
 
