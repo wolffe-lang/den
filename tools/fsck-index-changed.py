@@ -132,11 +132,18 @@ def main():
         row('fsck-index-stock-control', stock == git and snapshot(repo) == before, stock)
         plain = run(marked, repo)
         row('fsck-index-marked-control', plain == git and snapshot(repo) == before, plain)
-        held, after = paused(marked, repo, unchanged)
-        row('fsck-index-held-unchanged', held == (git[0], HELD + git[1], git[2]) and after == before, held)
+        # A build that never pauses fails these rows; it does not stop the test.
+        try:
+            held, after = paused(marked, repo, unchanged)
+            row('fsck-index-held-unchanged', held == (git[0], HELD + git[1], git[2]) and after == before, held)
+        except ValueError as e:
+            row('fsck-index-held-unchanged', False, e)
         for name, change in (('grow', grow), ('shrink', shrink)):
-            got, after = paused(marked, repo, change)
-            row('fsck-index-changed-' + name, got == (2, HELD, REFUSED) and snapshot(repo) == after, got)
+            try:
+                got, after = paused(marked, repo, change)
+                row('fsck-index-changed-' + name, got == (2, HELD, REFUSED) and snapshot(repo) == after, got)
+            except ValueError as e:
+                row('fsck-index-changed-' + name, False, e)
             # Same file, bytes and times again, so every row starts from one fixture.
             (repo / '.git/index').write_bytes(data)
             os.utime(repo / '.git/index', ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
