@@ -731,7 +731,7 @@ fn fsck(args: List[str]) -> int ! object.StoreErrors {
                 mark_used(mut state, slot, 1)
             }
         }
-        for k in 0..value.ids.len / 20 {
+        for k in 0..value.ids.len / 20 - 1 {
             let slot = pack.member_slot_at(items, value.ids, k * 20)
             let kind = pack.member_kind(items, slot)
             if kind == 0 {
