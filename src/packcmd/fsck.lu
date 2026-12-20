@@ -20,17 +20,6 @@ fn linked_name(bytes: List[byte]) -> str ! object.StoreErrors {
     oid.hex(id)?
 }
 
-// Lowercase hex of the twenty bytes of raw at pos (fsck's name lists).
-fn hex_at(raw: List[byte], pos: int) -> str {
-    let alphabet = "0123456789abcdef".bytes()
-    var out = List[byte]()
-    for k in pos..pos + 20 {
-        (mut out).push(alphabet[raw[k] as int / 16])
-        (mut out).push(alphabet[raw[k] as int % 16])
-    }
-    str_from_utf8(out) else ""
-}
-
 /// Validate shared tree and header formats and return typed links.
 /// Identity lines are not validated here: receiving, serving and pushing
 /// take every identity Git takes with its defaults (transfer.fsckObjects is
@@ -279,198 +268,6 @@ fn add_root(mut state: Connectivity, slot: int) {
     mark_used(mut state, slot, 3)
 }
 
-// The reflog stream's unfinished line, carried from window to window: its
-// first 82 bytes (all a record's checks read) and its whole length.
-struct LogLine { head: List[byte], length: int }
-
-// Ids being looked up: a key to decode into, and the text and slot of the last
-// two ids looked up (-1 missing, -2 the zero id), since equal text has an equal
-// answer: a reflog names each new id twice, as one record's new value and the
-// next record's old one.
-struct LogIds { key: List[byte], seen: List[byte], slots: List[int], filled: int, turn: int }
-
-fn log_ids() -> LogIds {
-    var ids = LogIds { key: List[byte](), seen: List[byte](), slots: [0, 0], filled: 0, turn: 0 }
-    for _ in 0..20 { (mut ids.key).push(0 as byte) }
-    for _ in 0..80 { (mut ids.seen).push(0 as byte) }
-    ids
-}
-
-fn keep_head(mut line: LogLine, data: List[byte], from: int, to: int) {
-    var stop = from + 82 - line.head.len
-    if stop > to { stop = to }
-    for k in from..stop { (mut line.head).push(data[k]) }
-}
-
-// One record at data[start..start + len], its LF left out, checked as
-// stashlog.parse checks it; each id other than the zero id is a root, or a
-// message when no object has its name. False when parse would refuse it.
-fn log_record(
-    data: List[byte],
-    start: int,
-    len: int,
-    child: str,
-    items: pack.Members,
-    mut state: Connectivity,
-    mut messages: List[str],
-    mut ids: LogIds,
-) -> bool {
-    if !stashlog.fsck_framed(data, start, len) { return false }
-    for side in 0..2 {
-        let at = start + side * 41
-        var slot = -3
-        for c in 0..ids.filled {
-            var k = 0
-            while k < 40 && ids.seen[c * 40 + k] == data[at + k] { k += 1 }
-            if k == 40 {
-                slot = ids.slots[c]
-                break
-            }
-        }
-        if slot == -3 {
-            if !stashlog.fsck_id(data, at, mut ids.key) { return false }
-            slot = -2
-            for b in ids.key {
-                if b != 0 as byte {
-                    slot = pack.member_slot(items, ids.key)
-                    break
-                }
-            }
-            for k in 0..40 { ids.seen[ids.turn * 40 + k] = data[at + k] }
-            ids.slots[ids.turn] = slot
-            ids.turn = 1 - ids.turn
-            if ids.filled < 2 { ids.filled += 1 }
-        }
-        if slot == -2 { continue }
-        if pack.member_kind(items, slot) == 0 {
-            // Copied into the list's own region: the caller reads in a window.
-            let text = str_from_utf8(data[at..at + 40]) else ""
-            (mut messages).push(copy "error: {child}: invalid reflog entry {text}")
-        } else {
-            add_root(mut state, slot)
-        }
-    }
-    true
-}
-
-// One reflog, read in windows from one held descriptor: no copy of the file
-// and no record kept, whatever its size or record count.
-fn checked_reflog(
-    path: str,
-    child: str,
-    items: pack.Members,
-    mut state: Connectivity,
-    mut messages: List[str],
-    mut line: LogLine,
-    mut ids: LogIds,
-) -> () ! object.StoreErrors {
-    var f = fs.open(path) else |e| match e {
-        not_found => { return not_found },
-        denied => { return denied },
-        io => { return io },
-    }
-    defer fs.close(take f) else |_| {}
-    (mut line.head).reset()
-    line.length = 0
-    var bad = false
-    loop {
-        region window {
-            let chunk = fs.read_chunk(mut f, 65536) else |e| match e {
-                eof => { break },
-                io => { return io },
-            }
-            if chunk.len == 0 { break }
-            var p = 0
-            while p < chunk.len {
-                let end = bytes_find(chunk, 10 as byte, p) else -1
-                if end < p {
-                    keep_head(mut line, chunk, p, chunk.len)
-                    line.length += chunk.len - p
-                    break
-                }
-                if line.length == 0 {
-                    bad = !log_record(
-                        chunk,
-                        p,
-                        end - p,
-                        child,
-                        items,
-                        mut state,
-                        mut messages,
-                        mut ids,
-                    )
-                } else {
-                    keep_head(mut line, chunk, p, end)
-                    line.length += end - p
-                    bad = !log_record(
-                        line.head,
-                        0,
-                        line.length,
-                        child,
-                        items,
-                        mut state,
-                        mut messages,
-                        mut ids,
-                    )
-                    (mut line.head).reset()
-                    line.length = 0
-                }
-                if bad { break }
-                p = end + 1
-            }
-            if bad { break }
-        }
-    }
-    // A malformed record, or one without its LF, refuses as stashlog.parse's do.
-    if bad || line.length != 0 { return Unsupported("fsck reflog diagnostics") }
-}
-
-// Positions of names in unsigned order, as sorted_names orders them, by a
-// stable bottom-up merge sort: no copies of the names, and no square of their
-// number.
-fn name_order(names: List[str]) -> List[int] {
-    var order = List[int](), scratch = List[int]()
-    (mut order).reserve(names.len)
-    (mut scratch).reserve(names.len)
-    for i in 0..names.len {
-        (mut order).push(i)
-        (mut scratch).push(i)
-    }
-    var width = 1
-    while width < order.len {
-        var lo = 0
-        while lo < order.len {
-            let mid = if lo + width < order.len then lo + width else order.len
-            let hi = if lo + 2 * width < order.len then lo + 2 * width else order.len
-            var i = lo, j = mid, k = lo
-            while i < mid && j < hi {
-                if names[order[j]] < names[order[i]] {
-                    scratch[k] = order[j]
-                    j += 1
-                } else {
-                    scratch[k] = order[i]
-                    i += 1
-                }
-                k += 1
-            }
-            while i < mid {
-                scratch[k] = order[i]
-                i += 1
-                k += 1
-            }
-            while j < hi {
-                scratch[k] = order[j]
-                j += 1
-                k += 1
-            }
-            lo = hi
-        }
-        for i in 0..order.len { order[i] = scratch[i] }
-        width *= 2
-    }
-    order
-}
-
 fn checked_reflogs(
     repo: repository.Repo,
     relative: str,
@@ -478,8 +275,6 @@ fn checked_reflogs(
     items: pack.Members,
     mut state: Connectivity,
     mut messages: List[str],
-    mut line: LogLine,
-    mut ids: LogIds,
 ) -> () ! object.StoreErrors {
     if depth > 32 { return Unsupported("fsck reflog depth") }
     let path = "{repo.gitdir}/logs/{relative}"
@@ -487,39 +282,38 @@ fn checked_reflogs(
         not_found => { return },
         _ => { return io },
     }
-    var names = List[str](), kinds = List[int]()
+    var names = List[str](), types = Map[str, int]()
     for entry in entries {
         let name = str_from_utf8(entry.name) else |_| {
             return Unsupported("fsck reflog path bytes")
         }
         (mut names).push(copy name)
-        (mut kinds).push(entry.kind)
+        types[name] = entry.kind
     }
-    for i in name_order(names) {
-        let child = if relative == "" then "{names[i]}" else "{relative}/{names[i]}"
-        if kinds[i] == 1 {
-            checked_reflogs(
-                repo,
-                child,
-                depth + 1,
-                items,
-                mut state,
-                mut messages,
-                mut line,
-                mut ids,
-            )?
-        } else if kinds[i] == 0 {
-            checked_reflog(
-                "{repo.gitdir}/logs/{child}",
-                child,
-                items,
-                mut state,
-                mut messages,
-                mut line,
-                mut ids,
-            )?
+    for name in sorted_names(names) {
+        let child = if relative == "" then name else "{relative}/{name}"
+        if (types[name] else -1) == 1 {
+            checked_reflogs(repo, child, depth + 1, items, mut state, mut messages)?
+        } else if (types[name] else -1) == 0 {
+            let records = stashlog.parse(
+                repository.read_bytes("{repo.gitdir}/logs/{child}", 16777216)?,
+            ) else |_| { return Unsupported("fsck reflog diagnostics") }
+            for record in records {
+                for id in [record.before, record.after] {
+                    if id == "0000000000000000000000000000000000000000" { continue }
+                    let slot = pack.named_member(items, id)
+                    if pack.member_kind(items, slot) == 0 {
+                        (mut messages).push("error: {child}: invalid reflog entry {id}")
+                    } else {
+                        add_root(mut state, slot)
+                    }
+                }
+            }
         } else {
             return Unsupported("fsck reflog file type")
+        }
+        if state.roots > 10000 || messages.len > 10000 {
+            return Unsupported("fsck reflog count limit")
         }
     }
 }
@@ -651,33 +445,22 @@ fn fsck(args: List[str]) -> int ! object.StoreErrors {
             mark_used(mut state, target, 1)
         }
     }
-    // Every ref under refs/, loose over packed, in name order, whatever their
-    // number: names and ids kept compactly, a name spelled out only for a message.
-    let references = refs.fsck_refs(repo)?
-    for k in 0..references.ends.len {
-        let slot = pack.member_slot_at(items, references.ids, k * 20)
-        let kind = pack.member_kind(items, slot)
-        if kind == 1 {
-            add_root(mut state, slot)
-            continue
-        }
-        let start = if k == 0 then 0 else references.ends[k - 1]
-        let refname = str_from_utf8(references.names[start..references.ends[k]]) else ""
+    let references = refs.list(repo, "refs/")?
+    for reference in references {
+        let name = oid.hex(reference.id)?
+        let kind = pack.member_kind(items, pack.member_slot(items, reference.id.bytes))
         if kind == 0 {
-            (mut messages).push(
-                "error: {refname}: invalid sha1 pointer {hex_at(references.ids, k * 20)}",
-            )
+            (mut messages).push("error: {reference.name}: invalid sha1 pointer {name}")
             status |= 2
             continue
         }
-        if refname.starts_with("refs/heads/") {
-            (mut messages).push("error: {refname}: not a commit")
+        if reference.name.starts_with("refs/heads/") && kind != 1 {
+            (mut messages).push("error: {reference.name}: not a commit")
             status |= 8
         }
-        add_root(mut state, slot)
+        add_root(mut state, pack.member_slot(items, reference.id.bytes))
     }
-    // HEAD resolves through the refs just read, not a second, capped packed-refs read.
-    for id in refs.fsck_head(repo, references)? {
+    for id in refs.optional(repo, "HEAD")? {
         let name = oid.hex(id)?
         let kind = pack.member_kind(items, pack.member_slot(items, id.bytes))
         if kind == 0 {
@@ -694,33 +477,32 @@ fn fsck(args: List[str]) -> int ! object.StoreErrors {
     let default_references = state.roots
     if logs {
         let count = messages.len
-        var line = LogLine { head: List[byte](), length: 0 }
-        var ids = log_ids()
-        (mut line.head).reserve(82)
-        checked_reflogs(repo, "", 0, items, mut state, mut messages, mut line, mut ids)?
+        checked_reflogs(repo, "", 0, items, mut state, mut messages)?
         if messages.len != count { status |= 2 }
     }
     if fs.exists("{repo.gitdir}/index") {
-        // Streamed: no copy of the index and no entry records, whatever its size.
-        let value = index.fsck_index("{repo.gitdir}/index") else |_| {
+        let data = repository.read_bytes("{repo.gitdir}/index", 16777216) else |_| {
             return Unsupported("fsck index diagnostics")
         }
-        if value.state == 3 { return Unsupported("fsck index changed while being read") }
         // The trailer, as Git's fsck checks it: the content's SHA-1, or the
         // zeros index.skipHash writes. Anything else ends fsck as Git's ends,
         // after what it has already found.
-        if value.state == 1 {
+        if !index.trailer_holds(data) {
             for message in messages { eprint(message) }
             eprint("error: bad index file sha1 signature")
             eprint("fatal: index file corrupt")
             return 128
         }
-        if value.state != 0 { return Unsupported("fsck index diagnostics") }
-        for k in 0..value.cached.len / 20 {
-            let slot = pack.member_slot_at(items, value.cached, k * 20)
-            let kind = pack.member_kind(items, slot)
+        let value = index.parse(data) else |_| {
+            return Unsupported("fsck index diagnostics")
+        }
+        let cached = index.cached_trees(value) else |_| {
+            return Unsupported("fsck cache-tree diagnostics")
+        }
+        for id in cached {
+            let slot = pack.member_slot(items, id.bytes), kind = pack.member_kind(items, slot)
             if kind == 0 {
-                let name = hex_at(value.cached, k * 20)
+                let name = oid.hex(id)?
                 (mut messages).push(
                     "error: {name}: invalid sha1 pointer in cache-tree of {gitdir_display(repo)}/index",
                 )
@@ -731,15 +513,15 @@ fn fsck(args: List[str]) -> int ! object.StoreErrors {
                 mark_used(mut state, slot, 1)
             }
         }
-        for k in 0..value.ids.len / 20 {
-            let slot = pack.member_slot_at(items, value.ids, k * 20)
-            let kind = pack.member_kind(items, slot)
+        for entry in value.entries {
+            if entry.stat[6] == 0o160000 { continue }
+            let slot = pack.member_slot(items, entry.id.bytes), kind = pack.member_kind(items, slot)
             if kind == 0 {
-                missing[hex_at(value.ids, k * 20)] = "blob"
+                missing[oid.hex(entry.id)?] = "blob"
                 status |= 2
             } else if kind != 3 {
                 // Git names it and leaves the exit status alone (den#222).
-                let name = hex_at(value.ids, k * 20)
+                let name = oid.hex(entry.id)?
                 (mut messages).push("error: object {name} is a {type_text(kind)}, not a blob")
             }
             add_root(mut state, slot)
