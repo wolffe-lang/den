@@ -74,12 +74,16 @@ fn agree(label: str, path: str, data: List[byte], mut tally: Tally) {
     if got.state != want.state {
         tally.failures += 1
         tally.verdicts += 1
-        if tally.verdicts <= 40 { print("DIFFER verdict {label} size={data.len} want={want.state} got={got.state}") }
+        if tally.verdicts <= 40 {
+            print("DIFFER verdict {label} size={data.len} want={want.state} got={got.state}")
+        }
     } else if want.state == 0 && (!same(got.ids, want.ids) || !same(got.cached, want.cached)) {
         tally.failures += 1
         tally.names += 1
         if tally.names <= 40 {
-            print("DIFFER names {label} size={data.len} ids={want.ids.len}/{got.ids.len} cached={want.cached.len}/{got.cached.len}")
+            print(
+                "DIFFER names {label} size={data.len} ids={want.ids.len}/{got.ids.len} cached={want.cached.len}/{got.cached.len}",
+            )
         }
     }
 }
@@ -135,7 +139,13 @@ fn record(component: str, count: int, children: int, id: oid.Oid) -> List[byte] 
     bytes
 }
 
-fn base(version: int, count: int, long_at: int, tree: int, reuc: bool) -> List[byte] ! index.IndexErrors {
+fn base(
+    version: int,
+    count: int,
+    long_at: int,
+    tree: int,
+    reuc: bool,
+) -> List[byte] ! index.IndexErrors {
     var value = index.empty(version)?
     value.entries = entries(count, long_at, version == 3)?
     if tree > 0 {
@@ -215,7 +225,9 @@ fn family(label: str, path: str, valid: List[byte], mut tally: Tally) {
         region small {
             let piece = valid[0..n]
             agree("{label}-small{n}", path, piece, mut tally)
-            if n >= 20 { agree("{label}-small-sealed{n}", path, reseal(piece[0..n - 20]), mut tally) }
+            if n >= 20 {
+                agree("{label}-small-sealed{n}", path, reseal(piece[0..n - 20]), mut tally)
+            }
         }
     }
 }
