@@ -1,4 +1,5 @@
 use std.fs
+use fsync
 use object
 use oid
 use repository
@@ -241,7 +242,7 @@ pub fn prepare_injected(mut tx: Transaction, fail: str) -> () ! IndexErrors {
     if fail == "write" { return io }
     fs_write_chunk(tx.fd, data)?
     if fail == "sync" { return io }
-    fs_sync(tx.fd)?
+    fsync.descriptor(tx.fd, "ordered")?
     fs_close(tx.fd)?
     tx.fd = -1
     // The bytes written, for a later begin_from in this command (held_after).
@@ -263,7 +264,7 @@ pub fn install_injected(mut tx: Transaction, fail: str) -> () ! IndexErrors {
     fs_rename("{tx.gitdir}/index.lock", "{tx.gitdir}/index")?
     tx.active = false
     if fail == "directory-sync" { return io }
-    fs.sync_dir(tx.gitdir)?
+    fsync.dir(tx.gitdir, "ordered")?
 }
 
 /// Prepare then install a complete index. Use the split operations when another

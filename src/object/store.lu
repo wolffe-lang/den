@@ -1,4 +1,5 @@
 use std.fs
+use fsync
 use oid
 use pack
 use refs
@@ -755,7 +756,7 @@ fn write_store(
         if fail == "write" { return io }
         fs.write_chunk(mut file, encoded)?
         if fail == "sync" { return io }
-        fs.sync(mut file)?
+        fsync.file(mut file, "ordered")?
         fs_close(file.fd)?
         closed = true
         if fail == "install" { return io }
@@ -775,8 +776,8 @@ fn write_store(
         // Our deferred cleanup must never remove that writer's new file.
         temp_owned = false
         if fail == "directory-sync" { return io }
-        fs.sync_dir(dir)?
-        fs.sync_dir("{checked.gitdir}/objects")?
+        fsync.dir(dir, "ordered")?
+        fsync.dir("{checked.gitdir}/objects", "ordered")?
         // Another writer linked it first: its bytes are its writer's.
         if raced { repository.secure(checked, [copy id])? }
         return id
