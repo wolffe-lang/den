@@ -51,7 +51,7 @@ fn components(word: str) -> List[str] {
         "derived-metadata" => ["pack-metadata", "commit-graph"],
         "added" => ["loose-object", "pack", "index"],
         "all" => ["loose-object", "pack", "pack-metadata", "commit-graph", "index", "reference"],
-        _ => ["?"],
+        _ => List[str](),
     }
 }
 
