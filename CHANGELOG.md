@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### den syncs only packs by default; core.fsync turns ordered syncing on
+
+- den no longer syncs objects, the index, refs, reflogs or its configuration by
+  default. It syncs only the packs it writes (their data, index files and
+  `objects/pack`, and `objects/` before a pack replaces loose copies), as Git
+  does by default: Git's `core.fsync` default, `committed,-loose-object`,
+  hardens packs only. A power cut can then lose recent work, or leave a branch
+  pointing at an object that never reached the disk, as with Git's default.
+- Setting `core.fsync` to a value that asks for more than packs (`all`,
+  `committed`, `added`, `objects`, `loose-object`, `index` or `reference`), or
+  to a component name `git-config(1)` does not define, turns on the ordered
+  syncing below, unchanged. `core.fsync=none` syncs nothing.
+  `core.fsyncObjectFiles=true` asks for ordered syncing. The setting is read
+  from den's ordinary configuration, `GIT_CONFIG_COUNT` included.
+- Output and exit status do not change: only which syncs are issued.
+
 ### den secures what a record names before writing it
 
 - A ref, reflog line, pseudo-ref, index entry or tree, commit or tag object that

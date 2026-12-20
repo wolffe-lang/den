@@ -1022,6 +1022,21 @@ required; unsupported platforms return a row instead of claiming durability.
 `write_injected` is an explicit test seam (write/sync/install/directory-sync),
 never selected by a production environment variable.
 
+Sync modes (README, "Publication order and mixed use"): `src/fsync/fsync.lu` is
+the one place den syncs; `tools/check-sync` fails on a sync anywhere else in
+`src/`. `fsync.mode_of(values)` reads `core.fsync` as `git-config(1)` defines
+it: `packs` (the default, Git's `committed,-loose-object`), `none`, or
+`ordered` for any set naming `loose-object`, `index` or `reference`, for an
+unknown component, and for `core.fsyncObjectFiles=true`. `repository.open`,
+`repository.detached` and `init` note each repository's mode with
+`fsync.note`, and a process keeps the strictest (in `DEN_FSYNC_MODE`, which
+`den.lu` clears at start; ordered until a repository is noted).
+`fsync.file`, `fsync.descriptor` and `fsync.dir` take a class: `pack` for a
+pack den writes (`pack/install.lu`, `pack/ingest.lu`,
+`repository.secure_pack_files`, a local clone's copied packs), `ordered` for
+every other sync. The fences below keep every lookup in every mode and skip
+only the syncs.
+
 Publication order (README, "Publication order and mixed use"):
 `repository.secure(repo, ids)` syncs each named object's file, then its
 directory (fan-out or `objects/pack`), then `objects/`, every lookup before any

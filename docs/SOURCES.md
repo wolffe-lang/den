@@ -872,7 +872,9 @@ read.
 The checkout's reader and syncs (den#63, after the first change):
 `git-config(1)`'s `core.fsync` (its components and the default on most
 platforms, `committed,-loose-object`) and `core.fsyncMethod`, read as
-published text. Black boxes: the pinned Git's clone of a public organisation
+published text. The sync modes (`src/fsync/fsync.lu`) read the same entry, and
+its `core.fsyncObjectFiles` and `GIT_CONFIG_COUNT` text, again as published
+text; no implementation source was read. Black boxes: the pinned Git's clone of a public organisation
 repository (pelt) under strace (a system call census, and each sync call with
 its path and time) and under a preloaded library counting its sync calls
 (`tools/sync-census.c`, own code); macOS `sample` profiles of den's own

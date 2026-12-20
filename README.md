@@ -1388,6 +1388,23 @@ line on stderr saying which is missing, and every other leaf runs as before.
 
 ## Publication order and mixed use
 
+By default den syncs only the packs it writes, as Git does by default (Git's
+`core.fsync` default, `committed,-loose-object`, hardens packs only). A power
+cut can then lose recent work, or leave a branch pointing at an object that
+never reached the disk, as with Git's default. Setting `core.fsync` to a value
+that asks for more than packs (`all`, `committed`, `added`, `objects`,
+`loose-object`, `index` or `reference`), in any configuration file or for one
+command through `GIT_CONFIG_COUNT`, turns on den's ordered syncing, which
+prevents both. A component name `git-config(1)` does not define turns it on
+too: den never syncs less than was asked. `core.fsync=none` turns off the pack
+syncs as well. `core.fsyncObjectFiles=true` asks for ordered syncing;
+`core.fsyncMethod` is not read. Working-tree files are not synced in any mode,
+and a command that succeeds prints and exits the same in every mode.
+
+With ordered syncing on, every den command that finishes has written its
+objects, the index, refs, reflogs and pseudo-refs to disk before it returns, and
+the rest of this section holds.
+
 Before den writes a record that names an object (a ref, a reflog line, a
 pseudo-ref such as `MERGE_HEAD` or `CHERRY_PICK_HEAD`, the index, or a tree,
 commit or tag object), that object is durably findable: the bytes of the file
