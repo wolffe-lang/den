@@ -62,11 +62,17 @@ fn main() -> int ! object.StoreErrors {
         _ => {},
     }
     assert(still)
-    // core.fsync=all for this process: the strictest mode wins from here on.
-    env_set("GIT_CONFIG_COUNT", "1") else |_| {}
-    env_set("GIT_CONFIG_KEY_0", "core.fsync") else |_| {}
-    env_set("GIT_CONFIG_VALUE_0", "all") else |_| {}
-    let repo = fresh("target/durable-unit/repo.git")?
+    // A repository whose config sets core.fsync=all, opened: the strictest
+    // mode wins from here on.
+    let _ = fresh("target/durable-unit/repo.git")?
+    let config = fs.read_text("target/durable-unit/repo.git/config") else |_| { return io }
+    fs.write_text(
+        "target/durable-unit/repo.git/config",
+        "{config}[core]\n\tfsync = all\n",
+    ) else |_| {
+        return io
+    }
+    let repo = repository.open("target/durable-unit/repo.git")?
     assert(fsync.mode() == "ordered")
     let a = object.write_object(repo, "blob", "one\n".bytes())?
     let b = object.write_object(repo, "blob", "two\n".bytes())?

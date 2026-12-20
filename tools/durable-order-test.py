@@ -978,8 +978,8 @@ M_CASES = (
     ('M09', 'fetch-pack-default', None, ['fetch', 'origin'], AHEAD),
     ('M10', 'fetch-loose-default', None, ['fetch', 'origin'], SMALL),
 )
-# The received pack's syncs (src/pack/ingest.lu): its data (received_index), its .idx and .rev temporaries
-# (temporary), then objects/pack (received_install). Written from the code before the row first ran.
+# The received pack's syncs in the packs mode (src/pack/ingest.lu, received_install): its data, its .idx and .rev
+# temporaries (temporary), then objects/pack. Written from the code before the row first ran.
 M09_PACK_SYNCS = 4
 # A commit of one changed directory in ordered mode: three new objects (file, fan-out, objects/ each), the index and
 # .git, COMMIT_EDITMSG, the branch's lock, logs/HEAD, logs, its reflog, logs/refs/heads and refs/heads.
