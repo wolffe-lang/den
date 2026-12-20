@@ -1,4 +1,5 @@
 use std.fs
+use fsync
 use object
 use observe
 use refs
@@ -25,8 +26,8 @@ fn local_remote_head(
         var file = fs.create_new_with_mode(path, 0o666)?
         defer fs.close(take file) else |_| {}
         fs.write(mut file, "ref: {target}\n")?
-        fs.sync(mut file)?
-        fs.sync_dir(fs.parent(path) else |_| { return invalid })?
+        fsync.file(mut file, "ordered")?
+        fsync.dir(fs.parent(path) else |_| { return invalid }, "ordered")?
         return
     }
 }

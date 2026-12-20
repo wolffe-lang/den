@@ -1,5 +1,6 @@
 // Lossless general config assignment edits, measured against git-config(1).
 use std.fs
+use fsync
 
 struct WriteSpan { key: str, start: int, end: int, section: int, inline: bool }
 
@@ -190,10 +191,10 @@ pub fn publish_config_path(path: str, before: str, after: str) -> () ! RepoError
         fs.set_mode(lock, info.mode)?
     }
     fs_write_chunk(fd, after.bytes())?
-    fs_sync(fd)?
+    fsync.descriptor(fd, "ordered")?
     fs_close(fd)?
     fd = -1
     fs_rename(lock, target) else |_| { return io }
     active = false
-    fs.sync_dir(fs.parent(target) else ".")?
+    fsync.dir(fs.parent(target) else ".", "ordered")?
 }

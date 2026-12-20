@@ -7,6 +7,7 @@
 use std.fs
 use commit
 use commit_format
+use fsync
 use gitmodules
 use index
 use object
@@ -258,7 +259,7 @@ fn write_gitfile(worktree_path: str, gitdir: str) -> () ! worktree.WorkErrors {
     var f = fs.create_new_with_mode(file, 0o644)?
     defer fs.close(take f) else |_| {}
     fs.write(mut f, gitmodules.gitfile_text(worktree_path, gitdir))?
-    fs.sync(mut f)?
+    fsync.file(mut f, "ordered")?
 }
 
 // One clone of a submodule under the protocol policy of a command Git runs

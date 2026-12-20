@@ -1,6 +1,7 @@
 // Clean-room config edits: git-config Syntax and measured remote command bytes.
 // Existing parser validates and decodes every section; unrelated blocks stay raw.
 use std.fs
+use fsync
 
 /// Lossless physical section ranges used by bounded configuration editors.
 pub struct ConfigSection { name: str, start: int, body: int, end: int }
@@ -64,10 +65,10 @@ pub fn publish_config(repo: Repo, before: str, after: str) -> () ! RepoErrors {
     if current != before { return Unsupported("configuration changed concurrently") }
     fs.set_mode(lock, info.mode)?
     fs_write_chunk(fd, after.bytes())?
-    fs_sync(fd)?
+    fsync.descriptor(fd, "ordered")?
     fs_close(fd)?
     fd = -1
     fs_rename(lock, path) else |_| { return io }
     active = false
-    fs.sync_dir(repo.gitdir)?
+    fsync.dir(repo.gitdir, "ordered")?
 }

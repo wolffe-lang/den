@@ -1,5 +1,6 @@
 // Local clone copies object files (never hardlinks), including unreachable ones.
 use std.fs
+use fsync
 use object
 use observe
 use oid
@@ -57,7 +58,9 @@ fn local_objects(
                         observe.event(mut observer, observe.copying(), count - 1, -1, copied)
                     }
                 }
-                fs.sync(mut output)?
+                // A pack is synced in every mode but none; any other file only in
+                // the ordered mode (fsync.lu).
+                fsync.file(mut output, if to.contains("/objects/pack/") then "pack" else "ordered")?
                 observe.event(mut observer, observe.copying(), count, -1, copied)
             } else {
                 return Unsupported("local clone object symlink or special file")

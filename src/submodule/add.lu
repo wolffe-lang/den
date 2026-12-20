@@ -3,6 +3,7 @@
 // Existing repositories stay in place; fresh clones use the shared transport,
 // attached HEAD and the shared index/worktree transaction. No Git source read.
 use std.fs
+use fsync
 use gitmodules
 use ignore
 use index
@@ -107,7 +108,7 @@ fn add_clone_logs(sub: worktree.Context, url: str) -> () ! worktree.WorkErrors {
         var file = fs.create_new_with_mode(path, 0o666)?
         defer fs.close(take file) else |_| {}
         fs.write_chunk(mut file, line)?
-        fs.sync(mut file)?
+        fsync.file(mut file, "ordered")?
     }
 }
 

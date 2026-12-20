@@ -1,5 +1,6 @@
 // Configured fetch over the existing v2 selection/import and ref CAS layers.
 use std.fs
+use fsync
 use object
 use observe
 use oid
@@ -18,12 +19,12 @@ fn write_fetch_head(repo: repository.Repo, text: str) -> () ! object.StoreErrors
     defer { if fd >= 0 { fs_close(fd) else |_| {} }; if active { fs.remove(lock) else |_| {} } }
     if existed { fs.set_mode(lock, mode)? }
     fs_write_chunk(fd, text.bytes())?
-    fs_sync(fd)?
+    fsync.descriptor(fd, "ordered")?
     fs_close(fd)?
     fd = -1
     fs_rename(lock, path)?
     active = false
-    fs.sync_dir(repo.gitdir)?
+    fsync.dir(repo.gitdir, "ordered")?
 }
 
 fn named_fetch(
