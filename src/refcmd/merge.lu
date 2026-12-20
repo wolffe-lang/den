@@ -687,17 +687,32 @@ fn merge_command_with(
             paired = copy candidate
         }
     }
+    // Unobserved, a directory the index held is proven to match is taken from
+    // it unread (mergetree.compared_indexed); a probe's count of parses reads
+    // every tree.
     region comparing {
         let found = if paired.len == 1 {
             copy paired[0].stat
-        } else {
+        } else if work.observed {
             mergetree.compared_work_kept(
                 ctx.repo,
                 input_ids,
                 bodies,
                 mut reads,
-                work.observed,
+                true,
                 mut common,
+                mut inside,
+            ) else |_| {
+                compare_failed = true
+                List[List[diff.File]]()
+            }
+        } else {
+            mergetree.compared_indexed(
+                ctx.repo,
+                input_ids,
+                held.value,
+                bodies,
+                mut reads,
                 mut inside,
             ) else |_| {
                 compare_failed = true
@@ -708,15 +723,26 @@ fn merge_command_with(
     }
     if compare_failed {
         inside = List[oid.Oid]()
-        inputs = mergetree.compared_work_kept(
-            ctx.repo,
-            input_ids,
-            bodies,
-            mut reads,
-            work.observed,
-            mut common,
-            mut inside,
-        )?
+        if work.observed {
+            inputs = mergetree.compared_work_kept(
+                ctx.repo,
+                input_ids,
+                bodies,
+                mut reads,
+                true,
+                mut common,
+                mut inside,
+            )?
+        } else {
+            inputs = mergetree.compared_indexed(
+                ctx.repo,
+                input_ids,
+                held.value,
+                bodies,
+                mut reads,
+                mut inside,
+            )?
+        }
     }
     work.reads += reads
     work.common += common
