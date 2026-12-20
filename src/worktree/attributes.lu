@@ -105,7 +105,7 @@ fn is_attributes_path(path: List[byte]) -> bool ! WorkErrors {
 }
 
 /// Every .gitattributes a walk listed, checked as attributes_file checks it.
-fn supported_attributes(ctx: Context, files: List[FileState]) -> () ! WorkErrors {
+pub fn supported_attributes(ctx: Context, files: List[FileState]) -> () ! WorkErrors {
     for file in files {
         if file.kind == 1 { continue }
         if !is_attributes_path(file.path)? { continue }
