@@ -72,11 +72,11 @@ Mode rows (core.fsync as each row names; every sync the library sees is counted)
   M07 revert, M08 stash push, M10 fetch of 4 objects (loose): core.fsync unset, den syncs nothing.
 - M09 fetch of 113 objects (kept as a pack), core.fsync unset: exactly the received pack's 4 syncs (its data, its
   .idx and .rev temporaries, objects/pack), and nothing outside objects/pack.
-- M11 core.fsync=none: every M01 to M10 command and `repack -a -d` sync nothing.
+- M11 core.fsync=none: every M01 to M10 command and `repack -a -d -n` (den refuses server-info publication without -n) sync nothing.
 - M12 core.fsync=pack, M13 core.fsync=committed,-loose-object: commit syncs nothing, as with the default.
 - M14 core.fsync=all: commit makes its 18 ordered syncs. M15 core.fsync=reference, M16 core.fsyncObjectFiles=true
   (core.fsync unset), M17 an unknown component, M18 core.fsync=all through GIT_CONFIG_COUNT: the same 18.
-- M19 `repack -a -d`, core.fsync unset: the new pack is secured (data, objects/pack, objects/) before the first loose
+- M19 `repack -a -d -n`, core.fsync unset: the new pack is secured (data, objects/pack, objects/) before the first loose
   removal, as packs are synced by default.
 - M20 every M01 to M10 command prints the same and exits the same with core.fsync unset and with core.fsync=all.
 With --plant-row, P01 planted-missing-barrier (`hash-object` without -w, requiring a barrier nothing makes) must come
@@ -1028,7 +1028,7 @@ if wanted('M11'):
         _, p, syncs = m_run('M11-' + rid, setup, args, fsync='none', remote=remote)
         exits.append(p.returncode)
         total += len(syncs)
-    _, p, syncs = m_run('M11-repack', None, ['repack', '-a', '-d', '-q'], fsync='none')
+    _, p, syncs = m_run('M11-repack', None, ['repack', '-a', '-d', '-n', '-q'], fsync='none')
     exits.append(p.returncode)
     total += len(syncs)
     report('M11', 'none-syncs-nothing', not any(exits) and total == 0,
@@ -1065,7 +1065,7 @@ if wanted('M18'):
            {'exit': code, 'syncs': count, 'expected': ORDERED_COMMIT_SYNCS})
 
 if wanted('M19'):
-    w, p, _ = m_run('M19', None, ['repack', '-a', '-d', '-q'])
+    w, p, _ = m_run('M19', None, ['repack', '-a', '-d', '-n', '-q'])
     clauses = dict(exit=p.returncode)
     clauses.update(judge(read_log(OUT / 'M19.log'), new_pack(w), first_removal(w)))
     report('M19', 'repack-pack-default', p.returncode == 0 and
