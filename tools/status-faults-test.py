@@ -23,17 +23,22 @@ A minor fault is a page the process touches for the first time. den's ambient
 region never frees (wolf-lang#191), so its faults past start-up follow the
 bytes a status allocates: 28 chunks of 64 KiB on this fixture while den
 deep-copied values it was done with (a plain push copies its operand, one
-allocation of 46 bytes and up per list it reaches), 20 after. The bounds,
-warm status:
+allocation of 46 bytes and up per list it reaches), 20 after. Status's phases
+(the index read, HEAD's tree, the walk, the rows, the render) each touched new
+pages, about 259 in all on this fixture (tools/status-phase-faults-test.py),
+because nothing they allocated was freed. The bounds, warm status:
 
-  status-faults-warm-native    at most 448 faults (571 before)
-  status-faults-warm-release   at most 422 faults (545 before)
+  status-faults-warm-native    at most 373 faults (448 before; 571 before that)
+  status-faults-warm-release   at most 328 faults (422 before; 545 before that)
 
-Each is the change's measure plus 8, half a chunk: the least of 31 samples
-(440 and 414) from a measure that ran the base and the head interleaved in one
-hold, each binary from a copy in memory. Every comparison of den's memory is
-taken that way, never across two holds, whose spread alone moves a peak by
-0.5 MiB.
+These are the targets for status's phases each running in a region of its own,
+so that a phase takes the pages the one before it freed: the predicted upper
+end of the change's measure (365 and 320) plus 8. Once measured, each bound is
+the change's measure plus 8, half a chunk: the least of 31 samples from a
+measure that ran the base and the head interleaved in one hold, each binary from
+a copy in memory (before this change, 440 and 414). Every comparison of den's
+memory is taken that way, never across two holds, whose spread alone moves a
+peak by 0.5 MiB.
 
 Hosts read the same binary differently (the C library's and the loader's pages
 fault as each kernel maps them), so each bound rests on a recorded basis per
@@ -58,8 +63,8 @@ R = Path(__file__).resolve().parent.parent
 MARGIN = 8
 # Each host's basis per tier: the least of its measure of the bound's binary.
 BASES = {
-    'pool': {'native': 440, 'release': 414},
-    'hosted': {'native': 440, 'release': 414},
+    'pool': {'native': 365, 'release': 320},
+    'hosted': {'native': 365, 'release': 320},
 }
 
 
