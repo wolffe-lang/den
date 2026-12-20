@@ -57,10 +57,13 @@ fn components(word: str) -> List[str] {
 
 /// The mode a configuration asks for (later values already replaced earlier
 /// ones). core.fsync's set starts from the platform default (pack), or from
-/// nothing when it names none; a word with a leading - is removed and any
-/// other added; the empty string is the default. A word git-config(1) does not
-/// define selects ordered, as does core.fsyncObjectFiles=true: den never syncs
-/// less than was asked. core.fsyncMethod is not read.
+/// nothing when it names none; every other word is added, then every word
+/// with a leading - is removed, so a removal wins over the value's own
+/// additions: git-config(1) gives the default as equivalent to
+/// core.fsync=committed,-loose-object, which holds only that way. The empty
+/// string is the default. A word git-config(1) does not define selects
+/// ordered, as does core.fsyncObjectFiles=true: den never syncs less than was
+/// asked. core.fsyncMethod is not read.
 pub fn mode_of(values: Map[str, str]) -> str {
     let legacy = (values["core.fsyncobjectfiles"] else "false").lower()
     if legacy == "true" || legacy == "yes" || legacy == "on" || legacy == "1" {
@@ -85,8 +88,8 @@ pub fn mode_of(values: Map[str, str]) -> str {
     }
     var set = Map[str, bool]()
     if !cleared { set["pack"] = true }
-    for (component, _) in removed.pairs() { set[component] = false }
     for (component, _) in added.pairs() { set[component] = true }
+    for (component, _) in removed.pairs() { set[component] = false }
     for name in ["loose-object", "index", "reference"] {
         if set[name] else false { return "ordered" }
     }
