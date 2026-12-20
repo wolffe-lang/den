@@ -347,6 +347,7 @@ fn config_runtime(mut entries: List[ConfigEntry]) -> () ! ConfigReadErrors {
             )
         }
         let key = config_key(raw)?
+        if key == "core.fsync" { continue }
         config_include(key)?
         (mut entries).push(ConfigEntry { key: key, value: value, implicit: false })
     }
