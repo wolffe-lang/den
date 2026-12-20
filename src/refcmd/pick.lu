@@ -3,6 +3,7 @@
 use std.fs
 use commit
 use diff
+use fsync
 use index
 use mergetree
 use oid
@@ -25,13 +26,13 @@ fn replay_write(ctx: worktree.Context, name: str, data: List[byte]) -> () ! comm
     var fd = file.fd, active = true
     defer { if fd >= 0 { fs_close(fd) else |_| {} }; if active { fs.remove(lock) else |_| {} } }
     fs_write_chunk(fd, data)?
-    fs_sync(fd)?
+    fsync.descriptor(fd, "ordered")?
     fs_close(fd)?
     fd = -1
     fs_rename(lock, path)?
     active = false
     let slash = path.rfind("/") else { return invalid }
-    fs.sync_dir(path[0..slash])?
+    fsync.dir(path[0..slash], "ordered")?
 }
 
 fn replay_remove(ctx: worktree.Context, name: str) -> () ! commit.CommitErrors {

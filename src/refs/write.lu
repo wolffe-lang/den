@@ -1,4 +1,5 @@
 use std.fs
+use fsync
 use oid
 use repository
 
@@ -112,7 +113,7 @@ fn append(repo: repository.Repo, name: str, line: List[byte]) -> () ! RefErrors 
     let fd = fs_open_mode(path, 18)?
     defer fs_close(fd) else |_| {}
     fs_write_chunk(fd, line)?
-    fs_sync(fd)?
+    fsync.descriptor(fd, "ordered")?
 }
 
 /// Compare-and-swap a direct loose ref or detached HEAD. Missing expected is
@@ -186,7 +187,7 @@ pub fn update_secured(
     }
     if equal_optional(current, after) { return }
     fs_write_chunk(fd, "{encoded}\n".bytes())?
-    fs_sync(fd)?
+    fsync.descriptor(fd, "ordered")?
     fs_close(fd)?
     fd = -1
     if logging(repo, name, force_log)? {
@@ -194,7 +195,7 @@ pub fn update_secured(
     }
     fs_rename(lock_path, path)?
     active = false
-    fs.sync_dir(fs.parent(path) else |_| { return invalid })?
+    fsync.dir(fs.parent(path) else |_| { return invalid }, "ordered")?
 }
 
 fn remove_packed(repo: repository.Repo, name: str) -> () ! RefErrors {
@@ -241,10 +242,10 @@ fn remove_packed(repo: repository.Repo, name: str) -> () ! RefErrors {
     }
     let encoded = packed_bytes(kept, traits)?
     fs_write_chunk(fd, encoded)?
-    fs_sync(fd)?
+    fsync.descriptor(fd, "ordered")?
     fs_close(fd)?
     fd = -1
     fs_rename(lock_path, path)?
     active = false
-    fs.sync_dir(repo.gitdir)?
+    fsync.dir(repo.gitdir, "ordered")?
 }

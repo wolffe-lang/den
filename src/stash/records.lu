@@ -4,6 +4,7 @@
 use std.fs
 use commit
 use commit_format
+use fsync
 use oid
 use refs
 use repository
@@ -24,7 +25,7 @@ fn write_loose(ctx: worktree.Context, id: oid.Oid) -> () ! commit.CommitErrors {
     var fd = held.fd, active = true
     defer { if fd >= 0 { fs_close(fd) else |_| {} }; if active { fs.remove(lock) else |_| {} } }
     fs_write_chunk(fd, "{oid.hex(id)?}\n".bytes())?
-    fs_sync(fd)?
+    fsync.descriptor(fd, "ordered")?
     fs_close(fd)?
     fd = -1
     fs_rename(lock, target)?
@@ -85,12 +86,12 @@ pub fn drop(ctx: worktree.Context, n: int) -> oid.Oid ! commit.CommitErrors {
     var data = List[byte]()
     for record in kept { for b in stashlog.line(record) { (mut data).push(b) } }
     fs_write_chunk(fd, data)?
-    fs_sync(fd)?
+    fsync.descriptor(fd, "ordered")?
     fs_close(fd)?
     fd = -1
     fs_rename(lock, path)?
     active = false
-    fs.sync_dir(fs.parent(path) else |_| { return invalid })?
+    fsync.dir(fs.parent(path) else |_| { return invalid }, "ordered")?
     dropped
 }
 

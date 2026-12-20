@@ -2,6 +2,7 @@
 // snapshot removes loose shadows without changing a logical value. No claim
 // of reflog transactions, lock recovery after a crash, or fsync infallibility.
 use std.fs
+use fsync
 use oid
 use repository
 
@@ -134,29 +135,29 @@ pub fn transaction_injected(
         if old_active { fs.remove(old_path) else |_| {} }
     }
     fs_write_chunk(old_fd, old_bytes)?
-    fs_sync(old_fd)?
+    fsync.descriptor(old_fd, "ordered")?
     fs_close(old_fd)?
     old_fd = -1
     fs_write_chunk(packed_fd, next_bytes)?
-    fs_sync(packed_fd)?
+    fsync.descriptor(packed_fd, "ordered")?
     fs_close(packed_fd)?
     packed_fd = -1
     if fail == "prepare" { return io }
     fs_rename(old_path, packed_path)?
     old_active = false
-    fs.sync_dir(repo.gitdir)?
+    fsync.dir(repo.gitdir, "ordered")?
     if fail == "old-published" { return io }
     for change in changes {
         let path = "{repo.gitdir}/{change.name}"
         if fs.exists(path) {
             fs.remove(path)?
-            fs.sync_dir(fs.parent(path) else |_| { return invalid })?
+            fsync.dir(fs.parent(path) else |_| { return invalid }, "ordered")?
         }
         if fail == "loose-removed" { return io }
     }
     if fail == "commit" { return io }
     fs_rename(lock_path, packed_path)?
     packed_active = false
-    fs.sync_dir(repo.gitdir) else |_| { return false }
+    fsync.dir(repo.gitdir, "ordered") else |_| { return false }
     true
 }

@@ -1,5 +1,6 @@
 // Remote symbolic tracking-ref rename, measured against git-remote rename.
 use std.fs
+use fsync
 use repository
 
 /// Move one symbolic tracking pointer and its reflog without following its target.
@@ -44,7 +45,7 @@ pub fn rename_symbolic_tracking(
         prior = repository.read_bytes(old_log, 16777216)?
     }
     fs_write_chunk(fd, "ref: {target}\n".bytes())?
-    fs_sync(fd)?
+    fsync.descriptor(fd, "ordered")?
     fs_close(fd)?
     fd = -1
     if had_log {
@@ -54,11 +55,11 @@ pub fn rename_symbolic_tracking(
         defer fs.close(take output) else |_| {}
         fs_write_chunk(output.fd, prior)?
         fs_write_chunk(output.fd, log_line([], [], identity, message)?)?
-        fs.sync(mut output)?
+        fsync.file(mut output, "ordered")?
     }
     fs_rename("{next}.lock", next)?
     active = false
     fs.remove(old)?
     if had_log { fs.remove(old_log)? }
-    fs.sync_dir(repo.gitdir)?
+    fsync.dir(repo.gitdir, "ordered")?
 }

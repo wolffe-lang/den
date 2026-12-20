@@ -4,6 +4,7 @@
 use std.fs
 use commit
 use diff
+use fsync
 use index
 use observe
 use oid
@@ -254,7 +255,7 @@ fn orig_head(ctx: worktree.Context, id: oid.Oid) -> () ! commit.CommitErrors {
     var fd = file.fd, active = true
     defer { if fd >= 0 { fs_close(fd) else |_| {} }; if active { fs.remove(lock) else |_| {} } }
     fs_write_chunk(fd, "{oid.hex(id)?}\n".bytes())?
-    fs_sync(fd)?
+    fsync.descriptor(fd, "ordered")?
     fs_close(fd)?
     fd = -1
     fs_rename(lock, path)?

@@ -1,5 +1,6 @@
 // Symbolic tracking refs: read the literal target, never mutate its referent.
 use std.fs
+use fsync
 use oid
 use repository
 
@@ -39,5 +40,5 @@ pub fn delete_symbolic(repo: repository.Repo, name: str, expected: str) -> () ! 
         let _ = administrative(repo, "logs/{name}", false)?
         fs.remove(log)?
     }
-    fs.sync_dir(fs.parent(path) else |_| { return invalid })?
+    fsync.dir(fs.parent(path) else |_| { return invalid }, "ordered")?
 }

@@ -2,6 +2,7 @@
 // representation and git-commit(1). No detached updates and no ORIG_HEAD writes.
 use std.fs
 use commit_format
+use fsync
 use object
 use oid
 use repository
@@ -65,7 +66,7 @@ fn administrative(
                 if created[0] != 1 {
                     return Unsupported("commit administrative parent is not a directory")
                 }
-                fs.sync_dir(parent)?
+                fsync.dir(parent, "ordered")?
                 continue
             },
             denied => { return denied },
@@ -117,8 +118,8 @@ fn append_log(path: str, line: List[byte]) -> () ! CommitErrors {
     let fd = fs_open_mode(path, 18)?
     defer fs_close(fd) else |_| {}
     fs_write_chunk(fd, line)?
-    fs_sync(fd)?
-    fs.sync_dir(fs.parent(path) else |_| { return invalid })?
+    fsync.descriptor(fd, "ordered")?
+    fsync.dir(fs.parent(path) else |_| { return invalid }, "ordered")?
 }
 
 fn lock_advice() -> str {
@@ -200,7 +201,7 @@ pub fn publish_secured(
         }
         if oid.equal(expected.commits[0], after) { return }
         fs_write_chunk(fd, "{new_hex}\n".bytes())?
-        fs_sync(fd)?
+        fsync.descriptor(fd, "ordered")?
         fs_close(fd)?
         fd = -1
         if worktree.config_bool(ctx, "core.logallrefupdates", true)? ||
@@ -210,7 +211,7 @@ pub fn publish_secured(
         }
         fs_rename(lock_path, destination)?
         active = false
-        fs.sync_dir(ctx.repo.gitdir)?
+        fsync.dir(ctx.repo.gitdir, "ordered")?
         return
     }
     let _ = administrative(ctx.repo, "HEAD", false)?
@@ -252,7 +253,7 @@ pub fn publish_secured(
         return Fatal("cannot lock ref '{expected.reference}': is at {actual} but expected {wanted}")
     }
     fs_write_chunk(fd, "{new_hex}\n".bytes())?
-    fs_sync(fd)?
+    fsync.descriptor(fd, "ordered")?
     fs_close(fd)?
     fd = -1
     let logging = worktree.config_bool(ctx, "core.logallrefupdates", true)?
@@ -271,7 +272,7 @@ pub fn publish_secured(
     if actual == new_hex { return }
     fs_rename(lock, destination)?
     active = false
-    fs.sync_dir(fs.parent(destination) else |_| { return invalid })?
+    fsync.dir(fs.parent(destination) else |_| { return invalid }, "ordered")?
 }
 
 fn save_edit_message(ctx: worktree.Context, bytes: List[byte]) -> () ! CommitErrors {
@@ -279,5 +280,5 @@ fn save_edit_message(ctx: worktree.Context, bytes: List[byte]) -> () ! CommitErr
     let fd = fs_open_mode(path, 17)?
     defer fs_close(fd) else |_| {}
     fs_write_chunk(fd, bytes)?
-    fs_sync(fd)?
+    fsync.descriptor(fd, "ordered")?
 }
