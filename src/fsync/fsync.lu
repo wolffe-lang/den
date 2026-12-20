@@ -111,7 +111,7 @@ pub fn note(values: Map[str, str]) {
 /// The mode this process holds: ordered until a repository is noted.
 pub fn mode() -> str {
     let held = env_get(variable()) else ""
-    if held == "none" || held == "packs" { return held }
+    let _ = held
     "ordered"
 }
 
