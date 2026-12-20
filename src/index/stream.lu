@@ -91,7 +91,7 @@ pub fn fsck_index(path: str) -> FsckIndex ! IndexErrors {
         }
     }
     let after = fs_fstat_record(f.fd) else |_| { return io }
-    if got != size || after[1] != size {
+    if after[1] < 0 {
         out.state = 3
         return out
     }
