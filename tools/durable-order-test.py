@@ -67,18 +67,18 @@ Network and maintenance rows, with a local bare remote:
 - N05 fetch-new-pack-existing: that fetch syncs no object file that existed before it, other than the tips it
   publishes (which O21's rule secures: the remote names them, received or not).
 Every row above runs with core.fsync=all in its repository's own config: den's ordered mode, which the rows hold.
-Default and mapping rows (core.fsync as each row names; every sync the library sees is counted):
-- D01 commit, D02 add of a new file, D03 add of stored content, D04 tag of a hash, D05 merge, D06 cherry-pick,
-  D07 revert, D08 stash push, D10 fetch of 4 objects (loose): core.fsync unset, den syncs nothing.
-- D09 fetch of 113 objects (kept as a pack), core.fsync unset: exactly the received pack's 4 syncs (its data, its
+Mode rows (core.fsync as each row names; every sync the library sees is counted):
+- M01 commit, M02 add of a new file, M03 add of stored content, M04 tag of a hash, M05 merge, M06 cherry-pick,
+  M07 revert, M08 stash push, M10 fetch of 4 objects (loose): core.fsync unset, den syncs nothing.
+- M09 fetch of 113 objects (kept as a pack), core.fsync unset: exactly the received pack's 4 syncs (its data, its
   .idx and .rev temporaries, objects/pack), and nothing outside objects/pack.
-- D11 core.fsync=none: every D01 to D10 command and `repack -a -d` sync nothing.
-- D12 core.fsync=pack, D13 core.fsync=committed,-loose-object: commit syncs nothing, as with the default.
-- D14 core.fsync=all: commit makes its 18 ordered syncs. D15 core.fsync=reference, D16 core.fsyncObjectFiles=true
-  (core.fsync unset), D17 an unknown component, D18 core.fsync=all through GIT_CONFIG_COUNT: the same 18.
-- D19 `repack -a -d`, core.fsync unset: the new pack is secured (data, objects/pack, objects/) before the first loose
+- M11 core.fsync=none: every M01 to M10 command and `repack -a -d` sync nothing.
+- M12 core.fsync=pack, M13 core.fsync=committed,-loose-object: commit syncs nothing, as with the default.
+- M14 core.fsync=all: commit makes its 18 ordered syncs. M15 core.fsync=reference, M16 core.fsyncObjectFiles=true
+  (core.fsync unset), M17 an unknown component, M18 core.fsync=all through GIT_CONFIG_COUNT: the same 18.
+- M19 `repack -a -d`, core.fsync unset: the new pack is secured (data, objects/pack, objects/) before the first loose
   removal, as packs are synced by default.
-- D20 every D01 to D10 command prints the same and exits the same with core.fsync unset and with core.fsync=all.
+- M20 every M01 to M10 command prints the same and exits the same with core.fsync unset and with core.fsync=all.
 With --plant-row, P01 planted-missing-barrier (`hash-object` without -w, requiring a barrier nothing makes) must come
 out RED, or the run fails: the rows' judge can fail in a real run. --self-test needs no den: it builds the library and
 a small child, requires the child's exact event log (a refused sync, a hold), and runs the judge on planted logs.
@@ -961,32 +961,32 @@ def fetch_existing():
 
 fetch_existing()
 
-# ---------------------------------------------------------------------------------------------------- D rows
+# ---------------------------------------------------------------------------------------------------- M rows
 # core.fsync picks den's mode (git-config(1)): unset or a set within packs, den syncs only the packs it writes, as
 # Git's default (committed,-loose-object) hardens only packs; none, nothing; a set naming loose-object, index or
 # reference, or any unknown component, the ordered mode every row above holds.
 
-D_CASES = (
-    ('D01', 'commit-default', change_c, ['commit', '-q', '-m', 'd'], None),
-    ('D02', 'add-new-default', lambda w: write(w / 'new.txt', 'brand new content\n'), ['add', 'new.txt'], None),
-    ('D03', 'add-stored-default', lambda w: write(w / 'a/x', 'alpha 1\n'), ['add', 'a/x'], None),
-    ('D04', 'tag-hex-default', None, ['tag', 't1', ID['S1']], None),
-    ('D05', 'merge-default', None, ['merge', '--no-ff', '-m', 'm', ID['S1']], None),
-    ('D06', 'pick-default', None, ['cherry-pick', ID['S1']], None),
-    ('D07', 'revert-default', commit_c3, ['revert', '--no-edit', ID['C2']], None),
-    ('D08', 'stash-default', lambda w: write(w / 'c/z', 'gamma 3\n'), ['stash', 'push', '-q'], None),
-    ('D09', 'fetch-pack-default', None, ['fetch', 'origin'], AHEAD),
-    ('D10', 'fetch-loose-default', None, ['fetch', 'origin'], SMALL),
+M_CASES = (
+    ('M01', 'commit-default', change_c, ['commit', '-q', '-m', 'd'], None),
+    ('M02', 'add-new-default', lambda w: write(w / 'new.txt', 'brand new content\n'), ['add', 'new.txt'], None),
+    ('M03', 'add-stored-default', lambda w: write(w / 'a/x', 'alpha 1\n'), ['add', 'a/x'], None),
+    ('M04', 'tag-hex-default', None, ['tag', 't1', ID['S1']], None),
+    ('M05', 'merge-default', None, ['merge', '--no-ff', '-m', 'm', ID['S1']], None),
+    ('M06', 'pick-default', None, ['cherry-pick', ID['S1']], None),
+    ('M07', 'revert-default', commit_c3, ['revert', '--no-edit', ID['C2']], None),
+    ('M08', 'stash-default', lambda w: write(w / 'c/z', 'gamma 3\n'), ['stash', 'push', '-q'], None),
+    ('M09', 'fetch-pack-default', None, ['fetch', 'origin'], AHEAD),
+    ('M10', 'fetch-loose-default', None, ['fetch', 'origin'], SMALL),
 )
 # The received pack's syncs (src/pack/ingest.lu): its data (received_index), its .idx and .rev temporaries
 # (temporary), then objects/pack (received_install). Written from the code before the row first ran.
-D09_PACK_SYNCS = 4
+M09_PACK_SYNCS = 4
 # A commit of one changed directory in ordered mode: three new objects (file, fan-out, objects/ each), the index and
 # .git, COMMIT_EDITMSG, the branch's lock, logs/HEAD, logs, its reflog, logs/refs/heads and refs/heads.
 ORDERED_COMMIT_SYNCS = 18
 
 
-def d_run(rid, setup, args, fsync=None, remote=None, extra=None):
+def m_run(rid, setup, args, fsync=None, remote=None, extra=None):
     """One command on a fresh copy with core.fsync as given; the copy, the result and every sync the library saw."""
     w = fresh(LOOSE, rid, fsync=fsync)
     if remote is not None:
@@ -1004,17 +1004,17 @@ def wanted(rid):
     return not A.only or rid in A.only
 
 
-for rid, name, setup, args, remote in D_CASES:
+for rid, name, setup, args, remote in M_CASES:
     if not wanted(rid):
         continue
-    w, p, syncs = d_run(rid, setup, args, remote=remote)
-    if rid == 'D09':
+    w, p, syncs = m_run(rid, setup, args, remote=remote)
+    if rid == 'M09':
         pack_dir = str(w / '.git/objects/pack')
         outside = [e.a for e in syncs if e.a != pack_dir and not e.a.startswith(pack_dir + '/')]
-        clauses = {'exit': p.returncode, 'syncs': len(syncs), 'expected': D09_PACK_SYNCS, 'outside-pack': len(outside)}
-        ok = p.returncode == 0 and len(syncs) == D09_PACK_SYNCS and not outside
+        clauses = {'exit': p.returncode, 'syncs': len(syncs), 'expected': M09_PACK_SYNCS, 'outside-pack': len(outside)}
+        ok = p.returncode == 0 and len(syncs) == M09_PACK_SYNCS and not outside
         if outside:
-            print('DETAIL D09 outside %r' % outside[:4], flush=True)
+            print('DETAIL M09 outside %r' % outside[:4], flush=True)
     else:
         clauses = {'exit': p.returncode, 'syncs': len(syncs), 'expected': 0}
         ok = p.returncode == 0 and not syncs
@@ -1022,16 +1022,16 @@ for rid, name, setup, args, remote in D_CASES:
             print('DETAIL %s synced %r' % (rid, [e.a for e in syncs][:4]), flush=True)
     report(rid, name, ok, clauses)
 
-if wanted('D11'):
+if wanted('M11'):
     exits, total = [], 0
-    for rid, name, setup, args, remote in D_CASES:
-        _, p, syncs = d_run('D11-' + rid, setup, args, fsync='none', remote=remote)
+    for rid, name, setup, args, remote in M_CASES:
+        _, p, syncs = m_run('M11-' + rid, setup, args, fsync='none', remote=remote)
         exits.append(p.returncode)
         total += len(syncs)
-    _, p, syncs = d_run('D11-repack', None, ['repack', '-a', '-d', '-q'], fsync='none')
+    _, p, syncs = m_run('M11-repack', None, ['repack', '-a', '-d', '-q'], fsync='none')
     exits.append(p.returncode)
     total += len(syncs)
-    report('D11', 'none-syncs-nothing', not any(exits) and total == 0,
+    report('M11', 'none-syncs-nothing', not any(exits) and total == 0,
            {'exit': ','.join(map(str, exits)), 'syncs': total, 'expected': 0})
 
 
@@ -1040,49 +1040,49 @@ def commit_count(rid, fsync=None, extra=None, setup=None):
         if setup:
             setup(w)
         change_c(w)
-    _, p, syncs = d_run(rid, both, ['commit', '-q', '-m', 'd'], fsync=fsync, extra=extra)
+    _, p, syncs = m_run(rid, both, ['commit', '-q', '-m', 'd'], fsync=fsync, extra=extra)
     return p.returncode, len(syncs)
 
 
-for rid, name, fsync, expected in (('D12', 'pack-as-default', 'pack', 0),
-                                   ('D13', 'git-default-written-out', 'committed,-loose-object', 0),
-                                   ('D14', 'all-ordered', 'all', ORDERED_COMMIT_SYNCS),
-                                   ('D15', 'reference-ordered', 'reference', ORDERED_COMMIT_SYNCS),
-                                   ('D17', 'unknown-ordered', 'frobnicate', ORDERED_COMMIT_SYNCS)):
+for rid, name, fsync, expected in (('M12', 'pack-as-default', 'pack', 0),
+                                   ('M13', 'git-default-written-out', 'committed,-loose-object', 0),
+                                   ('M14', 'all-ordered', 'all', ORDERED_COMMIT_SYNCS),
+                                   ('M15', 'reference-ordered', 'reference', ORDERED_COMMIT_SYNCS),
+                                   ('M17', 'unknown-ordered', 'frobnicate', ORDERED_COMMIT_SYNCS)):
     if wanted(rid):
         code, count = commit_count(rid, fsync=fsync)
         report(rid, name, code == 0 and count == expected, {'exit': code, 'syncs': count, 'expected': expected})
 
-if wanted('D16'):
-    code, count = commit_count('D16', setup=lambda w: git(w, 'config', 'core.fsyncObjectFiles', 'true'))
-    report('D16', 'object-files-ordered', code == 0 and count == ORDERED_COMMIT_SYNCS,
+if wanted('M16'):
+    code, count = commit_count('M16', setup=lambda w: git(w, 'config', 'core.fsyncObjectFiles', 'true'))
+    report('M16', 'object-files-ordered', code == 0 and count == ORDERED_COMMIT_SYNCS,
            {'exit': code, 'syncs': count, 'expected': ORDERED_COMMIT_SYNCS})
 
-if wanted('D18'):
-    code, count = commit_count('D18', extra=dict(GIT_CONFIG_COUNT='1', GIT_CONFIG_KEY_0='core.fsync',
+if wanted('M18'):
+    code, count = commit_count('M18', extra=dict(GIT_CONFIG_COUNT='1', GIT_CONFIG_KEY_0='core.fsync',
                                                  GIT_CONFIG_VALUE_0='all'))
-    report('D18', 'environment-ordered', code == 0 and count == ORDERED_COMMIT_SYNCS,
+    report('M18', 'environment-ordered', code == 0 and count == ORDERED_COMMIT_SYNCS,
            {'exit': code, 'syncs': count, 'expected': ORDERED_COMMIT_SYNCS})
 
-if wanted('D19'):
-    w, p, _ = d_run('D19', None, ['repack', '-a', '-d', '-q'])
+if wanted('M19'):
+    w, p, _ = m_run('M19', None, ['repack', '-a', '-d', '-q'])
     clauses = dict(exit=p.returncode)
-    clauses.update(judge(read_log(OUT / 'D19.log'), new_pack(w), first_removal(w)))
-    report('D19', 'repack-pack-default', p.returncode == 0 and
+    clauses.update(judge(read_log(OUT / 'M19.log'), new_pack(w), first_removal(w)))
+    report('M19', 'repack-pack-default', p.returncode == 0 and
            all(clauses[k] in ('yes', 'ok') for k in ('dependent', 'data', 'dir', 'root')), clauses)
 
-if wanted('D20'):
+if wanted('M20'):
     differ = []
-    for rid, name, setup, args, remote in D_CASES:
+    for rid, name, setup, args, remote in M_CASES:
         seen = []
         for mode in (None, 'all'):
-            w, p, _ = d_run('D20-%s-%s' % (rid, mode or 'default'), setup, args, fsync=mode, remote=remote)
+            w, p, _ = m_run('M20-%s-%s' % (rid, mode or 'default'), setup, args, fsync=mode, remote=remote)
             where = str(w).encode()
             seen.append((p.returncode, p.stdout.replace(where, b'W'), p.stderr.replace(where, b'W')))
         if seen[0] != seen[1]:
             differ.append(rid)
-            print('DETAIL D20 %s default %r ordered %r' % (rid, seen[0], seen[1]), flush=True)
-    report('D20', 'output-same-in-every-mode', not differ, {'differ': ','.join(differ) or 'none'})
+            print('DETAIL M20 %s default %r ordered %r' % (rid, seen[0], seen[1]), flush=True)
+    report('M20', 'output-same-in-every-mode', not differ, {'differ': ','.join(differ) or 'none'})
 
 # ---------------------------------------------------------------------------------------------------- P01
 
