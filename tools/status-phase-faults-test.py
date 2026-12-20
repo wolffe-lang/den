@@ -123,7 +123,7 @@ def main():
         raise SystemExit(1)
     print('PASS %s %d phases, %d faults in all, the same status as den\'s and the pinned Git\'s' % (
         name, len(rows), sum(r['faults'] for r in rows)), flush=True)
-    print('status-phase-faults: %d rows, 0 failures; zero skips' % len(rows), flush=True)
+    print('%s: %d rows, 0 failures; zero skips' % (name, len(rows)), flush=True)
 
 
 if __name__ == '__main__':
