@@ -16,10 +16,12 @@ Rows, exact on every host and tier:
                          safety check and the second;
   pull-merge-walks       one merge-base walk: the merge takes the base the
                          pull's own walk found;
-  pull-merge-tree-reads  5,303 tree reads for the three endpoints: 5,001 for
-                         ours, 301 for theirs (the root and the 60 changed
-                         directories with their subdirectories), 1 for the
-                         base, whose directories are all ours;
+  pull-merge-tree-reads  122 tree reads for the three endpoints: none for
+                         ours, whose trees the index's entries are proven to
+                         hold; 121 for theirs (the root, the 60 changed
+                         directories and the one changed subdirectory of
+                         each); 1 for the base, whose directories are all the
+                         index's (each walk read every tree it met: 5,303);
   pull-merge-transition  den's merging pull leaves Git's exit status, output,
                          HEAD, index entries and clean status.
 
@@ -114,8 +116,8 @@ def main():
             f'scans={counts[0]} walks={counts[1]} reads={counts[2]} exit={counts[3]} pull as Git={counted}'
         row('pull-merge-scans', counted and counts[0] == 2, f'{said}; expected 2 scans')
         row('pull-merge-walks', counted and counts[1] == 1, f'{said}; expected 1 merge-base walk')
-        row('pull-merge-tree-reads', counted and counts[2] == 5303,
-            f'{said}; expected 5001 ours plus 301 theirs plus 1 base')
+        row('pull-merge-tree-reads', counted and counts[2] == 122,
+            f'{said}; expected 0 ours plus 121 theirs plus 1 base')
 
         candidate = copy('candidate')
         mine = state(candidate, subprocess.run([den, *pull], cwd=candidate, capture_output=True, timeout=180,
