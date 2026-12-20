@@ -623,6 +623,12 @@ fn index_proves(proof: IndexTrees, directory: List[byte], id: oid.Oid) -> bool {
     lo < proof.paths.len && compare(proof.paths[lo], directory) == 0 && oid.equal(proof.ids[lo], id)
 }
 
+// Whether proof has directory at all, whatever its id.
+fn index_has_directory(proof: IndexTrees, directory: List[byte]) -> bool {
+    let at = lower_bound(proof.paths, directory)
+    at < proof.paths.len && compare(proof.paths[at], directory) == 0
+}
+
 // The first position in paths at or after key (unsigned byte order).
 fn lower_bound(paths: List[List[byte]], key: List[byte]) -> int {
     var lo = 0, hi = paths.len
@@ -1004,7 +1010,7 @@ fn flatten_walk(
                 if path.len > 0 { (mut path).push(47 as byte) }
                 bytes_add(mut path, child.name)
                 if child.mode == 0o40000 {
-                    if proven && index_proves(proof, path, child.id) {
+                    if proven && index_has_directory(proof, path) {
                         index_subtree(proof, path, mut entries, keep, mut kept)
                         continue
                     }
