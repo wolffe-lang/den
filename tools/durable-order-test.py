@@ -77,7 +77,7 @@ Mode rows (core.fsync as each row names; every sync the library sees is counted)
 - M14 core.fsync=all: commit makes its 18 ordered syncs. M15 core.fsync=reference, M16 core.fsyncObjectFiles=true
   (core.fsync unset), M17 an unknown component, M18 core.fsync=all through GIT_CONFIG_COUNT: the same 18.
 - M19 `repack -a -d -n`, core.fsync unset: the new pack is secured (data, objects/pack, objects/) before the first loose
-  removal, as packs are synced by default.
+  object is removed (not repack's own journal under objects/info), as packs are synced by default.
 - M20 every M01 to M10 command prints the same and exits the same with core.fsync unset and with core.fsync=all.
 With --plant-row, P01 planted-missing-barrier (`hash-object` without -w, requiring a barrier nothing makes) must come
 out RED, or the run fails: the rows' judge can fail in a real run. --self-test needs no den: it builds the library and
@@ -892,6 +892,19 @@ def first_removal(w):
     return lambda e: e.kind == 'unlink' and e.a.startswith(prefix) and '/pack/' not in e.a
 
 
+def first_loose_removal(w):
+    """Dependent: the first unlink of a loose object file (objects/XX/38 hex). repack -d first writes and removes its
+    own journal, objects/info/den-repack-retire, which names no object and is no removal of one."""
+    prefix = str(w / '.git/objects') + '/'
+
+    def dependent(e):
+        if e.kind != 'unlink' or not e.a.startswith(prefix):
+            return False
+        rest = e.a[len(prefix):]
+        return len(rest) == 41 and rest[2] == '/' and all(c in '0123456789abcdef' for c in rest[:2] + rest[3:])
+    return dependent
+
+
 object_row('O23', 'prune-packed-pack', LOOSE, ['prune-packed'], new_pack, first_removal, setup=repacked_keep_loose)
 
 
@@ -1067,7 +1080,7 @@ if wanted('M18'):
 if wanted('M19'):
     w, p, _ = m_run('M19', None, ['repack', '-a', '-d', '-n', '-q'])
     clauses = dict(exit=p.returncode)
-    clauses.update(judge(read_log(OUT / 'M19.log'), new_pack(w), first_removal(w)))
+    clauses.update(judge(read_log(OUT / 'M19.log'), new_pack(w), first_loose_removal(w)))
     report('M19', 'repack-pack-default', p.returncode == 0 and
            all(clauses[k] in ('yes', 'ok') for k in ('dependent', 'data', 'dir', 'root')), clauses)
 
