@@ -2086,6 +2086,12 @@ pub fn scan_status_ignoring(
 }
 
 /// The result and failures of `scan_status_ignoring`, with caller-owned observation.
+/// Its phases each run in a region of their own and copy out only what later
+/// phases read: the index (status_index), HEAD's entries (status_tree), the walk
+/// with its attribute check (status_walk) and the rows (status_compared). A
+/// phase's working set is freed when it ends, so the next phase takes those pages
+/// again instead of new ones. A phase that fails runs once more outside a region,
+/// so its error survives the region.
 pub fn scan_status_ignoring_observed(
     ctx: Context,
     include_untracked: bool,
@@ -2095,38 +2101,28 @@ pub fn scan_status_ignoring_observed(
     mut observer: observe.Observer,
 ) -> Snapshot ! WorkErrors {
     // read_index's parse validates exactly what serialize would re-check.
-    let value = read_index(ctx)?
+    let value = status_index(ctx)?
     let current_head = head(ctx)?
     var entries = List[FlatEntry]()
     var same = false
     if current_head.commits.len == 1 {
-        entries = head_flat(ctx, value, current_head.commits[0], mut same)?
+        entries = status_tree(ctx, value, current_head.commits[0], mut same)?
     }
     ensure_filters(ctx)?
     var ignores = ignore.cache()
-    var work = refresh_work()
-    let walked = walk_submodules_observed(
+    let walked = status_walk(
         ctx,
         value,
         include_untracked,
-        [],
-        true,
         show_ignored,
         ignore_option,
-        false,
-        false,
-        index_time(ctx),
-        false,
-        false,
-        mut work,
         mut ignores,
         mut warnings,
         mut observer,
     )?
-    supported_attributes(ctx, walked.files)?
     var row_lookups = no_lookups()
     var merge_counts = no_lookups()
-    let rows = status_rows(
+    let rows = status_compared(
         ctx,
         value,
         entries,
@@ -2152,6 +2148,197 @@ pub fn scan_status_ignoring_observed(
         sort_counts: copy walked.sorted,
         validations: 0,
     }
+}
+
+/// Status's index read in a region: the parsed index is copied out, and the bytes
+/// it was parsed from are freed with the region.
+pub fn status_index(ctx: Context) -> index.Index ! WorkErrors {
+    var failed = false
+    var kept = index.Index { version: 2, entries: [], extensions: [] }
+    region reading {
+        let found = read_index(ctx) else |_| {
+            failed = true
+            index.Index { version: 2, entries: [], extensions: [] }
+        }
+        if !failed { kept = copy found }
+    }
+    if failed { return read_index(ctx)? }
+    kept
+}
+
+/// Status's head_flat in a region: HEAD's entries are copied out, and the trees
+/// read for them are freed with the region. copied is head_flat's.
+pub fn status_tree(
+    ctx: Context,
+    value: index.Index,
+    commit: oid.Oid,
+    mut copied: bool,
+) -> List[FlatEntry] ! WorkErrors {
+    var failed = false
+    var kept = List[FlatEntry]()
+    region flattening {
+        var found_copied = false
+        let found = head_flat(ctx, value, commit, mut found_copied) else |_| {
+            failed = true
+            List[FlatEntry]()
+        }
+        if !failed {
+            kept = copy found
+            copied = found_copied
+        }
+    }
+    if failed {
+        copied = false
+        return head_flat(ctx, value, commit, mut copied)?
+    }
+    kept
+}
+
+/// Status's walk and its attribute check in a region: the files, the
+/// directories, their counts, the ignore cache the rows read and the warnings
+/// are copied out; the rest of the walk's working set is freed with the region.
+pub fn status_walk(
+    ctx: Context,
+    value: index.Index,
+    include_untracked: bool,
+    show_ignored: bool,
+    ignore_option: str,
+    mut ignores: ignore.Cache,
+    mut warnings: List[str],
+    mut observer: observe.Observer,
+) -> Walk ! WorkErrors {
+    var failed = false
+    var kept = Walk { files: [], directories: [], lookups: no_lookups(), sorted: no_lookups() }
+    region walking {
+        var next_ignores = copy ignores
+        var next_warnings = copy warnings
+        let found = status_walked(
+            ctx,
+            value,
+            include_untracked,
+            show_ignored,
+            ignore_option,
+            mut next_ignores,
+            mut next_warnings,
+            mut observer,
+        ) else |_| {
+            failed = true
+            Walk { files: [], directories: [], lookups: no_lookups(), sorted: no_lookups() }
+        }
+        if !failed {
+            kept = copy found
+            ignores = copy next_ignores
+            warnings = copy next_warnings
+        }
+    }
+    if failed {
+        // The first attempt has already reported its progress.
+        var quiet = observe.disabled()
+        return status_walked(
+            ctx,
+            value,
+            include_untracked,
+            show_ignored,
+            ignore_option,
+            mut ignores,
+            mut warnings,
+            mut quiet,
+        )?
+    }
+    kept
+}
+
+fn status_walked(
+    ctx: Context,
+    value: index.Index,
+    include_untracked: bool,
+    show_ignored: bool,
+    ignore_option: str,
+    mut ignores: ignore.Cache,
+    mut warnings: List[str],
+    mut observer: observe.Observer,
+) -> Walk ! WorkErrors {
+    var work = refresh_work()
+    let walked = walk_submodules_observed(
+        ctx,
+        value,
+        include_untracked,
+        [],
+        true,
+        show_ignored,
+        ignore_option,
+        false,
+        false,
+        index_time(ctx),
+        false,
+        false,
+        mut work,
+        mut ignores,
+        mut warnings,
+        mut observer,
+    )?
+    supported_attributes(ctx, walked.files)?
+    walked
+}
+
+/// Status's rows in a region: the rows, their counts and the warnings are copied
+/// out; the comparison's working set is freed with the region.
+pub fn status_compared(
+    ctx: Context,
+    value: index.Index,
+    entries: List[FlatEntry],
+    files: List[FileState],
+    include_untracked: bool,
+    mut ignores: ignore.Cache,
+    mut warnings: List[str],
+    mut row_lookups: Lookups,
+    mut merge_counts: Lookups,
+    same: bool,
+) -> List[StatusRow] ! WorkErrors {
+    var failed = false
+    var kept = List[StatusRow]()
+    region comparing {
+        var next_ignores = copy ignores
+        var next_warnings = copy warnings
+        var next_lookups = copy row_lookups
+        var next_counts = copy merge_counts
+        let found = status_rows(
+            ctx,
+            value,
+            entries,
+            files,
+            include_untracked,
+            mut next_ignores,
+            mut next_warnings,
+            mut next_lookups,
+            mut next_counts,
+            same,
+        ) else |_| {
+            failed = true
+            List[StatusRow]()
+        }
+        if !failed {
+            kept = copy found
+            warnings = copy next_warnings
+            row_lookups = copy next_lookups
+            merge_counts = copy next_counts
+        }
+    }
+    if failed {
+        return status_rows(
+            ctx,
+            value,
+            entries,
+            files,
+            include_untracked,
+            mut ignores,
+            mut warnings,
+            mut row_lookups,
+            mut merge_counts,
+            same,
+        )?
+    }
+    kept
 }
 
 /// A read-only owned status snapshot; does not perform optional index refresh.
