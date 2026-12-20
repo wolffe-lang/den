@@ -1,0 +1,251 @@
+// fsck's enumeration of refs/: list's loose walk over parse_packed's records,
+// with each rule of list, packed, parse_packed and read, but without their
+// ceilings on names, entries, records and packed-refs bytes. packed-refs is
+// read in windows; names and ids are kept compactly and sorted once.
+use std.fs
+use repository
+
+/// Every ref under refs/, loose over packed, in unsigned byte order of name.
+/// The k-th name is names[ends[k - 1]..ends[k]] (from 0 for k = 0); its id is
+/// ids[20 * k..20 * k + 20].
+pub struct FsckRefs {
+    names: List[byte],
+    ends: List[int],
+    ids: List[byte],
+}
+
+// packed-refs as parse_packed reads it: whether every byte so far is UTF-8 and
+// every line sound, whether a record came before and has its peeled line.
+struct PackedWalk {
+    utf8: bool,
+    sound: bool,
+    records: bool,
+    peeled: bool,
+    key: List[byte],
+}
+
+fn empty_refs() -> FsckRefs {
+    FsckRefs { names: List[byte](), ends: List[int](), ids: List[byte]() }
+}
+
+/// fsck's refs: every ref under refs/ with its id, as list(repo, "refs/")
+/// gives them, with the same errors in the same order, and no ceiling.
+pub fn fsck_refs(repo: repository.Repo) -> FsckRefs ! RefErrors {
+    var packed = empty_refs()
+    packed_stream(repo, mut packed)?
+    let packed_order = arena_order(packed.names, packed.ends)
+    for r in 1..packed_order.len {
+        if arena_compare(packed, packed_order[r - 1], packed, packed_order[r]) == 0 { return invalid_oid }
+    }
+    var loose = empty_refs()
+    loose_walk(repo, mut loose)?
+    let loose_order = arena_order(loose.names, loose.ends)
+    var out = empty_refs()
+    (mut out.ends).reserve(packed.ends.len + loose.ends.len)
+    (mut out.ids).reserve(packed.ids.len + loose.ids.len)
+    var i = 0, j = 0
+    while i < packed_order.len || j < loose_order.len {
+        var cmp = 0
+        if i == packed_order.len {
+            cmp = 1
+        } else if j == loose_order.len {
+            cmp = -1
+        } else {
+            cmp = arena_compare(packed, packed_order[i], loose, loose_order[j])
+        }
+        if cmp < 0 {
+            take_ref(mut out, packed, packed_order[i])
+            i += 1
+        } else {
+            // A loose ref shadows the packed record of the same name.
+            if cmp == 0 { i += 1 }
+            take_ref(mut out, loose, loose_order[j])
+            j += 1
+        }
+    }
+    out
+}
+
+fn take_ref(mut out: FsckRefs, from: FsckRefs, k: int) {
+    let start = if k == 0 then 0 else from.ends[k - 1]
+    for x in start..from.ends[k] { (mut out.names).push(from.names[x]) }
+    (mut out.ends).push(out.names.len)
+    for x in 20 * k..20 * k + 20 { (mut out.ids).push(from.ids[x]) }
+}
+
+// parse_packed over packed-refs, a window at a time: its whole-text UTF-8 check
+// still outranks its final-newline and line checks, which share one error.
+fn packed_stream(repo: repository.Repo, mut out: FsckRefs) -> () ! RefErrors {
+    var f = fs.open("{repo.gitdir}/packed-refs") else |e| match e {
+        not_found => { return },
+        denied => { return denied },
+        io => { return io },
+    }
+    defer fs.close(take f) else |_| {}
+    var walk = PackedWalk { utf8: true, sound: true, records: false, peeled: false, key: List[byte]() }
+    for _ in 0..20 { (mut walk.key).push(0 as byte) }
+    var rest = List[byte]()
+    loop {
+        region window {
+            let chunk = fs.read_chunk(mut f, 65536) else |e| match e {
+                eof => { break },
+                io => { return io },
+            }
+            if chunk.len == 0 { break }
+            var p = 0
+            while p < chunk.len {
+                let end = bytes_find(chunk, 10 as byte, p) else -1
+                if end < p {
+                    for k in p..chunk.len { (mut rest).push(chunk[k]) }
+                    break
+                }
+                if rest.len == 0 {
+                    packed_record(chunk, p, end, mut walk, mut out)
+                } else {
+                    for k in p..end { (mut rest).push(chunk[k]) }
+                    packed_record(rest, 0, rest.len, mut walk, mut out)
+                    (mut rest).reset()
+                }
+                if !walk.utf8 { break }
+                p = end + 1
+            }
+            if !walk.utf8 { break }
+        }
+    }
+    if walk.utf8 && rest.len > 0 {
+        // The text does not end with its LF; its last piece is still text.
+        let _ = str_from_utf8(rest) else |_| {
+            walk.utf8 = false
+            ""
+        }
+        walk.sound = false
+    }
+    if !walk.utf8 { return Unsupported("non-UTF-8 ref name") }
+    if !walk.sound { return invalid_oid }
+}
+
+// One line of packed-refs, buf[s..e] without its LF.
+fn packed_record(buf: List[byte], s: int, e: int, mut walk: PackedWalk, mut out: FsckRefs) {
+    let line = str_from_utf8(buf[s..e]) else |_| {
+        walk.utf8 = false
+        return
+    }
+    if !walk.sound { return }
+    let kind = packed_line(line, walk.records, walk.peeled, mut walk.key)
+    if kind == 0 { return }
+    if kind < 0 {
+        walk.sound = false
+        return
+    }
+    if kind == 1 {
+        walk.peeled = true
+        return
+    }
+    walk.records = true
+    walk.peeled = false
+    for k in s + 41..e { (mut out.names).push(buf[k]) }
+    (mut out.ends).push(out.names.len)
+    for b in walk.key { (mut out.ids).push(b) }
+}
+
+// list's walk of the loose refs under refs/, every entry read as list reads it.
+fn loose_walk(repo: repository.Repo, mut out: FsckRefs) -> () ! RefErrors {
+    var pending = ["refs"]
+    while pending.len > 0 {
+        let dir = (mut pending).pop() else |_| { return invalid }
+        let entries = fs.entries("{repo.gitdir}/{dir}") else |e| match e {
+            not_found => { continue },
+            denied => { return denied },
+            io => { return io },
+        }
+        for entry in entries {
+            let leaf = str_from_utf8(entry.name) else |_| {
+                return Unsupported("non-UTF-8 ref name")
+            }
+            let name = "{dir}/{leaf}"
+            if leaf.ends_with(".lock") { continue }
+            if entry.kind == 1 {
+                (mut pending).push(name)
+            } else if entry.kind == 0 {
+                if !valid(name) { return invalid_oid }
+                let id = read(repo, name)?
+                for b in name.bytes() { (mut out.names).push(b) }
+                (mut out.ends).push(out.names.len)
+                for b in id.bytes { (mut out.ids).push(b) }
+            } else {
+                return Unsupported("ref filesystem kind {name}")
+            }
+        }
+    }
+}
+
+// Unsigned byte order of a's k-th name against b's m-th.
+fn arena_compare(a: FsckRefs, k: int, b: FsckRefs, m: int) -> int {
+    let a0 = if k == 0 then 0 else a.ends[k - 1]
+    let b0 = if m == 0 then 0 else b.ends[m - 1]
+    let an = a.ends[k] - a0, bn = b.ends[m] - b0
+    var i = 0
+    while i < an && i < bn {
+        let x = a.names[a0 + i] as int, y = b.names[b0 + i] as int
+        if x != y { return x - y }
+        i += 1
+    }
+    an - bn
+}
+
+fn name_less(names: List[byte], ends: List[int], k: int, m: int) -> bool {
+    let a0 = if k == 0 then 0 else ends[k - 1]
+    let b0 = if m == 0 then 0 else ends[m - 1]
+    let an = ends[k] - a0, bn = ends[m] - b0
+    var i = 0
+    while i < an && i < bn {
+        if names[a0 + i] != names[b0 + i] { return names[a0 + i] < names[b0 + i] }
+        i += 1
+    }
+    an < bn
+}
+
+// Positions of the names in unsigned byte order: a stable bottom-up merge sort
+// of positions, so no name is copied and no record moves.
+fn arena_order(names: List[byte], ends: List[int]) -> List[int] {
+    var order = List[int](), scratch = List[int]()
+    (mut order).reserve(ends.len)
+    (mut scratch).reserve(ends.len)
+    for i in 0..ends.len {
+        (mut order).push(i)
+        (mut scratch).push(i)
+    }
+    var width = 1
+    while width < order.len {
+        var lo = 0
+        while lo < order.len {
+            let mid = if lo + width < order.len then lo + width else order.len
+            let hi = if lo + 2 * width < order.len then lo + 2 * width else order.len
+            var i = lo, j = mid, k = lo
+            while i < mid && j < hi {
+                if name_less(names, ends, order[j], order[i]) {
+                    scratch[k] = order[j]
+                    j += 1
+                } else {
+                    scratch[k] = order[i]
+                    i += 1
+                }
+                k += 1
+            }
+            while i < mid {
+                scratch[k] = order[i]
+                i += 1
+                k += 1
+            }
+            while j < hi {
+                scratch[k] = order[j]
+                j += 1
+                k += 1
+            }
+            lo = hi
+        }
+        for i in 0..order.len { order[i] = scratch[i] }
+        width *= 2
+    }
+    order
+}

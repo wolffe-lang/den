@@ -616,20 +616,28 @@ fn fsck(args: List[str]) -> int ! object.StoreErrors {
             mark_used(mut state, target, 1)
         }
     }
-    let references = refs.list(repo, "refs/")?
-    for reference in references {
-        let name = oid.hex(reference.id)?
-        let kind = pack.member_kind(items, pack.member_slot(items, reference.id.bytes))
+    // Every ref under refs/, loose over packed, in name order, whatever their
+    // number: names and ids kept compactly, a name spelled out only for a message.
+    let references = refs.fsck_refs(repo)?
+    for k in 0..references.ends.len {
+        let slot = pack.member_slot_at(items, references.ids, k * 20)
+        let kind = pack.member_kind(items, slot)
+        if kind == 1 {
+            add_root(mut state, slot)
+            continue
+        }
+        let start = if k == 0 then 0 else references.ends[k - 1]
+        let refname = str_from_utf8(references.names[start..references.ends[k]]) else ""
         if kind == 0 {
-            (mut messages).push("error: {reference.name}: invalid sha1 pointer {name}")
+            (mut messages).push("error: {refname}: invalid sha1 pointer {hex_at(references.ids, k * 20)}")
             status |= 2
             continue
         }
-        if reference.name.starts_with("refs/heads/") && kind != 1 {
-            (mut messages).push("error: {reference.name}: not a commit")
+        if refname.starts_with("refs/heads/") {
+            (mut messages).push("error: {refname}: not a commit")
             status |= 8
         }
-        add_root(mut state, pack.member_slot(items, reference.id.bytes))
+        add_root(mut state, slot)
     }
     for id in refs.optional(repo, "HEAD")? {
         let name = oid.hex(id)?
