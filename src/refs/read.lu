@@ -27,11 +27,29 @@ pub fn packed(repo: repository.Repo) -> List[Packed] ! RefErrors {
 /// Resolve a full ref or HEAD. Loose data shadows packed data, including a
 /// malformed loose ref. Symbolic chains are bounded; unborn targets are missing.
 pub fn read(repo: repository.Repo, name: str) -> oid.Oid ! RefErrors {
+    read_chain(repo, name, empty_refs(), List[int](), false)?
+}
+
+// read's chain. When recorded, a name with no loose file is looked up in
+// records (fsck's packed records, already read and checked, in the given
+// order) instead of reading packed-refs again; otherwise exactly as before.
+fn read_chain(
+    repo: repository.Repo,
+    name: str,
+    records: FsckRefs,
+    order: List[int],
+    recorded: bool,
+) -> oid.Oid ! RefErrors {
     var current = name
     for _ in 0..16 {
         if current != "HEAD" && !valid(current) { return invalid_oid }
         let data = repository.read_bytes("{repo.gitdir}/{current}", 4096) else |e| match e {
             not_found => {
+                if recorded {
+                    let k = find_ref(records, order, current)
+                    if k < 0 { return not_found }
+                    return oid.from_bytes("sha1", records.ids[20 * k..20 * k + 20])?
+                }
                 for record in packed(repo)? {
                     if record.name == current { return copy record.id }
                 }

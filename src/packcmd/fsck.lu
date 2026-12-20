@@ -639,7 +639,8 @@ fn fsck(args: List[str]) -> int ! object.StoreErrors {
         }
         add_root(mut state, slot)
     }
-    for id in refs.optional(repo, "HEAD")? {
+    // HEAD resolves through the refs just read, not a second, capped packed-refs read.
+    for id in refs.fsck_head(repo, references)? {
         let name = oid.hex(id)?
         let kind = pack.member_kind(items, pack.member_slot(items, id.bytes))
         if kind == 0 {

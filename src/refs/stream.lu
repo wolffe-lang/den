@@ -3,6 +3,7 @@
 // ceilings on names, entries, records and packed-refs bytes. packed-refs is
 // read in windows; names and ids are kept compactly and sorted once.
 use std.fs
+use oid
 use repository
 
 /// Every ref under refs/, loose over packed, in unsigned byte order of name.
@@ -38,7 +39,7 @@ pub fn fsck_refs(repo: repository.Repo) -> FsckRefs ! RefErrors {
         if arena_compare(packed, packed_order[r - 1], packed, packed_order[r]) == 0 { return invalid_oid }
     }
     var loose = empty_refs()
-    loose_walk(repo, mut loose)?
+    loose_walk(repo, packed, packed_order, mut loose)?
     let loose_order = arena_order(loose.names, loose.ends)
     var out = empty_refs()
     (mut out.ends).reserve(packed.ends.len + loose.ends.len)
@@ -64,6 +65,50 @@ pub fn fsck_refs(repo: repository.Repo) -> FsckRefs ! RefErrors {
         }
     }
     out
+}
+
+/// fsck's HEAD, as optional(repo, "HEAD") resolves it, with refs (fsck_refs'
+/// result, in name order) standing in for packed-refs: no second read of it and
+/// none of its ceilings.
+pub fn fsck_head(repo: repository.Repo, refs: FsckRefs) -> List[oid.Oid] ! RefErrors {
+    var order = List[int]()
+    (mut order).reserve(refs.ends.len)
+    for k in 0..refs.ends.len { (mut order).push(k) }
+    let id = read_chain(repo, "HEAD", refs, order, true) else |e| match e {
+        not_found => { return List[oid.Oid]() },
+        invalid => { return invalid },
+        invalid_oid => { return invalid_oid },
+        unsupported_format => { return unsupported_format },
+        cross_device => { return cross_device },
+        limit => { return limit },
+        denied => { return denied },
+        io => { return io },
+        exists => { return exists },
+        unsupported => { return unsupported },
+        Unsupported(reason) => { return Unsupported(reason) },
+    }
+    [id]
+}
+
+// The position in records of name (unsigned byte order through order), or -1.
+fn find_ref(records: FsckRefs, order: List[int], name: str) -> int {
+    let key = name.bytes()
+    var lo = 0, hi = order.len
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let k = order[mid]
+        let start = if k == 0 then 0 else records.ends[k - 1]
+        let n = records.ends[k] - start
+        var i = 0, c = 0
+        while i < n && i < key.len && c == 0 {
+            c = records.names[start + i] as int - key[i] as int
+            i += 1
+        }
+        if c == 0 { c = n - key.len }
+        if c == 0 { return k }
+        if c < 0 { lo = mid + 1 } else { hi = mid }
+    }
+    -1
 }
 
 fn take_ref(mut out: FsckRefs, from: FsckRefs, k: int) {
@@ -148,8 +193,9 @@ fn packed_record(buf: List[byte], s: int, e: int, mut walk: PackedWalk, mut out:
     for b in walk.key { (mut out.ids).push(b) }
 }
 
-// list's walk of the loose refs under refs/, every entry read as list reads it.
-fn loose_walk(repo: repository.Repo, mut out: FsckRefs) -> () ! RefErrors {
+// list's walk of the loose refs under refs/, every entry read as list reads it,
+// except that a symbolic ref's packed target is found in packed (in order).
+fn loose_walk(repo: repository.Repo, packed: FsckRefs, order: List[int], mut out: FsckRefs) -> () ! RefErrors {
     var pending = ["refs"]
     while pending.len > 0 {
         let dir = (mut pending).pop() else |_| { return invalid }
@@ -168,7 +214,7 @@ fn loose_walk(repo: repository.Repo, mut out: FsckRefs) -> () ! RefErrors {
                 (mut pending).push(name)
             } else if entry.kind == 0 {
                 if !valid(name) { return invalid_oid }
-                let id = read(repo, name)?
+                let id = read_chain(repo, name, packed, order, true)?
                 for b in name.bytes() { (mut out.names).push(b) }
                 (mut out.ends).push(out.names.len)
                 for b in id.bytes { (mut out.ids).push(b) }
