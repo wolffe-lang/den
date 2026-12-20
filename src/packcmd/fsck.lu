@@ -654,7 +654,14 @@ fn fsck(args: List[str]) -> int ! object.StoreErrors {
     // Every ref under refs/, loose over packed, in name order, whatever their
     // number: names and ids kept compactly, a name spelled out only for a message.
     let references = refs.fsck_refs(repo)?
+    var last_tag = -1
     for k in 0..references.ends.len {
+        let start = if k == 0 then 0 else references.ends[k - 1]
+        let refname = str_from_utf8(references.names[start..references.ends[k]]) else ""
+        if refname.starts_with("refs/tags/") { last_tag = k }
+    }
+    for k in 0..references.ends.len {
+        if k == last_tag { continue }
         let slot = pack.member_slot_at(items, references.ids, k * 20)
         let kind = pack.member_kind(items, slot)
         if kind == 1 {
