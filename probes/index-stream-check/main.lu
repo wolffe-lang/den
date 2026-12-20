@@ -48,6 +48,8 @@ fn reference(data: List[byte]) -> Seen {
 struct Tally {
     cases: int,
     failures: int,
+    verdicts: int,
+    names: int,
     states: List[int],
 }
 
@@ -67,12 +69,17 @@ fn agree(label: str, path: str, data: List[byte], mut tally: Tally) {
         return
     }
     tally.states[want.state] += 1
-    if got.state != want.state || !same(got.ids, want.ids) || !same(got.cached, want.cached) {
+    // What fsck can show: the verdict always; the object and cache-tree names only for a sound index (any
+    // other verdict refuses without using them, so names gathered before a failure are not compared).
+    if got.state != want.state {
         tally.failures += 1
-        if tally.failures <= 40 {
-            print(
-                "DIFFER {label} size={data.len} want={want.state} got={got.state} ids={want.ids.len}/{got.ids.len} cached={want.cached.len}/{got.cached.len}",
-            )
+        tally.verdicts += 1
+        if tally.verdicts <= 40 { print("DIFFER verdict {label} size={data.len} want={want.state} got={got.state}") }
+    } else if want.state == 0 && (!same(got.ids, want.ids) || !same(got.cached, want.cached)) {
+        tally.failures += 1
+        tally.names += 1
+        if tally.names <= 40 {
+            print("DIFFER names {label} size={data.len} ids={want.ids.len}/{got.ids.len} cached={want.cached.len}/{got.cached.len}")
         }
     }
 }
@@ -217,7 +224,7 @@ fn work(args: List[str]) -> () ! index.IndexErrors {
     // env_args excludes the program's own name: the one argument is args[0].
     if args.len != 1 { return invalid }
     let path = "{args[0]}/index"
-    var tally = Tally { cases: 0, failures: 0, states: [0, 0, 0, 0, 0] }
+    var tally = Tally { cases: 0, failures: 0, verdicts: 0, names: 0, states: [0, 0, 0, 0, 0] }
     // The bases are built outside the regions their cases run in.
     let v2 = base(2, 1500, 700, 1, false)?
     region a { family("v2-tree", path, v2, mut tally) }
@@ -230,7 +237,7 @@ fn work(args: List[str]) -> () ! index.IndexErrors {
     let small = base(4, 9, -1, 1, false)?
     region e { family("v4-small", path, small, mut tally) }
     print(
-        "index-stream-check: {tally.cases} cases, {tally.failures} differ; sound {tally.states[0]}, trailer {tally.states[1]}, malformed {tally.states[2]}, cache-tree {tally.states[4]}",
+        "index-stream-check: {tally.cases} cases, {tally.failures} differ ({tally.verdicts} verdicts, {tally.names} names); sound {tally.states[0]}, trailer {tally.states[1]}, malformed {tally.states[2]}, cache-tree {tally.states[4]}",
     )
     if tally.failures > 0 { return invalid_index }
     // Each outcome the stream gives must have been met.
