@@ -15,6 +15,147 @@ use worktree
 
 struct PickOptions { allow_empty: bool, empty: str }
 
+/// What a step's replay leaves its commit: whether the step ended there (a
+/// conflict stop, a dropped commit) and with what result, and whether its
+/// commit is kept when empty. It holds nothing the replay's region owns.
+struct Replayed { done: bool, result: int, keep: bool }
+
+/// The commit's view of the index: whether it has unmerged entries, and (when
+/// it has none) the root of the tree it holds.
+struct IndexRoot { unmerged: bool, root: List[oid.Oid] }
+
+// den frees memory only when a region ends. Each phase of a replay below runs
+// in a region of its own and copies out only its answer, as merge's phases do,
+// so a phase's working set is released when the phase ends rather than kept,
+// with every later phase's, to the end of the command. A read-only phase that
+// fails is run again outside its region, where its error's message can leave
+// it (a message built inside would be freed with it).
+
+/// replay_plan_kept in a region: the index read for the plan, the three
+/// trees compared and the proof are released; the plan and the trees found
+/// inside are copied out.
+fn replay_planned(
+    ctx: worktree.Context,
+    head: oid.Oid,
+    item: walk.Commit,
+    mut inside: List[oid.Oid],
+) -> mergetree.Plan ! commit.CommitErrors {
+    var failed = false
+    var plan = mergetree.Plan { files: [], stages: [], messages: [], conflicts: [], supplied: [] }
+    region planning {
+        var found_inside = List[oid.Oid]()
+        let found = replay_plan_kept(ctx, head, item, mut found_inside) else |_| {
+            failed = true
+            mergetree.Plan { files: [], stages: [], messages: [], conflicts: [], supplied: [] }
+        }
+        if !failed {
+            plan = copy found
+            inside = copy found_inside
+        }
+    }
+    if failed {
+        inside = List[oid.Oid]()
+        plan = replay_plan_kept(ctx, head, item, mut inside)?
+    }
+    plan
+}
+
+/// The scan of the work tree a replay makes under its lock, the index's
+/// refresh from it, and the two checks that read it: unmerged, whether the
+/// index has an unmerged entry; changed, whether a tracked path differs from
+/// the index or HEAD.
+fn replay_scan(
+    ctx: worktree.Context,
+    mut value: index.Index,
+    mut unmerged: bool,
+    mut changed: bool,
+) -> () ! commit.CommitErrors {
+    let snapshot = worktree.scan_index(ctx, value)?
+    commit.refresh_index(mut value, snapshot.files)?
+    let entries = copy value.entries
+    for entry in entries {
+        if index.stage(entry) != 0 { unmerged = true }
+    }
+    for row in snapshot.rows {
+        if !row.untracked && row.x != " " { changed = true }
+    }
+}
+
+/// replay_scan in a region: the scan is released; the refreshed index and the
+/// two answers are copied out.
+fn replay_scanned(
+    ctx: worktree.Context,
+    mut value: index.Index,
+    mut unmerged: bool,
+    mut changed: bool,
+) -> () ! commit.CommitErrors {
+    var failed = false
+    region scanning {
+        var next = copy value
+        replay_scan(ctx, mut next, mut unmerged, mut changed) else |_| { failed = true }
+        if !failed { value = copy next }
+    }
+    if failed {
+        unmerged = false
+        changed = false
+        replay_scan(ctx, mut value, mut unmerged, mut changed)?
+    }
+}
+
+/// The merged tree's root, its trees assembled and written in a region (as
+/// merge's assembled_trees): the assembly is released, the root copied out. A
+/// failure is raised by a second run outside, which writes nothing stored.
+fn assembled_root(
+    ctx: worktree.Context,
+    files: List[diff.File],
+    supplied: List[bool],
+    trusted: List[oid.Oid],
+    inside: List[oid.Oid],
+) -> oid.Oid ! commit.CommitErrors {
+    var failed = false
+    var root = List[oid.Oid]()
+    region assembling {
+        let found = tree_list(ctx, files, supplied, trusted, inside) else |_| {
+            failed = true
+            List[index.TreeAssembly]()
+        }
+        if !failed && found.len == 1 {
+            let one = [copy found[0].root]
+            root = copy one
+        }
+    }
+    if failed || root.len != 1 {
+        return copy tree_objects(ctx, files, supplied, trusted, inside)?.root
+    }
+    copy root[0]
+}
+
+/// The index a replay's commit reads: whether it has unmerged entries (found,
+/// not printed: replay_unmerged prints them outside any region), and the root
+/// of its trees.
+fn index_root(ctx: worktree.Context) -> IndexRoot ! commit.CommitErrors {
+    let value = worktree.read_index(ctx)?
+    for entry in value.entries {
+        if index.stage(entry) != 0 { return IndexRoot { unmerged: true, root: [] } }
+    }
+    IndexRoot { unmerged: false, root: [copy index.build_trees(value)?.root] }
+}
+
+/// index_root in a region: the index read and its trees are released.
+fn index_root_released(ctx: worktree.Context) -> IndexRoot ! commit.CommitErrors {
+    var failed = false
+    var out = IndexRoot { unmerged: false, root: [] }
+    region reading {
+        let found = index_root(ctx) else |_| {
+            failed = true
+            IndexRoot { unmerged: false, root: [] }
+        }
+        if !failed { out = copy found }
+    }
+    if failed { out = index_root(ctx)? }
+    out
+}
+
 fn replay_read(ctx: worktree.Context, name: str) -> str ! commit.CommitErrors {
     str_from_utf8(repository.read_bytes(refs.administrative(ctx.repo, name, false)?, 16777216)?)?
 }
@@ -199,16 +340,15 @@ fn pick_commit(
 ) -> int ! commit.CommitErrors {
     var args = ["commit", "--no-edit", "--cleanup=strip", "-F", "{ctx.repo.gitdir}/MERGE_MSG"]
     if allow { (mut args).push("--allow-empty") }
-    let value = worktree.read_index(ctx)?
-    if replay_unmerged(ctx, value, false)? {
+    let read = index_root_released(ctx)?
+    if read.unmerged && replay_unmerged(ctx, worktree.read_index(ctx)?, false)? {
         eprint(
             "error: Committing is not possible because you have unmerged files.\nhint: Fix them up in the work tree, and then use 'git add/rm <file>'\nhint: as appropriate to mark resolution and make a commit.",
         )
         return Fatal("Exiting because of an unresolved conflict.")
     }
-    let tree = index.build_trees(value)?
     let head = worktree.head(ctx)?
-    if !allow && oid.equal(tree.root, walk.read(ctx.repo, head.commits[0])?.tree) {
+    if !allow && oid.equal(read.root[0], walk.read(ctx.repo, head.commits[0])?.tree) {
         return pick_empty(ctx, item)?
     }
     var originally_empty = item.parents.len == 0 && mergetree.files(ctx.repo, item.id)?.len == 0
@@ -227,16 +367,20 @@ fn pick_one(
     pick_one_action(ctx, item, options, rebasing, "rebase")?
 }
 
-fn pick_one_action(
+/// A step's replay: its plan, the work tree and index changed to the merged
+/// tree, its state files. Run in a region by pick_one_action, it leaves in out
+/// only what the commit needs; every working set it made is released before
+/// the commit starts.
+fn pick_replay(
     ctx: worktree.Context,
     item: walk.Commit,
     options: PickOptions,
     rebasing: bool,
-    reflog: str,
-) -> int ! commit.CommitErrors {
+    mut out: Replayed,
+) -> () ! commit.CommitErrors {
     let head = worktree.head(ctx)?
     var inside = List[oid.Oid]()
-    let plan = replay_plan_kept(ctx, head.commits[0], item, mut inside)?
+    let plan = replay_planned(ctx, head.commits[0], item, mut inside)?
     var tx = index_start(ctx) else |e| match e {
         Fatal(text) => { eprint("error: {text}"); return Fatal("cherry-pick failed") },
         _ => { return Fatal("cherry-pick failed: {e}") },
@@ -244,20 +388,15 @@ fn pick_one_action(
     defer index.abort(mut tx)
     // The index as read: its valid TREE records name trees den wrote durable.
     let trusted = index.cached_trees(tx.value) else |_| List[oid.Oid]()
-    let snapshot = worktree.scan_index(ctx, tx.value)?
-    commit.refresh_index(mut tx.value, snapshot.files)?
-    let entries = copy tx.value.entries
-    for entry in entries {
-        if index.stage(entry) != 0 { return Unsupported("cherry-pick unmerged index") }
-    }
-    for row in snapshot.rows {
-        if !row.untracked && row.x != " " {
-            index.commit(mut tx)?
-            eprint(
-                "error: your local changes would be overwritten by cherry-pick.\nhint: commit your changes or stash them to proceed.",
-            )
-            return Fatal("cherry-pick failed")
-        }
+    var unmerged = false, changed = false
+    replay_scanned(ctx, mut tx.value, mut unmerged, mut changed)?
+    if unmerged { return Unsupported("cherry-pick unmerged index") }
+    if changed {
+        index.commit(mut tx)?
+        eprint(
+            "error: your local changes would be overwritten by cherry-pick.\nhint: commit your changes or stash them to proceed.",
+        )
+        return Fatal("cherry-pick failed")
     }
     let flat = flat_files(plan.files)
     // The picked commit was named on the command line (a rebase's comes from
@@ -265,7 +404,7 @@ fn pick_one_action(
     // takes entries from it, or the pseudo-ref names it.
     if !rebasing { repository.secure(ctx.repo, [copy item.id])? }
     // Merge objects are observable even when dirty/untracked safety then fails.
-    let tree = tree_objects(ctx, plan.files, plan.supplied, trusted, inside)?
+    let root = assembled_root(ctx, plan.files, plan.supplied, trusted, inside)?
     worktree.merge_check(ctx, tx.value, flat) else |e| match e {
         Failure(text) => {
             index.commit(mut tx)?
@@ -274,7 +413,7 @@ fn pick_one_action(
         },
         _ => { return Unsupported("cherry-pick safety: {e}") },
     }
-    replay_write(ctx, "AUTO_MERGE", "{oid.hex(tree.root)?}\n".bytes()) else |e| match e {
+    replay_write(ctx, "AUTO_MERGE", "{oid.hex(root)?}\n".bytes()) else |e| match e {
         exists => {
             index.commit(mut tx)?
             eprint(
@@ -308,25 +447,104 @@ fn pick_one_action(
         _ => { return Fatal("CHERRY_PICK_HEAD: {e}") },
     }
     if plan.conflicts.len > 0 {
-        if rebasing { return rebase_conflict(ctx, item)? }
+        out.done = true
+        if rebasing {
+            out.result = rebase_conflict(ctx, item)?
+            return
+        }
+        out.result = 1
         eprint(
             "error: could not apply {short}... {subject}\nhint: After resolving the conflicts, mark them with\nhint: \"git add/rm <pathspec>\", then run\nhint: \"git cherry-pick --continue\".\nhint: You can instead skip this commit with \"git cherry-pick --skip\".\nhint: To abort and get back to the state before \"git cherry-pick\",\nhint: run \"git cherry-pick --abort\".\nhint: Disable this message with \"git config set advice.mergeConflict false\"",
         )
-        return 1
+        return
     }
     var originally_empty = item.parents.len == 0 && mergetree.files(ctx.repo, item.id)?.len == 0
     if item.parents.len == 1 {
         originally_empty = oid.equal(item.tree, walk.read(ctx.repo, item.parents[0])?.tree)
     }
-    let empty = oid.equal(tree.root, walk.read(ctx.repo, head.commits[0])?.tree)
+    let empty = oid.equal(root, walk.read(ctx.repo, head.commits[0])?.tree)
     let action = sequencer.empty_action(originally_empty, options.allow_empty, options.empty)?
     if empty && action == "drop" {
         eprint("dropping {oid.hex(item.id)?} {subject} -- patch contents already upstream")
         replay_remove(ctx, marker)?
         replay_remove(ctx, "MERGE_MSG")?
         refs.remove_auto_merge(ctx.repo)?
-        return 0
+        out.done = true
+        out.result = 0
+        return
     }
+    out.done = false
+    out.keep = action == "keep"
+}
+
+fn pick_one_action(
+    ctx: worktree.Context,
+    item: walk.Commit,
+    options: PickOptions,
+    rebasing: bool,
+    reflog: str,
+) -> int ! commit.CommitErrors {
+    // The replay in a region of its own, its diagnostics copied out (raised:
+    // 1 Unsupported, 2 Pathspec, 3 Fatal, 4 Failure) and raised once the region
+    // is freed: the replay writes, so it is never run twice. The commit starts
+    // after every working set the replay made is released.
+    var out = Replayed { done: true, result: 0, keep: false }
+    var error_payload = "", raised = 0
+    region replay {
+        pick_replay(ctx, item, options, rebasing, mut out) else |e| match e {
+            invalid_index => { return invalid_index },
+            unmerged => { return unmerged },
+            invalid_tree => { return invalid_tree },
+            duplicate_name => { return duplicate_name },
+            invalid => { return invalid },
+            invalid_oid => { return invalid_oid },
+            unsupported_format => { return unsupported_format },
+            bad_header => { return bad_header },
+            bad_size => { return bad_size },
+            bad_oid => { return bad_oid },
+            truncated => { return truncated },
+            dictionary => { return dictionary },
+            checksum => { return checksum },
+            limit => { return limit },
+            trailing => { return trailing },
+            unsupported_level => { return unsupported_level },
+            not_found => { return not_found },
+            denied => { return denied },
+            io => { return io },
+            exists => { return exists },
+            unsupported => { return unsupported },
+            Unsupported(message) => {
+                error_payload = copy message
+                raised = 1
+            },
+            ambiguous => { return ambiguous },
+            cross_device => { return cross_device },
+            invalid_header => { return invalid_header },
+            Pathspec(message) => {
+                error_payload = copy message
+                raised = 2
+            },
+            Fatal(message) => {
+                error_payload = copy message
+                raised = 3
+            },
+            Failure(message) => {
+                error_payload = copy message
+                raised = 4
+            },
+            invalid_date => { return invalid_date },
+            invalid_timezone => { return invalid_timezone },
+            invalid_identity => { return invalid_identity },
+            invalid_cleanup => { return invalid_cleanup },
+            invalid_comment => { return invalid_comment },
+            utf8 => { return utf8 },
+        }
+    }
+    if raised == 1 { return Unsupported(error_payload) }
+    if raised == 2 { return Pathspec(error_payload) }
+    if raised == 3 { return Fatal(error_payload) }
+    if raised == 4 { return Failure(error_payload) }
+    if out.done { return out.result }
     if rebasing {
         return commit.run_rebase_action(
             [
@@ -343,7 +561,7 @@ fn pick_one_action(
             "{reflog} (pick)",
         )
     }
-    pick_commit(ctx, item, action == "keep", true)?
+    pick_commit(ctx, item, out.keep, true)?
 }
 
 fn pick_reset(ctx: worktree.Context, target: oid.Oid) -> () ! commit.CommitErrors {
@@ -618,11 +836,18 @@ fn pick_command(args: List[str]) -> int ! commit.CommitErrors {
             subject: str_from_utf8(commit.subject(item.headers.message)?)?,
         })
     }
-    let _ = replay_plan(
-        ctx,
-        head.commits[0],
-        walk.read(ctx.repo, replay_target(ctx, steps[0].name)?)?,
-    )?
+    // The first step is planned once here, to refuse early what cannot be
+    // replayed, in a region of its own: its plan is not kept, so neither is
+    // anything it read (see replay_planned).
+    let first = walk.read(ctx.repo, replay_target(ctx, steps[0].name)?)?
+    var refused = false
+    region preflight {
+        let _ = replay_plan(ctx, head.commits[0], first) else |_| {
+            refused = true
+            mergetree.Plan { files: [], stages: [], messages: [], conflicts: [], supplied: [] }
+        }
+    }
+    if refused { let _ = replay_plan(ctx, head.commits[0], first)? }
     let persistent = steps.len > 1
     if persistent {
         // The todo names every commit picked: secured as one set before the
