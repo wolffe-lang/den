@@ -1595,7 +1595,18 @@ pub fn scan_index_with_warnings(
     mut warnings: List[str],
 ) -> Snapshot ! WorkErrors {
     var work = refresh_work()
-    scan_for_commit(ctx, value, include_untracked, true, [], false, false, mut work, mut warnings)?
+    scan_for_commit(
+        ctx,
+        value,
+        include_untracked,
+        true,
+        [],
+        false,
+        false,
+        false,
+        mut work,
+        mut warnings,
+    )?
 }
 
 /// The same full walk as scan_with_warnings, but discard each file's body
@@ -1614,6 +1625,7 @@ pub fn scan_report(
         [],
         false,
         true,
+        false,
         mut work,
         mut warnings,
     )?
@@ -1721,6 +1733,7 @@ fn scan_for_commit(
     written: List[int],
     refresh_only: bool,
     discard_body: bool,
+    indexed: bool,
     mut work: RefreshWork,
     mut warnings: List[str],
 ) -> Snapshot ! WorkErrors {
@@ -1729,7 +1742,14 @@ fn scan_for_commit(
     let current_head = head(ctx)?
     var entries = List[FlatEntry]()
     if with_rows && current_head.commits.len == 1 {
-        entries = flatten_tree(ctx.repo, current_head.commits[0])?
+        if indexed {
+            // A replay's commit: HEAD's directories that the index is proven to
+            // hold as HEAD has them are taken from it unread
+            // (flatten_tree_indexed), as the replay's own merge took them.
+            entries = flatten_tree_indexed(ctx.repo, current_head.commits[0], value)?
+        } else {
+            entries = flatten_tree(ctx.repo, current_head.commits[0])?
+        }
     }
     ensure_filters(ctx)?
     var observer = observe.disabled()
@@ -1868,6 +1888,32 @@ pub fn scan_commit_at(
         with_rows,
         written,
         false,
+        false,
+        mut work,
+        mut warnings,
+    )?
+}
+
+/// scan_commit_at for a replay's own commit (cherry-pick, revert, a rebase
+/// step): HEAD's rows take the directories the index is proven to hold as HEAD
+/// has them from it unread (flatten_tree_indexed), as the replay's merge did.
+pub fn scan_replay_commit_at(
+    ctx: Context,
+    value: index.Index,
+    include_untracked: bool,
+    with_rows: bool,
+    written: List[int],
+    mut warnings: List[str],
+) -> Snapshot ! WorkErrors {
+    var work = refresh_work()
+    scan_commit_mode(
+        ctx,
+        value,
+        include_untracked,
+        with_rows,
+        written,
+        false,
+        true,
         mut work,
         mut warnings,
     )?
@@ -1894,7 +1940,7 @@ pub fn scan_commit_refresh_counted(
     mut work: RefreshWork,
     mut warnings: List[str],
 ) -> Snapshot ! WorkErrors {
-    scan_commit_mode(ctx, value, false, false, written, true, mut work, mut warnings)?
+    scan_commit_mode(ctx, value, false, false, written, true, false, mut work, mut warnings)?
 }
 
 fn scan_commit_mode(
@@ -1904,6 +1950,7 @@ fn scan_commit_mode(
     with_rows: bool,
     written: List[int],
     refresh_only: bool,
+    indexed: bool,
     mut work: RefreshWork,
     mut warnings: List[str],
 ) -> Snapshot ! WorkErrors {
@@ -1918,6 +1965,7 @@ fn scan_commit_mode(
             with_rows,
             written,
             refresh_only,
+            indexed,
             mut work,
             mut found_warnings,
         ) else |_| {
@@ -1965,6 +2013,7 @@ fn scan_commit_mode(
             written,
             refresh_only,
             false,
+            indexed,
             mut work,
             mut warnings,
         )?
@@ -1979,6 +2028,7 @@ fn scan_listed(
     with_rows: bool,
     written: List[int],
     refresh_only: bool,
+    indexed: bool,
     mut work: RefreshWork,
     mut warnings: List[str],
 ) -> List[Snapshot] ! WorkErrors {
@@ -1991,6 +2041,7 @@ fn scan_listed(
             written,
             refresh_only,
             false,
+            indexed,
             mut work,
             mut warnings,
         )?,
