@@ -23,7 +23,8 @@ are called from src/packcmd/fsck.lu and nowhere else.
   refs    4,095, 4,096 and 4,097 packed names and loose entries; 99,999,
           100,000 and 100,001 packed records; packed-refs around 16,777,216
           bytes; 9,999, 10,000 and 10,001 distinct ref roots; 4,097 branches
-          with reflogs; a loose ref over a packed one.
+          with reflogs; a loose ref over a packed one; a loose symbolic ref
+          to a packed branch beside 100,001 packed records.
   keep    repack and stash list keep their reflog-root, ref-listing, stash
           log and index limits and messages.
 """
@@ -359,11 +360,16 @@ def ref_row(repo, kind, n):
         require(len({t for _, t in records}) == n, 'distinct ref roots')
         return dict(args=ARGS, judge='git', git=healthy, shape=dict(roots=n, names=len(records), packed_bytes=size))
     ids = small(repo, held=kind not in ('branches', 'override'))
-    if kind in ('packed', 'records'):
+    if kind in ('packed', 'records', 'symbolic'):
         records = [('refs/heads/main', ids['C'])] + [(tag_name(i), ids['A']) for i in range(n - 1)]
         records[-1] = (records[-1][0], ids['B'])
         (repo / '.git/refs/heads/main').unlink()
         size = write_packed(repo, records)
+        if kind == 'symbolic':
+            # A loose symbolic ref resolves through packed-refs: its target exists only there.
+            (repo / '.git/refs/heads/alias').write_bytes(b'ref: refs/heads/main\n')
+            # Git's handling of a symbolic ref here was never observed: den must equal it, whatever it is.
+            return dict(args=ARGS, judge='git', git=None, shape=dict(names=n, packed_bytes=size, symbolic=1))
         return dict(args=ARGS, judge='git', git=healthy, shape=dict(names=n, packed_bytes=size))
     if kind == 'loose':
         # n counts every directory entry under refs: heads, tags, main and the tags.
@@ -444,7 +450,8 @@ ROWS += [(f'fsck-c2b-log-{kind}-{n}', lambda r, kind=kind, n=n: log_row(r, kind,
 ROWS += [(f'fsck-c2b-ref-{kind}-{n}', lambda r, kind=kind, n=n: ref_row(r, kind, n))
          for kind, sizes in (('packed', (4095, 4096, 4097)), ('loose', (4095, 4096, 4097)),
                              ('records', (99999, 100000, 100001)), ('bytes', (16777215, 16777216, 16777217)),
-                             ('roots', (9999, 10000, 10001)), ('branches', (4097,)), ('override', (1,)))
+                             ('roots', (9999, 10000, 10001)), ('branches', (4097,)), ('override', (1,)),
+                             ('symbolic', (100001,)))
          for n in sizes]
 ROWS += [('keep-' + kind, lambda r, kind=kind: keep_row(r, kind))
          for kind in ('reflog-roots', 'refs-packed', 'refs-loose', 'stash-records', 'stash-bytes', 'index-read')]
