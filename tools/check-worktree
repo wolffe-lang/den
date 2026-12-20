@@ -4,6 +4,8 @@ DEN_ROOT=$(cd "$(dirname "$0")/.." && pwd)
 export DEN_ROOT
 cd "$DEN_ROOT"
 . tools/lib-toolchain.sh
+# The fault row's bound per host: each recorded host takes its own basis, any other the lower.
+tools/env python3 -I tools/status-faults-test.py --self-test
 for tier in native release; do
     flag=
     if [ "$tier" = release ]; then flag=--release; fi

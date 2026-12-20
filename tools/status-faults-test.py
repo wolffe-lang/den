@@ -35,6 +35,14 @@ hold, each binary from a copy in memory. Every comparison of den's memory is
 taken that way, never across two holds, whose spread alone moves a peak by
 0.5 MiB.
 
+Hosts read the same binary differently (the C library's and the loader's pages
+fault as each kernel maps them), so each bound rests on a recorded basis per
+host: that host's measure of the binary, plus 8. The container names its host
+in DEN_FAULT_HOST (tools/in-container passes "hosted" on a hosted CI runner;
+test bundles on the pool pass "pool"). A missing or unrecognised name takes the
+lower basis. The row prints the basis it used. Until a hosted measure is
+recorded apart from the pool's, the hosted basis is the pool's.
+
 Linux only: a macOS page is 16 KiB and the fixture needs the pinned Linux Git,
 so elsewhere each row SKIPs by name.
 """
@@ -47,7 +55,37 @@ import subprocess
 import sys
 
 R = Path(__file__).resolve().parent.parent
-BOUND = {'native': 448, 'release': 422}
+MARGIN = 8
+# Each host's basis per tier: the least of its measure of the bound's binary.
+BASES = {
+    'pool': {'native': 440, 'release': 414},
+    'hosted': {'native': 440, 'release': 414},
+}
+
+
+def basis(tier, host, bases=BASES):
+    """The basis the row uses on a host: (label, least, bound). A host not in bases takes the lower basis."""
+    if host in bases:
+        return host, bases[host][tier], bases[host][tier] + MARGIN
+    lower = min(sorted(bases), key=lambda h: bases[h][tier])
+    return 'lower:%s (host %r not recorded)' % (lower, host), bases[lower][tier], bases[lower][tier] + MARGIN
+
+
+def self_test():
+    """The basis each host name chooses, on bases that differ, and on the recorded ones."""
+    split = {'pool': {'native': 440, 'release': 414}, 'hosted': {'native': 443, 'release': 416}}
+    cases = [('pool', 'pool', 448), ('hosted', 'hosted', 451), ('', 'lower:pool', 448), ('cloud', 'lower:pool', 448)]
+    for host, label, bound in cases:
+        got = basis('native', host, split)
+        assert got[0].split(' ')[0] == label and got[2] == bound, (host, got)
+    flipped = {'pool': {'native': 445, 'release': 414}, 'hosted': {'native': 441, 'release': 416}}
+    assert basis('native', 'elsewhere', flipped)[0].startswith('lower:hosted') and basis('native', 'elsewhere', flipped)[2] == 449
+    assert basis('release', 'elsewhere', flipped)[0].startswith('lower:pool')
+    for tier in ('native', 'release'):
+        for host in BASES:
+            assert basis(tier, host)[2] == BASES[host][tier] + MARGIN
+    print('PASS status-faults-basis-self-test: a recorded host takes its own basis, a missing or unrecorded one the '
+          'lower, per tier; every recorded bound is its basis plus %d' % MARGIN, flush=True)
 RUNS = 9
 
 
@@ -74,7 +112,11 @@ def least_faults(argv, repo, index, warm, env, keep=()):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--tier', choices=('native', 'release'), default='native')
+    p.add_argument('--self-test', action='store_true')
     a = p.parse_args()
+    if a.self_test:
+        self_test()
+        return
     name = 'status-faults-warm-' + a.tier
     if not sys.platform.startswith('linux'):
         print('SKIP %s reason=Linux only (a macOS page is 16 KiB; the fixture needs the pinned Linux Git)' % name,
@@ -105,9 +147,11 @@ def main():
     problems = []
     if ours != theirs:
         problems.append('den status exit %d differs from Git\'s %d, or its output does' % (ours[0], theirs[0]))
-    if mine > BOUND[a.tier]:
-        problems.append('%d faults over the bound %d' % (mine, BOUND[a.tier]))
-    print('FAULTS %s den=%d git=%d bound=%d runs=%d' % (name, mine, theirs_faults, BOUND[a.tier], RUNS), flush=True)
+    label, least, bound = basis(a.tier, os.environ.get('DEN_FAULT_HOST', ''))
+    print('BASIS %s host=%s least=%d bound=%d' % (name, label, least, bound), flush=True)
+    if mine > bound:
+        problems.append('%d faults over the bound %d' % (mine, bound))
+    print('FAULTS %s den=%d git=%d bound=%d runs=%d' % (name, mine, theirs_faults, bound, RUNS), flush=True)
     print(('PASS ' if not problems else 'FAIL ') + name + ('' if not problems else ' ' + '; '.join(problems)),
           flush=True)
     shutil.rmtree(root)
