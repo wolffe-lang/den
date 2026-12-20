@@ -11,6 +11,11 @@ for tier in native release; do
     "$WOLF" build $flag --deny-warnings src/index_test.lu -o "target/$tier/index-test"
     "target/$tier/index-test"
     "$WOLF" build $flag --deny-warnings probes/index-client/main.lu -o "target/$tier/index-client"
+    # fsck's streamed index reader against the whole-file reader, across its
+    # 64 KiB windows, mutated and cut short (the one caller outside fsck).
+    "$WOLF" build $flag --deny-warnings probes/index-stream-check/main.lu -o "target/$tier/index-stream-check"
+    mkdir -p "target/$tier/index-stream"
+    "target/$tier/index-stream-check" "target/$tier/index-stream"
     tools/env python3 -I tools/index-test.py --tier "$tier"
     # The index trailer as Git reads, writes and checks it (den#155), beside the pinned Git.
     tools/env python3 -I tools/index-trailer-test.py --tier "$tier"
@@ -37,4 +42,4 @@ python3 -I tools/index-proof-test.py
 # An index of 100,000 entries in 10,000 directories with its cache tree, read
 # beside Git; den is bounded relative to Git in the same take (native tier).
 tools/env python3 -I tools/index-scale-test.py --tier native
-echo 'index: native/release units and independent Git interop; index-trees rows; cache-tree parse and damaged-tree rows; held-read rows; five bounded actual checked exits; full native test retained; index-scale rows beside Git'
+echo 'index: native/release units and independent Git interop; streamed fsck reader differential rows; index-trees rows; cache-tree parse and damaged-tree rows; held-read rows; five bounded actual checked exits; full native test retained; index-scale rows beside Git'

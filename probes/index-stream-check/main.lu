@@ -1,0 +1,245 @@
+// fsck's streamed index reader (index.fsck_index) against the whole-file
+// reader it replaces (index.trailer_holds, index.parse, index.cached_trees),
+// over indexes laid across its 64 KiB windows, their byte mutations and
+// truncations. A test program: the one caller of fsck_index outside fsck.
+// Usage: index-stream-check <scratch-directory>
+use std.fs
+use hash
+use index
+use object
+use oid
+
+struct Seen {
+    state: int,
+    ids: List[byte],
+    cached: List[byte],
+}
+
+fn same(a: List[byte], b: List[byte]) -> bool {
+    if a.len != b.len { return false }
+    for i in 0..a.len { if a[i] != b[i] { return false } }
+    true
+}
+
+// What fsck saw before the stream: the trailer, then the parse, then the
+// cache tree's names; gitlinks name no object fsck reads.
+fn reference(data: List[byte]) -> Seen {
+    var out = Seen { state: 0, ids: List[byte](), cached: List[byte]() }
+    if !index.trailer_holds(data) {
+        out.state = 1
+        return out
+    }
+    let value = index.parse(data) else |_| {
+        out.state = 2
+        return out
+    }
+    let trees = index.cached_trees(value) else |_| {
+        out.state = 4
+        return out
+    }
+    for entry in value.entries {
+        if entry.stat[6] == 0o160000 { continue }
+        for b in entry.id.bytes { (mut out.ids).push(b) }
+    }
+    for id in trees { for b in id.bytes { (mut out.cached).push(b) } }
+    out
+}
+
+struct Tally {
+    cases: int,
+    failures: int,
+    states: List[int],
+}
+
+// One case; a write or read error is a failure here, never raised, so cases
+// can run inside regions.
+fn agree(label: str, path: str, data: List[byte], mut tally: Tally) {
+    let want = reference(data)
+    tally.cases += 1
+    fs.write_bytes(path, data) else |e| {
+        tally.failures += 1
+        print("ERROR {label} write {e}")
+        return
+    }
+    let got = index.fsck_index(path) else |e| {
+        tally.failures += 1
+        print("ERROR {label} read {e}")
+        return
+    }
+    tally.states[want.state] += 1
+    if got.state != want.state || !same(got.ids, want.ids) || !same(got.cached, want.cached) {
+        tally.failures += 1
+        if tally.failures <= 40 {
+            print(
+                "DIFFER {label} size={data.len} want={want.state} got={got.state} ids={want.ids.len}/{got.ids.len} cached={want.cached.len}/{got.cached.len}",
+            )
+        }
+    }
+}
+
+fn reseal(body: List[byte]) -> List[byte] {
+    var out = copy body
+    for b in hash.sum1(body) { (mut out).push(b) }
+    out
+}
+
+fn digits(n: int) -> List[byte] {
+    var out = List[byte]()
+    var d = 100000
+    while d > 0 {
+        (mut out).push((48 + n / d % 10) as byte)
+        d /= 10
+    }
+    out
+}
+
+// count entries under d/, their paths in order and of many lengths, so entry
+// edges fall at every offset of a window; one path is long enough to span
+// several windows. Every 23rd entry is a gitlink, every 29th executable.
+fn entries(count: int, long_at: int, extended: bool) -> List[index.Entry] ! index.IndexErrors {
+    var out = List[index.Entry]()
+    for i in 0..count {
+        var path = copy "d/".bytes()
+        for b in digits(i) { (mut path).push(b) }
+        let tail = if i == long_at then 150000 else i * 37 % 211
+        for _ in 0..tail { (mut path).push(120 as byte) }
+        let mode = if i % 23 == 5 then 0o160000 else if i % 29 == 3 then 0o100755 else 0o100644
+        var flags = 0, more = 0
+        if extended && i % 17 == 2 {
+            flags = 0x4000
+            more = 0x4000
+        }
+        (mut out).push(index.Entry {
+            stat: [1, 2, 3, 4, 5, 6, mode, 7, 8, i],
+            id: object.identify("blob", "{i}".bytes())?,
+            flags: flags,
+            extended: more,
+            path: path,
+        })
+    }
+    out
+}
+
+fn record(component: str, count: int, children: int, id: oid.Oid) -> List[byte] {
+    var bytes = copy component.bytes()
+    (mut bytes).push(0 as byte)
+    for b in "{count} {children}\n".bytes() { (mut bytes).push(b) }
+    if count >= 0 { for b in id.bytes { (mut bytes).push(b) } }
+    bytes
+}
+
+fn base(version: int, count: int, long_at: int, tree: int, reuc: bool) -> List[byte] ! index.IndexErrors {
+    var value = index.empty(version)?
+    value.entries = entries(count, long_at, version == 3)?
+    if tree > 0 {
+        var data = record("", count, 1, object.identify("tree", "root".bytes())?)
+        // tree 2: the directory's record invalidated, as Git leaves it after an edit.
+        let below = if tree == 2 then -1 else count
+        for b in record("d", below, 0, object.identify("tree", "d".bytes())?) { (mut data).push(b) }
+        (mut value.extensions).push(index.Extension { signature: "TREE", data: data })
+    }
+    if reuc {
+        // d/gone, then modes 100644, 0 and 0, each NUL-terminated, then one name.
+        var data = copy "d/gone".bytes()
+        (mut data).push(0 as byte)
+        for b in "100644".bytes() { (mut data).push(b) }
+        for _ in 0..2 {
+            (mut data).push(0 as byte)
+            (mut data).push(48 as byte)
+        }
+        (mut data).push(0 as byte)
+        for b in object.identify("blob", "gone".bytes())?.bytes { (mut data).push(b) }
+        (mut value.extensions).push(index.Extension { signature: "REUC", data: data })
+    }
+    index.serialize(value)?
+}
+
+// Every case of one valid index: itself, its trailer zeroed and wrong, and its
+// body mutated and cut short (resealed, so only the parse decides).
+fn family(label: str, path: str, valid: List[byte], mut tally: Tally) {
+    let end = valid.len - 20
+    agree("{label}-valid", path, valid, mut tally)
+    var zeros = copy valid
+    for i in end..valid.len { zeros[i] = 0 as byte }
+    agree("{label}-zero-trailer", path, zeros, mut tally)
+    var wrong = copy valid
+    wrong[valid.len - 1] = (wrong[valid.len - 1] as int ^ 1) as byte
+    agree("{label}-wrong-trailer", path, wrong, mut tally)
+    // Positions: every 509th byte, 64 bytes either side of each window edge,
+    // and the last 256 bytes before the trailer (the extensions).
+    var places = List[int]()
+    var at = 0
+    while at < end {
+        (mut places).push(at)
+        at += 509
+    }
+    var edge = 65536
+    while edge < end + 64 {
+        for k in edge - 64..edge + 64 { if k >= 0 && k < end { (mut places).push(k) } }
+        edge += 65536
+    }
+    for k in end - 256..end { if k >= 0 { (mut places).push(k) } }
+    let body = valid[0..end]
+    for k in places {
+        region mutation {
+            for flip in [1, 128] {
+                var changed = copy body
+                changed[k] = (changed[k] as int ^ flip) as byte
+                agree("{label}-flip{flip}-at{k}", path, reseal(changed), mut tally)
+            }
+        }
+    }
+    var cuts = List[int]()
+    edge = 65536
+    while edge < end + 64 {
+        for k in edge - 40..edge + 40 { if k > 0 && k < end { (mut cuts).push(k) } }
+        edge += 65536
+    }
+    at = 0
+    while at < end {
+        (mut cuts).push(at)
+        at += 4093
+    }
+    for n in cuts {
+        region cut { agree("{label}-cut{n}", path, reseal(body[0..n]), mut tally) }
+    }
+    // Under 32 bytes: no header and trailer, whatever the trailer holds.
+    for n in 0..33 {
+        region small {
+            let piece = valid[0..n]
+            agree("{label}-small{n}", path, piece, mut tally)
+            if n >= 20 { agree("{label}-small-sealed{n}", path, reseal(piece[0..n - 20]), mut tally) }
+        }
+    }
+}
+
+fn work(args: List[str]) -> () ! index.IndexErrors {
+    if args.len != 2 { return invalid }
+    let path = "{args[1]}/index"
+    var tally = Tally { cases: 0, failures: 0, states: [0, 0, 0, 0, 0] }
+    // The bases are built outside the regions their cases run in.
+    let v2 = base(2, 1500, 700, 1, false)?
+    region a { family("v2-tree", path, v2, mut tally) }
+    let v3 = base(3, 1200, -1, 0, true)?
+    region b { family("v3-reuc", path, v3, mut tally) }
+    let v4 = base(4, 1500, 700, 2, true)?
+    region c { family("v4-tree", path, v4, mut tally) }
+    let empty = base(2, 0, -1, 0, false)?
+    region d { family("v2-empty", path, empty, mut tally) }
+    let small = base(4, 9, -1, 1, false)?
+    region e { family("v4-small", path, small, mut tally) }
+    print(
+        "index-stream-check: {tally.cases} cases, {tally.failures} differ; sound {tally.states[0]}, trailer {tally.states[1]}, malformed {tally.states[2]}, cache-tree {tally.states[4]}",
+    )
+    if tally.failures > 0 { return invalid_index }
+    // Each outcome the stream gives must have been met.
+    if tally.states[0] == 0 || tally.states[1] == 0 || tally.states[2] == 0 { return invalid_index }
+}
+
+fn main() -> int {
+    work(env_args()) else |e| {
+        eprint("index-stream-check: {e}")
+        return 1
+    }
+    0
+}
