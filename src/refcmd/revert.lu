@@ -34,6 +34,92 @@ fn revert_command(args: List[str]) -> int ! commit.CommitErrors {
     if head.commits.len == 0 { return Unsupported("revert unborn HEAD") }
     let target = resolve_commit(ctx.repo, name)?
     let item = walk.read(ctx.repo, target)?
+    // The replay in a region of its own, as cherry-pick's (pick_one_action): its
+    // diagnostics copied out and raised once the region is freed, and the
+    // commit started after every working set it made is released.
+    var out = Replayed { done: true, result: 0, keep: false }
+    var error_payload = "", raised = 0
+    region replay {
+        revert_replay(ctx, head, target, item, no_commit, mut out) else |e| match e {
+            invalid_index => { return invalid_index },
+            unmerged => { return unmerged },
+            invalid_tree => { return invalid_tree },
+            duplicate_name => { return duplicate_name },
+            invalid => { return invalid },
+            invalid_oid => { return invalid_oid },
+            unsupported_format => { return unsupported_format },
+            bad_header => { return bad_header },
+            bad_size => { return bad_size },
+            bad_oid => { return bad_oid },
+            truncated => { return truncated },
+            dictionary => { return dictionary },
+            checksum => { return checksum },
+            limit => { return limit },
+            trailing => { return trailing },
+            unsupported_level => { return unsupported_level },
+            not_found => { return not_found },
+            denied => { return denied },
+            io => { return io },
+            exists => { return exists },
+            unsupported => { return unsupported },
+            Unsupported(message) => {
+                error_payload = copy message
+                raised = 1
+            },
+            ambiguous => { return ambiguous },
+            cross_device => { return cross_device },
+            invalid_header => { return invalid_header },
+            Pathspec(message) => {
+                error_payload = copy message
+                raised = 2
+            },
+            Fatal(message) => {
+                error_payload = copy message
+                raised = 3
+            },
+            Failure(message) => {
+                error_payload = copy message
+                raised = 4
+            },
+            invalid_date => { return invalid_date },
+            invalid_timezone => { return invalid_timezone },
+            invalid_identity => { return invalid_identity },
+            invalid_cleanup => { return invalid_cleanup },
+            invalid_comment => { return invalid_comment },
+            utf8 => { return utf8 },
+        }
+    }
+    if raised == 1 { return Unsupported(error_payload) }
+    if raised == 2 { return Pathspec(error_payload) }
+    if raised == 3 { return Fatal(error_payload) }
+    if raised == 4 { return Failure(error_payload) }
+    if out.done { return out.result }
+    let who = commit.environment_identity(ctx, "AUTHOR", "")?
+    let result = commit.run_revert(
+        [
+            "commit",
+            "--no-edit",
+            "--date",
+            commit_format.date_text(who.date)?,
+            "-F",
+            "{ctx.repo.gitdir}/MERGE_MSG",
+        ],
+    )
+    if result != 0 { fs.remove("{ctx.repo.gitdir}/REVERT_HEAD") else |_| {} }
+    result
+}
+
+/// Revert's replay, as cherry-pick's (pick_replay): run in a region by
+/// revert_command, it leaves in out only whether the command ends here and with
+/// what result.
+fn revert_replay(
+    ctx: worktree.Context,
+    head: worktree.Head,
+    target: oid.Oid,
+    item: walk.Commit,
+    no_commit: bool,
+    mut out: Replayed,
+) -> () ! commit.CommitErrors {
     var tx = index_start(ctx) else |e| match e {
         Fatal(text) => { eprint("error: {text}"); return Fatal("revert failed") },
         _ => { return Fatal("revert failed: {e}") },
@@ -41,50 +127,31 @@ fn revert_command(args: List[str]) -> int ! commit.CommitErrors {
     defer index.abort(mut tx)
     // The index as read: its valid TREE records name trees den wrote durable.
     let trusted = index.cached_trees(tx.value) else |_| List[oid.Oid]()
-    let snapshot = worktree.scan_index(ctx, tx.value)?
-    commit.refresh_index(mut tx.value, snapshot.files)?
+    var unmerged = false, changed = false
+    replay_scanned(ctx, mut tx.value, mut unmerged, mut changed)?
     if item.parents.len > 1 {
         index.commit(mut tx)?
         eprint("error: commit {oid.hex(target)?} is a merge but no -m option was given.")
         return Fatal("revert failed")
     }
-    let entries = copy tx.value.entries
-    for entry in entries {
-        if index.stage(entry) != 0 { return Unsupported("revert unmerged index") }
+    if unmerged { return Unsupported("revert unmerged index") }
+    if changed {
+        eprint(
+            "error: your local changes would be overwritten by revert.\nhint: commit your changes or stash them to proceed.",
+        )
+        index.commit(mut tx)?
+        return Fatal("revert failed")
     }
-    for row in snapshot.rows {
-        if !row.untracked && row.x != " " {
-            eprint(
-                "error: your local changes would be overwritten by revert.\nhint: commit your changes or stash them to proceed.",
-            )
-            index.commit(mut tx)?
-            return Fatal("revert failed")
-        }
-    }
-    // The trees of HEAD, the reverted commit and its parent, compared as a
-    // cherry-pick compares them (mergetree.compared_indexed): only the bodies
-    // that differ between the three are read, and no tree the index proves.
-    // Every blob and tree of all three was read before.
+    // The trees of HEAD, the reverted commit and its parent are compared and
+    // planned in a region (revert_planned): only the bodies that differ
+    // between the three are read, no tree the index proves, and the
+    // comparison is released once the plan is copied out.
     var inside = List[oid.Oid]()
     var ids = [copy head.commits[0], copy target]
     if item.parents.len == 1 { (mut ids).push(copy item.parents[0]) }
-    var reads = 0
-    let trees = mergetree.compared_indexed(ctx.repo, ids, tx.value, true, mut reads, mut inside)?
-    var theirs = List[diff.File]()
-    if item.parents.len == 1 { theirs = copy trees[2] }
     let short = abbrev(ctx.repo, target)?,
         subject = str_from_utf8(commit.subject(item.headers.message)?)?
-    let plan = mergetree.plan_with_policy(
-        ctx,
-        tx.value,
-        trees[1],
-        trees[0],
-        theirs,
-        "HEAD",
-        "{short} ({subject})",
-        "parent of {short} ({subject})",
-        ctx.repo.config["merge.conflictstyle"] else "merge",
-    )?
+    let plan = revert_planned(ctx, tx.value, ids, short, subject, mut inside)?
     let flat = flat_files(plan.files)
     var supplied = Map[str, List[byte]]()
     for file in plan.files {
@@ -105,8 +172,8 @@ fn revert_command(args: List[str]) -> int ! commit.CommitErrors {
     // The reverted commit was named on the command line: secured before any
     // object or record takes entries from it, or the pseudo-ref names it.
     repository.secure(ctx.repo, [copy target])?
-    let tree = tree_objects(ctx, plan.files, plan.supplied, trusted, inside)?
-    state_file(ctx, "AUTO_MERGE", "{oid.hex(tree.root)?}\n".bytes())?
+    let root = assembled_root(ctx, plan.files, plan.supplied, trusted, inside)?
+    state_file(ctx, "AUTO_MERGE", "{oid.hex(root)?}\n".bytes())?
     worktree.transition(ctx, mut tx.value, flat, "merge")?
     conflict_index(mut tx.value, plan.stages)?
     index.commit(mut tx)?
@@ -122,20 +189,73 @@ fn revert_command(args: List[str]) -> int ! commit.CommitErrors {
         eprint(
             "error: could not revert {short}... {subject}\nhint: After resolving the conflicts, mark them with\nhint: \"git add/rm <pathspec>\", then run\nhint: \"git revert --continue\".\nhint: You can instead skip this commit with \"git revert --skip\".\nhint: To abort and get back to the state before \"git revert\",\nhint: run \"git revert --abort\".\nhint: Disable this message with \"git config set advice.mergeConflict false\"",
         )
-        return 1
+        out.done = true
+        out.result = 1
+        return
     }
-    if no_commit { return 0 }
-    let who = commit.environment_identity(ctx, "AUTHOR", "")?
-    let result = commit.run_revert(
-        [
-            "commit",
-            "--no-edit",
-            "--date",
-            commit_format.date_text(who.date)?,
-            "-F",
-            "{ctx.repo.gitdir}/MERGE_MSG",
-        ],
-    )
-    if result != 0 { fs.remove("{ctx.repo.gitdir}/REVERT_HEAD") else |_| {} }
-    result
+    if no_commit {
+        out.done = true
+        out.result = 0
+        return
+    }
+    out.done = false
+}
+
+/// The trees of HEAD, the reverted commit and its parent, compared as a
+/// cherry-pick compares them (mergetree.compared_indexed: only the bodies that
+/// differ between the three are read, and no tree the index proves), and the
+/// plan made from them.
+fn revert_plan(
+    ctx: worktree.Context,
+    value: index.Index,
+    ids: List[oid.Oid],
+    short: str,
+    subject: str,
+    mut inside: List[oid.Oid],
+) -> mergetree.Plan ! commit.CommitErrors {
+    var reads = 0
+    let trees = mergetree.compared_indexed(ctx.repo, ids, value, true, mut reads, mut inside)?
+    var theirs = List[diff.File]()
+    if ids.len == 3 { theirs = copy trees[2] }
+    mergetree.plan_with_policy(
+        ctx,
+        value,
+        trees[1],
+        trees[0],
+        theirs,
+        "HEAD",
+        "{short} ({subject})",
+        "parent of {short} ({subject})",
+        ctx.repo.config["merge.conflictstyle"] else "merge",
+    )?
+}
+
+/// revert_plan in a region: the comparison is released, the plan and the
+/// trees found inside copied out. A failure is raised by a second run outside.
+fn revert_planned(
+    ctx: worktree.Context,
+    value: index.Index,
+    ids: List[oid.Oid],
+    short: str,
+    subject: str,
+    mut inside: List[oid.Oid],
+) -> mergetree.Plan ! commit.CommitErrors {
+    var failed = false
+    var plan = mergetree.Plan { files: [], stages: [], messages: [], conflicts: [], supplied: [] }
+    region comparing {
+        var found_inside = List[oid.Oid]()
+        let found = revert_plan(ctx, value, ids, short, subject, mut found_inside) else |_| {
+            failed = true
+            mergetree.Plan { files: [], stages: [], messages: [], conflicts: [], supplied: [] }
+        }
+        if !failed {
+            plan = copy found
+            inside = copy found_inside
+        }
+    }
+    if failed {
+        inside = List[oid.Oid]()
+        plan = revert_plan(ctx, value, ids, short, subject, mut inside)?
+    }
+    plan
 }
