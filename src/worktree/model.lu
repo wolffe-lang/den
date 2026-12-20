@@ -561,6 +561,116 @@ fn tree_id(repo: repository.Repo, id: oid.Oid) -> oid.Oid ! WorkErrors {
 
 struct PendingTree { path: List[byte], id: oid.Oid, ancestors: List[oid.Oid] }
 
+/// The trees an index's entries hash to, by directory path (index.build_trees:
+/// no object is read). A walk takes a directory's entries from the index, its
+/// tree unread, only where the tree id it would read is the id those entries
+/// hash to: the same id names the same entries. Unusable for an index with an
+/// unmerged or intent-to-add entry, or one build_trees refuses: then every tree
+/// is read, as before.
+pub struct IndexTrees {
+    usable: bool,
+    // Directory paths in unsigned byte order (the root is empty) and their ids.
+    paths: List[List[byte]],
+    ids: List[oid.Oid],
+    // The index's entries in its own order, which is unsigned full-path order.
+    entries: List[FlatEntry],
+}
+
+/// No proof: every tree a walk meets is read.
+pub fn no_index_trees() -> IndexTrees {
+    IndexTrees {
+        usable: false,
+        paths: List[List[byte]](),
+        ids: List[oid.Oid](),
+        entries: List[FlatEntry](),
+    }
+}
+
+/// The trees value's entries hash to, or no proof when value cannot give one.
+pub fn index_trees(value: index.Index) -> IndexTrees {
+    for entry in value.entries {
+        if index.stage(entry) != 0 || entry.extended & 0x2000 != 0 { return no_index_trees() }
+    }
+    let assembly = index.build_trees(value) else |_| { return no_index_trees() }
+    var paths = List[List[byte]]()
+    for obj in assembly.objects { (mut paths).push(copy obj.path) }
+    var out = no_index_trees()
+    out.usable = true
+    for i in path_order(paths) {
+        (mut out.paths).push(copy assembly.objects[i].path)
+        (mut out.ids).push(copy assembly.objects[i].id)
+    }
+    (mut out.entries).reserve(value.entries.len)
+    for entry in value.entries {
+        (mut out.entries).push(FlatEntry {
+            path: copy entry.path,
+            mode: entry.stat[6],
+            id: copy entry.id,
+        })
+    }
+    out
+}
+
+// Whether proof shows that directory (empty for the root) holds exactly the
+// tree id: the id its index entries hash to.
+fn index_proves(proof: IndexTrees, directory: List[byte], id: oid.Oid) -> bool {
+    if !proof.usable { return false }
+    var lo = 0, hi = proof.paths.len
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if compare(proof.paths[mid], directory) < 0 { lo = mid + 1 } else { hi = mid }
+    }
+    lo < proof.paths.len && compare(proof.paths[lo], directory) == 0 && oid.equal(proof.ids[lo], id)
+}
+
+// The first position in paths at or after key (unsigned byte order).
+fn lower_bound(paths: List[List[byte]], key: List[byte]) -> int {
+    var lo = 0, hi = paths.len
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if compare(paths[mid], key) < 0 { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+// The index entries beneath directory (all of them for the root), appended to
+// out, and, when keep, the ids of directory and every directory beneath it,
+// appended to kept as a read of each would have kept them.
+fn index_subtree(
+    proof: IndexTrees,
+    directory: List[byte],
+    mut out: List[FlatEntry],
+    keep: bool,
+    mut kept: List[oid.Oid],
+) {
+    var key = copy directory
+    if key.len > 0 { (mut key).push(47 as byte) }
+    var at = 0
+    if key.len > 0 {
+        var lo = 0, hi = proof.entries.len
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if compare(proof.entries[mid].path, key) < 0 { lo = mid + 1 } else { hi = mid }
+        }
+        at = lo
+    }
+    while at < proof.entries.len && under(proof.entries[at].path, directory) {
+        (mut out).push(copy proof.entries[at])
+        at += 1
+    }
+    if !keep { return }
+    var d = lower_bound(proof.paths, directory)
+    if d < proof.paths.len && compare(proof.paths[d], directory) == 0 {
+        (mut kept).push(copy proof.ids[d])
+        d += 1
+    }
+    if key.len > 0 { d = lower_bound(proof.paths, key) }
+    while d < proof.paths.len && under(proof.paths[d], directory) {
+        if proof.paths[d].len > directory.len { (mut kept).push(copy proof.ids[d]) }
+        d += 1
+    }
+}
+
 /// Flatten a tree/commit/tag into unsigned full-path order, retaining raw names.
 /// Detect cycles and reject .git entries before any consumer can reach disk.
 /// One pack session serves every tree of the walk; one stable sort orders it.
@@ -598,6 +708,7 @@ fn flatten_tree_walk(
         mut trace,
         keep,
         mut kept,
+        no_index_trees(),
     )?
 }
 
@@ -630,7 +741,16 @@ pub fn flatten_compared_work(
     mut common: int,
 ) -> List[List[FlatEntry]] ! WorkErrors {
     var kept = List[oid.Oid]()
-    flatten_compared_walk(repo, ids, mut reads, observed, mut common, false, mut kept)?
+    flatten_compared_walk(
+        repo,
+        ids,
+        mut reads,
+        observed,
+        mut common,
+        false,
+        mut kept,
+        no_index_trees(),
+    )?
 }
 
 /// flatten_compared_work, also keeping the id of every tree the endpoints
@@ -644,7 +764,41 @@ pub fn flatten_compared_kept(
     mut common: int,
     mut kept: List[oid.Oid],
 ) -> List[List[FlatEntry]] ! WorkErrors {
-    flatten_compared_walk(repo, ids, mut reads, observed, mut common, true, mut kept)?
+    flatten_compared_walk(
+        repo,
+        ids,
+        mut reads,
+        observed,
+        mut common,
+        true,
+        mut kept,
+        no_index_trees(),
+    )?
+}
+
+/// flatten_compared_kept for a merge of trees against the index it holds: each
+/// directory whose tree id is the one its entries in value hash to (IndexTrees)
+/// is taken from value unread, and its trees are kept as if read. Directories
+/// identical in every endpoint and in the index (most of a merge's trees) are
+/// never read; the lists are the ones the reads would give.
+pub fn flatten_compared_indexed(
+    repo: repository.Repo,
+    ids: List[oid.Oid],
+    value: index.Index,
+    mut reads: int,
+    mut kept: List[oid.Oid],
+) -> List[List[FlatEntry]] ! WorkErrors {
+    var common = 0
+    flatten_compared_walk(
+        repo,
+        ids,
+        mut reads,
+        false,
+        mut common,
+        true,
+        mut kept,
+        index_trees(value),
+    )?
 }
 
 fn flatten_compared_walk(
@@ -655,6 +809,7 @@ fn flatten_compared_walk(
     mut common: int,
     keep: bool,
     mut kept: List[oid.Oid],
+    proof: IndexTrees,
 ) -> List[List[FlatEntry]] ! WorkErrors {
     var roots = List[FlatEntry](), trees = List[List[FlatEntry]]()
     var left = List[EndpointTree](), right = List[EndpointTree]()
@@ -671,6 +826,7 @@ fn flatten_compared_walk(
             mut left,
             keep,
             mut kept,
+            proof,
         )?
         var later = List[List[FlatEntry]]()
         for id in ids[1..] {
@@ -686,6 +842,7 @@ fn flatten_compared_walk(
                     mut right,
                     keep,
                     mut kept,
+                    proof,
                 )?,
             )
         }
@@ -723,6 +880,7 @@ fn flatten_compared_walk(
                     mut left,
                     keep,
                     mut kept,
+                    proof,
                 )?,
             )
         }
@@ -741,9 +899,16 @@ fn flatten_walk(
     mut trace: List[EndpointTree],
     keep: bool,
     mut kept: List[oid.Oid],
+    proof: IndexTrees,
 ) -> List[FlatEntry] ! WorkErrors {
     let root = tree_id(repo, id)?
     var result = List[FlatEntry](), too_deep = false
+    // A probe counts parses; only an unobserved walk takes proven trees unread.
+    let proven = proof.usable && !observed
+    if proven && index_proves(proof, List[byte](), root) {
+        index_subtree(proof, List[byte](), mut result, keep, mut kept)
+        return result
+    }
     // A diagnostic built in a scratch region below is copied out of it (raised:
     // 1 Unsupported, 2 Pathspec, 3 Fatal, 4 Failure) and raised once the region
     // is freed.
@@ -813,6 +978,10 @@ fn flatten_walk(
                 if path.len > 0 { (mut path).push(47 as byte) }
                 bytes_add(mut path, child.name)
                 if child.mode == 0o40000 {
+                    if proven && index_proves(proof, path, child.id) {
+                        index_subtree(proof, path, mut entries, keep, mut kept)
+                        continue
+                    }
                     // parse_tree orders directories as if their names ended
                     // in '/'. Use that key both for the lookup and for the
                     // monotone cursor into the first tree's sorted paths:
