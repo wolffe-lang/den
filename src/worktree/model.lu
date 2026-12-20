@@ -623,6 +623,13 @@ fn index_proves(proof: IndexTrees, directory: List[byte], id: oid.Oid) -> bool {
     lo < proof.paths.len && compare(proof.paths[lo], directory) == 0 && oid.equal(proof.ids[lo], id)
 }
 
+// Whether path's first bytes are prefix's.
+fn starts(path: List[byte], prefix: List[byte]) -> bool {
+    if path.len < prefix.len { return false }
+    for i in 0..prefix.len { if path[i] != prefix[i] { return false } }
+    true
+}
+
 // The first position in paths at or after key (unsigned byte order).
 fn lower_bound(paths: List[List[byte]], key: List[byte]) -> int {
     var lo = 0, hi = paths.len
@@ -650,11 +657,11 @@ fn index_subtree(
         var lo = 0, hi = proof.entries.len
         while lo < hi {
             let mid = (lo + hi) / 2
-            if compare(proof.entries[mid].path, key) < 0 { lo = mid + 1 } else { hi = mid }
+            if compare(proof.entries[mid].path, directory) < 0 { lo = mid + 1 } else { hi = mid }
         }
         at = lo
     }
-    while at < proof.entries.len && under(proof.entries[at].path, directory) {
+    while at < proof.entries.len && starts(proof.entries[at].path, directory) {
         (mut out).push(copy proof.entries[at])
         at += 1
     }
