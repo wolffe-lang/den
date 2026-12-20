@@ -66,12 +66,12 @@ fn revert_command(args: List[str]) -> int ! commit.CommitErrors {
     // that differ between the three are read, and no tree the index proves.
     // Every blob and tree of all three was read before.
     var inside = List[oid.Oid]()
-    var ids = [copy head.commits[0], copy target]
-    if item.parents.len == 1 { (mut ids).push(copy item.parents[0]) }
-    var reads = 0
-    let trees = mergetree.compared_indexed(ctx.repo, ids, tx.value, true, mut reads, mut inside)?
+    var trees = [mergetree.files_kept(ctx.repo, head.commits[0], mut inside)?]
+    (mut trees).push(mergetree.files_kept(ctx.repo, target, mut inside)?)
     var theirs = List[diff.File]()
-    if item.parents.len == 1 { theirs = copy trees[2] }
+    if item.parents.len == 1 {
+        theirs = mergetree.files_kept(ctx.repo, item.parents[0], mut inside)?
+    }
     let short = abbrev(ctx.repo, target)?,
         subject = str_from_utf8(commit.subject(item.headers.message)?)?
     let plan = mergetree.plan_with_policy(
