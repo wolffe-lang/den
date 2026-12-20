@@ -103,6 +103,7 @@ pub fn mode_of(values: Map[str, str]) -> str {
 /// held and the one its configuration asks for.
 pub fn note(values: Map[str, str]) {
     let asked = mode_of(values)
+    if asked == "ordered" { eprint("fsync: ordered") }
     let held = env_get(variable()) else ""
     if held != "" && rank(held) >= rank(asked) { return }
     env_set(variable(), asked) else |_| {}
