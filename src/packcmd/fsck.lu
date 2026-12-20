@@ -373,6 +373,8 @@ fn checked_reflog(
     (mut line.head).reset()
     line.length = 0
     var bad = false
+    let info = fs_fstat_record(f.fd) else |_| { return io }
+    var base = 0
     loop {
         region window {
             let chunk = fs.read_chunk(mut f, 65536) else |e| match e {
@@ -388,7 +390,10 @@ fn checked_reflog(
                     line.length += chunk.len - p
                     break
                 }
-                if line.length == 0 {
+                if base + end == info[1] - 1 {
+                    (mut line.head).reset()
+                    line.length = 0
+                } else if line.length == 0 {
                     bad = !log_record(
                         chunk,
                         p,
@@ -419,6 +424,7 @@ fn checked_reflog(
                 p = end + 1
             }
             if bad { break }
+            base += chunk.len
         }
     }
     // A malformed record, or one without its LF, refuses as stashlog.parse's do.
