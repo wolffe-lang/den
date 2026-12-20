@@ -246,7 +246,8 @@ fn entry(mut w: Walk, buf: List[byte], p: int, base: int, limit: int, mut ids: L
     }
     // Bytes from the entry's start up to p + w.scanned hold no NUL past q.
     let from = if p + w.scanned > q then p + w.scanned else q
-    let stop = bytes_find(buf, 0 as byte, from) else -1
+    var stop = -1
+    if from < limit { stop = bytes_find(buf, 0 as byte, from) else -1 }
     if stop < from || stop >= limit {
         if limit - p >= left { return -2 }
         w.scanned = limit - p
