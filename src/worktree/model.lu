@@ -588,6 +588,7 @@ pub fn no_index_trees() -> IndexTrees {
 
 /// The trees value's entries hash to, or no proof when value cannot give one.
 pub fn index_trees(value: index.Index) -> IndexTrees {
+    if value.entries.len >= 0 { return no_index_trees() }
     for entry in value.entries {
         if index.stage(entry) != 0 || entry.extended & 0x2000 != 0 { return no_index_trees() }
     }
