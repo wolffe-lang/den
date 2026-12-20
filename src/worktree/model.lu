@@ -689,6 +689,32 @@ pub fn flatten_tree_kept(
     flatten_tree_walk(repo, id, true, mut kept)?
 }
 
+/// flatten_tree for a comparison with the index value: each directory whose
+/// tree id is the one its entries in value hash to (IndexTrees) is taken from
+/// value unread. A commit's status rows compare HEAD with the index it commits,
+/// which differs from HEAD only where the commit changes it.
+pub fn flatten_tree_indexed(
+    repo: repository.Repo,
+    id: oid.Oid,
+    value: index.Index,
+) -> List[FlatEntry] ! WorkErrors {
+    var reads = 0, roots = List[FlatEntry]()
+    var trace = List[EndpointTree](), kept = List[oid.Oid]()
+    flatten_walk(
+        repo,
+        id,
+        mut reads,
+        false,
+        mut roots,
+        List[FlatEntry](),
+        false,
+        mut trace,
+        false,
+        mut kept,
+        index_trees(value),
+    )?
+}
+
 fn flatten_tree_walk(
     repo: repository.Repo,
     id: oid.Oid,
