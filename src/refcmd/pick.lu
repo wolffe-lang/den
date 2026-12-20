@@ -116,24 +116,20 @@ fn replay_plan_kept(
         subject = str_from_utf8(commit.subject(item.headers.message)?)?
     // Only the bodies that differ between HEAD, the commit and its parent are
     // read (mergetree.compared), as a merge reads them: every blob of all
-    // three trees was read, and kept, for each picked commit (den#145).
+    // three trees was read, and kept, for each picked commit (den#145). Nor
+    // is a tree read where the index's entries are proven to hold it
+    // (mergetree.compared_indexed): the directories all three share with
+    // HEAD's index are taken from it.
     var ids = [copy head, copy item.id]
     if item.parents.len == 1 { (mut ids).push(copy item.parents[0]) }
-    var reads = 0, common = 0
-    let trees = mergetree.compared_work_kept(
-        ctx.repo,
-        ids,
-        true,
-        mut reads,
-        false,
-        mut common,
-        mut inside,
-    )?
+    let value = worktree.read_index(ctx)?
+    var reads = 0
+    let trees = mergetree.compared_indexed(ctx.repo, ids, value, true, mut reads, mut inside)?
     let style = ctx.repo.config["merge.conflictstyle"] else "merge"
     if trees.len == 3 {
         return mergetree.plan_with_policy(
             ctx,
-            worktree.read_index(ctx)?,
+            value,
             trees[2],
             trees[0],
             trees[1],
@@ -145,7 +141,7 @@ fn replay_plan_kept(
     }
     mergetree.plan_with_policy(
         ctx,
-        worktree.read_index(ctx)?,
+        value,
         List[diff.File](),
         trees[0],
         trees[1],
