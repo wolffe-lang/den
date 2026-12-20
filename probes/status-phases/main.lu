@@ -115,9 +115,11 @@ fn fault_mark(label: str) {
 
 // faults: status --porcelain's scan and render, phase by phase: the calls
 // worktree.status_command and worktree.scan_status_ignoring_observed make, in
-// their order and with their arguments, a fault mark after each. The rendered
-// bytes go to stdout exactly as status writes them, so a caller can hold the
-// phases to status's own output.
+// their order and with their arguments, each phase in the region status gives
+// it, and a fault mark after each (the walk's region holds its attribute check,
+// so "attributes" follows "walk" at once). The rendered bytes go to stdout
+// exactly as status writes them, so a caller can hold the phases to status's own
+// output.
 fn faults(root: str) -> () ! worktree.WorkErrors {
     let ctx = worktree.discover(root)?
     fault_mark("start")
@@ -127,45 +129,35 @@ fn faults(root: str) -> () ! worktree.WorkErrors {
     let _ = worktree.optional_locks()?
     fault_mark("options")
     let include_untracked = options.untracked != "no"
-    let value = worktree.read_index(ctx)?
+    let value = worktree.status_index(ctx)?
     fault_mark("index")
     let current_head = worktree.head(ctx)?
     fault_mark("head")
     var entries = List[worktree.FlatEntry]()
     var same = false
     if current_head.commits.len == 1 {
-        entries = worktree.head_flat(ctx, value, current_head.commits[0], mut same)?
+        entries = worktree.status_tree(ctx, value, current_head.commits[0], mut same)?
     }
     fault_mark("tree")
     worktree.ensure_filters(ctx)?
     var ignores = ignore.cache()
-    var work = worktree.refresh_work()
     var warnings = List[str]()
     var observer = observe.disabled()
-    let walked = worktree.walk_submodules_observed(
+    let walked = worktree.status_walk(
         ctx,
         value,
         include_untracked,
-        [],
-        true,
         options.ignored,
         "",
-        false,
-        false,
-        worktree.index_time(ctx),
-        false,
-        false,
-        mut work,
         mut ignores,
         mut warnings,
         mut observer,
     )?
     fault_mark("walk")
-    worktree.supported_attributes(ctx, walked.files)?
     fault_mark("attributes")
     var row_lookups = worktree.no_lookups()
     var merge_counts = worktree.no_lookups()
-    let rows = worktree.status_rows(
+    let rows = worktree.status_compared(
         ctx,
         value,
         entries,
@@ -193,7 +185,16 @@ fn faults(root: str) -> () ! worktree.WorkErrors {
         validations: 0,
     }
     fault_mark("snapshot")
-    let bytes = worktree.render_status(snapshot, options)?
+    var failed = false
+    var bytes = List[byte]()
+    region rendering {
+        let rendered = worktree.render_status(snapshot, options) else |_| {
+            failed = true
+            List[byte]()
+        }
+        if !failed { bytes = copy rendered }
+    }
+    if failed { bytes = worktree.render_status(snapshot, options)? }
     fault_mark("render")
     var output = fs.stdout()
     fs.write_chunk(mut output, bytes)?
