@@ -643,7 +643,10 @@ pub fn received_index_observed(
     mut observer: observe.Observer,
 ) -> Indexed ! PackErrors {
     if r.fd < 0 { return Unsupported("pack receiver closed") }
-    fsync.descriptor(r.fd, "pack") else |_| { return Unsupported("pack write failed") }
+    // The ordered mode syncs every received pack here, kept or not; the packs
+    // mode syncs only a pack it keeps, in received_install (fsync.lu), so a
+    // fetch written as loose objects syncs nothing there, as Git's does not.
+    fsync.descriptor(r.fd, "ordered") else |_| { return Unsupported("pack write failed") }
     fs_close(r.fd) else |_| { return Unsupported("pack write failed") }
     r.fd = -1
     var t = empty_table()
@@ -786,6 +789,14 @@ pub fn received_install(ix: Indexed) -> str ! PackErrors {
         fs.remove(ix.path) else |_| {}
         fsync.dir(ix.dir, "pack") else |_| { return io }
         return name
+    }
+    if fsync.wanted("pack") && !fsync.wanted("ordered") {
+        var received = fs.open(ix.path) else |_| { return io }
+        fsync.file(mut received, "pack") else |_| {
+            fs.close(take received) else |_| {}
+            return io
+        }
+        fs.close(take received) else |_| { return io }
     }
     fs.move_file(ix.path, "{stem}.pack") else |_| { return io }
     var published = false
