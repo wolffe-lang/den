@@ -1,0 +1,138 @@
+//! The one place den issues a sync (fsync(2), or F_FULLFSYNC on macOS, and a
+//! directory's sync). core.fsync, as git-config(1) defines it, picks one of
+//! three modes:
+//!
+//! - "packs", the default: only the packs den writes are synced (their data,
+//!   their index files and objects/pack, and objects/ before a pack replaces
+//!   loose copies), as Git's default, committed,-loose-object, hardens only
+//!   packs. A power cut can lose recent work, or leave a ref naming an object
+//!   that never reached the disk, as with Git's default.
+//! - "none": nothing is synced.
+//! - "ordered": every sync of den's publication order (repository/durable.lu):
+//!   an object den names in a record is on disk, its name included, before
+//!   the record is written, and a command's records are on disk when it ends.
+//!
+//! A process takes the strictest mode of the repositories it opens, so it never
+//! syncs less than one of them asks for; before any is opened, it syncs all.
+
+use std.fs
+
+/// A file's sync failed (fs.sync's row).
+pub error FileErrors = {io}
+
+/// A directory's sync failed (fs.sync_dir's row).
+pub error DirErrors = {denied, invalid, io, not_found, unsupported}
+
+// The process environment holds the mode, as no other state outlives a call:
+// den.lu clears it when a process starts, and each repository den opens makes
+// it the stricter of the two. Read only here.
+fn variable() -> str { "DEN_FSYNC_MODE" }
+
+fn rank(mode: str) -> int {
+    match mode {
+        "none" => 0,
+        "packs" => 1,
+        _ => 2,
+    }
+}
+
+/// Forget any mode a parent process held: a process notes its own repositories.
+pub fn start() {
+    env_set(variable(), "") else |_| {}
+}
+
+/// The components one core.fsync word names (git-config(1)), or ["?"] for a
+/// word git-config(1) does not define.
+fn components(word: str) -> List[str] {
+    match word {
+        "loose-object" | "pack" | "pack-metadata" | "commit-graph" | "index" | "reference" =>
+            [copy word],
+        "objects" | "committed" => ["loose-object", "pack"],
+        "derived-metadata" => ["pack-metadata", "commit-graph"],
+        "added" => ["loose-object", "pack", "index"],
+        "all" => ["loose-object", "pack", "pack-metadata", "commit-graph", "index", "reference"],
+        _ => ["?"],
+    }
+}
+
+/// The mode a configuration asks for (later values already replaced earlier
+/// ones). core.fsync's set starts from the platform default (pack), or from
+/// nothing when it names none; a word with a leading - is removed and any
+/// other added; the empty string is the default. A word git-config(1) does not
+/// define selects ordered, as does core.fsyncObjectFiles=true: den never syncs
+/// less than was asked. core.fsyncMethod is not read.
+pub fn mode_of(values: Map[str, str]) -> str {
+    let legacy = (values["core.fsyncobjectfiles"] else "false").lower()
+    if legacy == "true" || legacy == "yes" || legacy == "on" || legacy == "1" {
+        return "ordered"
+    }
+    let value = values["core.fsync"] else |_| { return "packs" }
+    var removed = Map[str, bool](), added = Map[str, bool]()
+    var cleared = false
+    for raw in value.split(",") {
+        let word = raw.trim()
+        if word == "" { continue }
+        if word == "none" {
+            cleared = true
+            continue
+        }
+        let negative = word.starts_with("-")
+        let name = if negative then word[1..] else copy word
+        for component in components(name) {
+            if component == "?" { return "ordered" }
+            if negative { removed[component] = true } else { added[component] = true }
+        }
+    }
+    var set = Map[str, bool]()
+    if !cleared { set["pack"] = true }
+    for (component, _) in removed.pairs() { set[component] = false }
+    for (component, _) in added.pairs() { set[component] = true }
+    for name in ["loose-object", "index", "reference"] {
+        if set[name] else false { return "ordered" }
+    }
+    for name in ["pack", "pack-metadata", "commit-graph"] {
+        if set[name] else false { return "packs" }
+    }
+    "none"
+}
+
+/// A repository this process opened: the mode becomes the stricter of the one
+/// held and the one its configuration asks for.
+pub fn note(values: Map[str, str]) {
+    let asked = mode_of(values)
+    let held = env_get(variable()) else ""
+    if held != "" && rank(held) >= rank(asked) { return }
+    env_set(variable(), asked) else |_| {}
+}
+
+/// The mode this process holds: ordered until a repository is noted.
+pub fn mode() -> str {
+    let held = env_get(variable()) else ""
+    if held == "none" || held == "packs" { return held }
+    "ordered"
+}
+
+/// Whether a sync of this class is issued: "pack" (a pack den writes, its
+/// index files and their directories) or "ordered" (everything else).
+pub fn wanted(class: str) -> bool {
+    match mode() {
+        "none" => false,
+        "packs" => class == "pack",
+        _ => true,
+    }
+}
+
+/// fs.sync, when the mode wants this class.
+pub fn file(mut f: fs.File, class: str) -> () ! FileErrors {
+    if wanted(class) { fs.sync(mut f)? }
+}
+
+/// The same for a descriptor.
+pub fn descriptor(fd: int, class: str) -> () ! FileErrors {
+    if wanted(class) { fs_sync(fd)? }
+}
+
+/// fs.sync_dir, when the mode wants this class.
+pub fn dir(path: str, class: str) -> () ! DirErrors {
+    if wanted(class) { fs.sync_dir(path)? }
+}

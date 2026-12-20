@@ -1,4 +1,5 @@
 use std.fs
+use fsync
 use pack
 
 /// Validated administrative directory; worktrees/alternates are not yet supported.
@@ -83,6 +84,7 @@ pub fn read_bytes(path: str, cap: int) -> List[byte] ! RepoErrors {
 /// A repository value with no directory behind it, its packs unloaded: what
 /// a command uses when there is no repository to discover.
 pub fn detached(gitdir: str, config: Map[str, str]) -> Repo {
+    fsync.note(config)
     Repo { gitdir: copy gitdir, config: copy config, packs: pack.unloaded(gitdir) }
 }
 
@@ -104,6 +106,7 @@ pub fn open(gitdir: str) -> Repo ! RepoErrors {
             }
         }
     }
+    fsync.note(values)
     Repo { gitdir: absolute, config: values, packs: pack.unloaded(absolute) }
 }
 
@@ -215,8 +218,10 @@ pub fn init_with(path: str, bare: bool, branch: str, worktree: str) -> (Repo, bo
     for part in branch.split("/") {
         if part == "" || part.starts_with(".") || part.ends_with(".lock") { return invalid }
     }
+    // The repository's first files are synced as the configuration it starts
+    // from asks (core.fsync, fsync.lu).
     let globals = global_config()?
-    let _ = globals
+    fsync.note(globals)
     fs.create_dir_all(path)?
     var dir = if bare || worktree != "" then path else "{path}/.git"
     if fs.is_file(dir) { dir = gitfile(dir)? }
@@ -229,7 +234,7 @@ pub fn init_with(path: str, bare: bool, branch: str, worktree: str) -> (Repo, bo
     if !reinit {
         var head = fs.create_new_with_mode("{dir}/HEAD", 0o644)?
         fs.write(mut head, "ref: refs/heads/{branch}\n")?
-        fs.sync(mut head)?
+        fsync.file(mut head, "ordered")?
         fs.close(take head)?
         var config = fs.create_new_with_mode("{dir}/config", 0o644)?
         var tail = if bare then "\tbare = true\n" else "\tbare = false\n\tlogallrefupdates = true\n"
@@ -237,9 +242,9 @@ pub fn init_with(path: str, bare: bool, branch: str, worktree: str) -> (Repo, bo
             tail = "\tbare = false\n\tlogallrefupdates = true\n\tworktree = {worktree}\n"
         }
         fs.write(mut config, "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n{tail}")?
-        fs.sync(mut config)?
+        fsync.file(mut config, "ordered")?
         fs.close(take config)?
-        fs.sync_dir(dir)?
+        fsync.dir(dir, "ordered")?
     }
     (open(dir)?, reinit)
 }

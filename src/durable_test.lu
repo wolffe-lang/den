@@ -1,4 +1,5 @@
 use std.fs
+use fsync
 use object
 use oid
 use repository
@@ -9,9 +10,64 @@ fn fresh(path: str) -> repository.Repo ! repository.RepoErrors {
     repo
 }
 
+// core.fsync's words, as git-config(1) defines them, to den's three modes.
+fn modes() {
+    var empty = Map[str, str]()
+    assert(fsync.mode_of(empty) == "packs")
+    for (value, want) in [
+        ("", "packs"),
+        ("pack", "packs"),
+        ("committed,-loose-object", "packs"),
+        ("pack-metadata", "packs"),
+        ("none", "none"),
+        ("none,commit-graph", "packs"),
+        ("-pack", "none"),
+        ("all", "ordered"),
+        ("committed", "ordered"),
+        ("added", "ordered"),
+        ("objects", "ordered"),
+        ("reference", "ordered"),
+        ("none,index", "ordered"),
+        (" loose-object , pack ", "ordered"),
+        ("frobnicate", "ordered"),
+        ("pack,-frobnicate", "ordered"),
+    ] {
+        var values = Map[str, str]()
+        values["core.fsync"] = copy value
+        assert(fsync.mode_of(values) == want)
+    }
+    var legacy = Map[str, str]()
+    legacy["core.fsyncobjectfiles"] = "true"
+    assert(fsync.mode_of(legacy) == "ordered")
+    legacy["core.fsyncobjectfiles"] = "false"
+    assert(fsync.mode_of(legacy) == "packs")
+}
+
 fn main() -> int ! object.StoreErrors {
+    modes()
     fs.create_dir_all("target/durable-unit") else |_| {}
+    // No repository noted yet: every sync is issued.
+    fsync.start()
+    assert(fsync.mode() == "ordered")
+    // A repository with core.fsync unset: packs only, and a fence syncs
+    // nothing, so a refused data sync is never reached; its lookups still run.
+    let plain = fresh("target/durable-unit/plain.git")?
+    assert(fsync.mode() == "packs" && fsync.wanted("pack") && !fsync.wanted("ordered"))
+    let c = object.write_object(plain, "blob", "plain\n".bytes())?
+    repository.secure_injected(plain, [copy c], "data")?
+    let absent = oid.parse("sha1", "1234567890123456789012345678901234567890")?
+    var still = false
+    repository.secure(plain, [copy absent]) else |e| match e {
+        not_found => { still = true },
+        _ => {},
+    }
+    assert(still)
+    // core.fsync=all for this process: the strictest mode wins from here on.
+    env_set("GIT_CONFIG_COUNT", "1") else |_| {}
+    env_set("GIT_CONFIG_KEY_0", "core.fsync") else |_| {}
+    env_set("GIT_CONFIG_VALUE_0", "all") else |_| {}
     let repo = fresh("target/durable-unit/repo.git")?
+    assert(fsync.mode() == "ordered")
     let a = object.write_object(repo, "blob", "one\n".bytes())?
     let b = object.write_object(repo, "blob", "two\n".bytes())?
     // Loose objects, one named twice: each file and directory is synced once.

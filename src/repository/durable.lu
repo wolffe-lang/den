@@ -4,6 +4,7 @@
 // does the same for an object a command finds already stored or is given by
 // name, whose writer may not have finished, or never synced at all.
 use std.fs
+use fsync
 use oid
 use pack
 
@@ -59,7 +60,7 @@ pub fn secure_packs(
 /// objects/ synced, and nothing else: for a pack this command installed (its
 /// bytes, its name and objects/pack synced by the install).
 pub fn secure_root(gitdir: str) -> () ! RepoErrors {
-    fs.sync_dir("{gitdir}/objects")?
+    fsync.dir("{gitdir}/objects", "ordered")?
 }
 
 /// Make packs durably findable before a caller removes loose copies that only
@@ -68,11 +69,11 @@ pub fn secure_root(gitdir: str) -> () ! RepoErrors {
 /// packs' index paths.
 pub fn secure_pack_files(gitdir: str, idx_paths: List[str]) -> () ! RepoErrors {
     if idx_paths.len == 0 { return }
-    if sync_found_bytes() {
+    if sync_found_bytes() && fsync.wanted("pack") {
         for idx in idx_paths {
             for path in ["{idx[0..idx.len - 4]}.pack", copy idx] {
                 var file = fs.open(path)?
-                fs.sync(mut file) else |_| {
+                fsync.file(mut file, "pack") else |_| {
                     fs.close(take file) else |_| {}
                     return io
                 }
@@ -80,8 +81,8 @@ pub fn secure_pack_files(gitdir: str, idx_paths: List[str]) -> () ! RepoErrors {
             }
         }
     }
-    fs.sync_dir("{gitdir}/objects/pack")?
-    fs.sync_dir("{gitdir}/objects")?
+    fsync.dir("{gitdir}/objects/pack", "pack")?
+    fsync.dir("{gitdir}/objects", "pack")?
 }
 
 // One round over names: every lookup, then file syncs, directory syncs and
@@ -145,7 +146,9 @@ fn secure_round(
             (mut dirs).push(dir)
         }
     }
-    if sync_found_bytes() {
+    // In a mode that does not sync (fsync.lu) every lookup above is still made,
+    // so a missing object fails the same way, and nothing is opened or synced.
+    if sync_found_bytes() && fsync.wanted("ordered") {
         for path in files {
             if fail == "data" { return io }
             var file = fs.open(path) else |e| match e {
@@ -154,7 +157,7 @@ fn secure_round(
                 denied => { return denied },
                 io => { return io },
             }
-            fs.sync(mut file) else |_| {
+            fsync.file(mut file, "ordered") else |_| {
                 fs.close(take file) else |_| {}
                 return io
             }
@@ -163,7 +166,7 @@ fn secure_round(
     }
     for dir in dirs {
         if fail == "directory" { return io }
-        fs.sync_dir(dir) else |e| match e {
+        fsync.dir(dir, "ordered") else |e| match e {
             // A fan-out directory removed with its last object: that object is
             // found gone below and looked up again.
             not_found => {},
@@ -174,7 +177,7 @@ fn secure_round(
         }
     }
     if fail == "objects" { return io }
-    fs.sync_dir(objects)?
+    fsync.dir(objects, "ordered")?
     var gone = List[str]()
     for name in loose {
         if !fs.exists("{objects}/{name[0..2]}/{name[2..]}") { (mut gone).push(copy name) }

@@ -3,6 +3,7 @@
 use blame
 use commit
 use diff
+use fsync
 use history
 use notes
 use observe
@@ -45,6 +46,7 @@ fn compiler_provenance() -> str {
 }
 
 fn main() -> int {
+    fsync.start()
     var args = env_args()
     // git(1): --no-optional-locks before the command is GIT_OPTIONAL_LOCKS=0.
     while args.len > 0 && args[0] == "--no-optional-locks" {
