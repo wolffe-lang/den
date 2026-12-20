@@ -190,6 +190,22 @@ pub fn compared_work_kept(
     compared_leaves(repo, trees, bodies)?
 }
 
+/// compared_work_kept for a merge against the index value it holds: the trees
+/// of each directory that value's entries are proven to match are not read
+/// (worktree.flatten_compared_indexed); the lists and the bodies read are the
+/// ones the full walk gives, and the same trees are kept.
+pub fn compared_indexed(
+    repo: repository.Repo,
+    ids: List[oid.Oid],
+    value: index.Index,
+    bodies: bool,
+    mut reads: int,
+    mut kept: List[oid.Oid],
+) -> List[List[diff.File]] ! worktree.WorkErrors {
+    let trees = worktree.flatten_compared_indexed(repo, ids, value, mut reads, mut kept)?
+    compared_leaves(repo, trees, bodies)?
+}
+
 /// Read the bodies needed for already sorted endpoint leaves, preserving the
 /// same per-endpoint limits and contents as the full comparison.
 pub fn compared_leaves(
