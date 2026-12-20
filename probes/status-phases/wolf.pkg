@@ -3,7 +3,9 @@ pkg {
     edition: "1",
     capabilities: [env, fs],
     deps: {
+        ignore: {path: "../../src/ignore"},
         index: {path: "../../src/index"},
+        observe: {path: "../../src/observe"},
         worktree: {path: "../../src/worktree"},
     },
 }
