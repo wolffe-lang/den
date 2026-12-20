@@ -99,7 +99,11 @@ pub fn fsck_index(path: str) -> FsckIndex ! IndexErrors {
         out.state = 1
         return out
     }
-    if w.failed || !w.started || w.seen != w.count || carry.len != 0 || !extensions_sound(w, mut out.cached) {
+    if w.failed ||
+        !w.started ||
+        w.seen != w.count ||
+        carry.len != 0 ||
+        !extensions_sound(w, mut out.cached) {
         out.state = 2
     }
     out
