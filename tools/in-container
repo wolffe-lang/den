@@ -9,4 +9,8 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 engine=${DEN_ENGINE:-podman}
 image=$(python3 -I "$root/tools/oracle-image" --tag)
 python3 -I "$root/tools/oracle-image"
-exec "$engine" run --rm --cpuset-cpus "${DEN_CPUS:-12-15}" --ulimit core=0:0 -e DEN_IN_CONTAINER=1 -e LC_ALL=C -v "$root:/work/den:Z" -w /work/den "$image" "$@"
+# The fault row's bound rests on a recorded basis per host (tools/status-faults-test.py): a hosted CI
+# runner names itself; anywhere else the name is empty and the row takes the lower basis.
+host=
+if [ "${GITHUB_ACTIONS:-}" = true ]; then host=hosted; fi
+exec "$engine" run --rm --cpuset-cpus "${DEN_CPUS:-12-15}" --ulimit core=0:0 -e DEN_IN_CONTAINER=1 -e LC_ALL=C -e DEN_FAULT_HOST="$host" -v "$root:/work/den:Z" -w /work/den "$image" "$@"
