@@ -8,7 +8,7 @@ for tier in native release; do
     flag=
     if [ "$tier" = release ]; then flag=--release; fi
     mkdir -p "target/$tier"
-    for test in commit_format_test commit_test; do
+    for test in commit_format_test commit_test summary_paths_test; do
         "$WOLF" build $flag --deny-warnings "src/$test.lu" -o "target/$tier/$test"
         "target/$tier/$test"
     done

@@ -1,0 +1,34 @@
+//! member: false
+
+// A large unchanged index is not a large rename search. No blob lookup is
+// possible here: the empty context is intentional. Native and release only.
+use commit
+use oid
+use repository
+use worktree
+
+fn main() -> int ! commit.CommitErrors {
+    let ctx = worktree.Context {
+        repo: repository.detached("", Map[str, str]()),
+        root: "",
+        cwd: "",
+        prefix: "",
+    }
+    let id = oid.parse("sha1", "1111111111111111111111111111111111111111")?
+    var paths = List[worktree.FlatEntry]()
+    (mut paths).reserve(150000)
+    for n in [99999, 100000, 100001, 150000] {
+        for i in paths.len..n {
+            (mut paths).push(worktree.FlatEntry {
+                path: "f{1000000 + i}".bytes(),
+                mode: 0o100644,
+                id: copy id,
+            })
+        }
+        assert(paths.len == n)
+        commit.check_summary_policy(ctx, paths, paths)?
+        assert(commit.change_rows(ctx, paths, paths)?.len == 0)
+        print("PASS summary-unchanged-{n}")
+    }
+    0
+}
