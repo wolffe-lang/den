@@ -2185,9 +2185,9 @@ pub fn status_tree(
     kept
 }
 
-/// Status's walk and its attribute check in a region: the files, the
-/// directories, their counts, the ignore cache the rows read and the warnings
-/// are copied out; the rest of the walk's working set is freed with the region.
+/// Status's walk and its attribute check, in the caller's region: copying the
+/// walk's files and directories out of a region of its own costs more than the
+/// region saves.
 pub fn status_walk(
     ctx: Context,
     value: index.Index,
@@ -2198,45 +2198,17 @@ pub fn status_walk(
     mut warnings: List[str],
     mut observer: observe.Observer,
 ) -> Walk ! WorkErrors {
-    var failed = false
-    var kept = Walk { files: [], directories: [], lookups: no_lookups(), sorted: no_lookups() }
-    region walking {
-        var next_ignores = copy ignores
-        var next_warnings = copy warnings
-        let found = status_walked(
-            ctx,
-            value,
-            include_untracked,
-            show_ignored,
-            ignore_option,
-            mut next_ignores,
-            mut next_warnings,
-            mut observer,
-        ) else |_| {
-            failed = true
-            Walk { files: [], directories: [], lookups: no_lookups(), sorted: no_lookups() }
-        }
-        if !failed {
-            kept = copy found
-            ignores = copy next_ignores
-            warnings = copy next_warnings
-        }
-    }
-    if failed {
-        // The first attempt has already reported its progress.
-        var quiet = observe.disabled()
-        return status_walked(
-            ctx,
-            value,
-            include_untracked,
-            show_ignored,
-            ignore_option,
-            mut ignores,
-            mut warnings,
-            mut quiet,
-        )?
-    }
-    kept
+    let found = status_walked(
+        ctx,
+        value,
+        include_untracked,
+        show_ignored,
+        ignore_option,
+        mut ignores,
+        mut warnings,
+        mut observer,
+    )?
+    found
 }
 
 fn status_walked(
