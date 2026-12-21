@@ -57,6 +57,19 @@ def fixture(repo, storage, count=0, shape=''):
         held = b'blob', b'held'
         (repo / '.git/refs/tags/held').write_text(oid(held).hex() + '\n')
         base += [tree, leaf, commit(tree, b'disconnected\n'), held]
+    elif shape == 'shared':
+        left = b'tree', b'100644 x\0' + bytes([49])*20
+        right = b'tree', b'100644 y\0' + bytes([49])*20
+        tree = b'tree', b'40000 a\0' + oid(left) + b'40000 z\0' + oid(right)
+        root = commit(tree, b'shared\n')
+        base = [left, right, tree, root]
+    elif shape in ('reflog', 'ignore-log'):
+        tip = commit(base[1], b'old\n')
+        base.append(tip)
+        ident = root[1].split(b'committer ')[1].split(b'\n')[0]
+        log = repo/'.git/logs/refs/heads/main'
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_bytes(oid(tip).hex().encode()+b' '+oid(root).hex().encode()+b' '+ident+b'\tchanged\n')
     elif shape:
         targets = [bytes([49])*20, bytes([50])*20]
         if shape == 'repeated':
@@ -72,6 +85,8 @@ def fixture(repo, storage, count=0, shape=''):
             root = pair[-1]
     objects = base + [(b'blob', f'free {i}\n'.encode()) for i in range(count)]
     (repo / '.git/refs/heads/main').write_text(oid(root).hex() + '\n')
+    if shape == 'index':
+        GRAPH['git'](repo, 'update-index', '--add', '--cacheinfo', '100644', targets[0].hex(), 'f000000')
     directory = repo / '.git/objects'
     if storage in ('loose', 'both'):
         for obj in objects:
@@ -91,6 +106,8 @@ def exercise(repo, den, storage, count, shape='', quiet=False):
     fixture(repo, storage, count, shape)
     before = snapshot(repo)
     argv = ['fsck', '--full', '--no-progress'] + (['--no-dangling'] if quiet else [])
+    if shape == 'ignore-log':
+        argv.append('--no-reflogs')
     def bound():
         size = 512 << 20
         resource.setrlimit(resource.RLIMIT_AS, (size, size))
@@ -100,11 +117,11 @@ def exercise(repo, den, storage, count, shape='', quiet=False):
         require(snapshot(repo) == before, 'fsck changed repository contents or modes')
         return q.returncode, q.stdout, q.stderr
     code, output, errors = run(GIT)
-    expected_count = 0 if quiet else count + int(shape in ('dag', 'unreachable'))
+    expected_count = 0 if quiet else count + int(shape in ('dag', 'unreachable', 'ignore-log'))
     require(output.count(b'dangling ') == expected_count, ('wrong tip count', output[:300]))
-    missing = 1 if shape in ('repeated', 'wide') else 2 if shape == 'missing' else 0
+    missing = 1 if shape in ('repeated', 'wide', 'shared') else 2 if shape in ('missing', 'index') else 0
     require(code == (2 if missing else 0) and output.count(b'missing ') == missing and
-            output.count(b'broken link from ') == missing, (code, output[:300], errors[:300]))
+            output.count(b'broken link from ') == missing - int(shape == 'index'), (code, output[:300], errors[:300]))
     expect = code, canonical(output), errors
     got = run(den)
     require(got == expect, (expect[0], expect[1][:270], expect[2][:180], got[0], got[1][:270], got[2][:180]))
@@ -124,7 +141,11 @@ def main():
              ('fsck-tips-mixed', ('loose', 2, 'missing')),
              ('fsck-tips-mixed-hidden', ('both', 2, 'missing', True)),
              ('fsck-tips-repeated', ('loose', 0, 'repeated')),
-             ('fsck-tips-unreachable', ('packed', 2, 'unreachable'))]
+             ('fsck-tips-unreachable', ('packed', 2, 'unreachable')),
+             ('fsck-tips-shared', ('reverse', 1, 'shared')),
+             ('fsck-tips-index', ('packed', 2, 'index')),
+             ('fsck-tips-reflog', ('both', 1, 'reflog')),
+             ('fsck-tips-ignore-log', ('packed', 1, 'ignore-log'))]
     if os.uname().sysname == 'Linux':
         rows.append(('fsck-tips-wide', ('packed', 0, 'wide')))
     if opt.only:
