@@ -41,21 +41,32 @@ def files(repo, n, version):
 def fixture(parent, kind, n):
     source = parent / 'source'
     git(parent, 'init', '--template=', '-q', '-b', 'main', source)
-    if kind == 'lines':
+    if kind in ('added', 'pull-added'):
+        (source / 'anchor').write_bytes(b'base\n')
+    elif kind == 'lines':
         (source / 'file.txt').write_bytes(b'old\n' * 1000)
     else:
         files(source, n, 'old')
     git(source, 'add', '.')
     git(source, 'commit', '-qm', 'base')
-    if kind in ('pull', 'lines'):
+    if kind in ('pull', 'lines', 'pull-added'):
         seed = parent / 'seed'
         git(parent, 'clone', '--template=', '-q', source, seed)
         if kind == 'lines':
             (source / 'file.txt').write_bytes(b'new\n' * (n - 1000))
         else:
             files(source, n, 'new')
-        git(source, 'commit', '-qam', 'next')
+        git(source, 'add', '.')
+        git(source, 'commit', '-qm', 'next')
         args = ['pull', '--ff-only', 'origin', 'main']
+    elif kind in ('added', 'deleted'):
+        seed = source
+        if kind == 'added':
+            files(seed, n, 'new')
+            git(seed, 'add', '.')
+        else:
+            git(seed, 'rm', '-q', '-r', '--', '.')
+        args = ['commit', '-m', 'next']
     else:
         seed = source
         files(seed, n, 'new')
@@ -104,7 +115,11 @@ def parity(parent, den, kind, n):
         check(f'{n - 1000} insertions(+), 1000 deletions(-)'.encode() in results[0][1], 'line counts')
     else:
         check(f'{n} files changed'.encode() in results[0][1], 'summary missing')
-    if kind == 'pull':
+    if kind in ('added', 'pull-added'):
+        check(results[0][1].count(b' create mode ') == n, 'create summary truncated')
+    if kind == 'deleted':
+        check(results[0][1].count(b' delete mode ') == n, 'delete summary truncated')
+    if kind in ('pull', 'pull-added'):
         check(results[0][1].count(b'.txt |') == n, 'stat truncated')
 
 
@@ -128,6 +143,9 @@ def main():
     rows = [(f'summary-{kind}-{n}', (kind, n)) for kind in ('modified', 'pull')
             for n in (1999, 2000, 2001, 4096)]
     rows += [(f'summary-lines-{n}', ('lines', n)) for n in (1999, 2000, 2001, 16000)]
+    rows += [(f'summary-added-{n}', ('added', n)) for n in (1999, 2000, 2001, 3000, 5000)]
+    rows += [('summary-deleted-3000', ('deleted', 3000)),
+             ('summary-pull-added-2001', ('pull-added', 2001))]
     rows.append(('summary-bad-index-count', ()))
     if opt.only:
         rows = [row for row in rows if row[0] == opt.only]
