@@ -170,7 +170,7 @@ fn padded_headers() -> () ! pack.PackErrors {
         let bodies = pack.decode(data, []) else |_| { List[pack.Body]() }
         if width == 10 {
             assert(length == -2 && bodies.len == 0)
-            assert(refused(dir, data)? == "Unsupported(pack entry header)")
+            assert(refused(dir, data)? == "Unsupported(pack header width overflow)")
         } else {
             assert(length == data.len && bodies.len == 1 && same(bodies[0].data, "value".bytes()))
             let ix = received(dir, data)?

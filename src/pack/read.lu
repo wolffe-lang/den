@@ -174,7 +174,10 @@ fn entry_size(bytes: List[byte], start: int) -> (int, int) ! {truncated, invalid
 }
 
 fn object_header(bytes: List[byte]) -> (int, int) ! {Unsupported(str)} {
-    let (size, pos) = entry_size(bytes, 0) else |_| { return Unsupported("pack entry header") }
+    let (size, pos) = entry_size(bytes, 0) else |e| match e {
+        truncated => { return Unsupported("pack entry header") },
+        invalid => { return Unsupported("pack header width overflow") },
+    }
     if size > object_limit() {
         return Unsupported("limit: a pack object larger than 536870912 bytes")
     }

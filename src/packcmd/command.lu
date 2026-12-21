@@ -182,6 +182,11 @@ fn verify_pack(args: List[str]) -> int ! object.StoreErrors {
         }
         let result = pack.inspect("{stem}.idx") else |e| match e {
             Unsupported(message) => {
+                if message == "pack header width overflow" {
+                    eprint("fatal: object size too large for this platform")
+                    if verbose { print("{stem}.pack: bad") }
+                    return 1
+                }
                 let prefix = "pack entry header "
                 if !message.starts_with(prefix) { return Unsupported(message) }
                 eprint("error: bad object header")
