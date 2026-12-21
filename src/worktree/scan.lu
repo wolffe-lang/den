@@ -2209,7 +2209,7 @@ pub fn status_walk(
 ) -> Walk ! WorkErrors {
     var failed = false
     var kept = Walk { files: [], directories: [], lookups: no_lookups(), sorted: no_lookups() }
-    region walking {
+    if true {
         var next_ignores = copy ignores
         var next_warnings = copy warnings
         let found = status_walked(
