@@ -156,7 +156,6 @@ fn verify(fd: int, index: Index) -> int ! PackErrors {
     size - 20
 }
 
-// A read reconstructs at most three objects' worth along a chain.
 // A first nibble and at most eight seven-bit digits fit in sixty bits.
 // Git accepts redundant zero digits through byte nine. Separate the width
 // check from each caller's size budget and from an incomplete stream.
@@ -182,6 +181,7 @@ fn object_header(bytes: List[byte]) -> (int, int) ! {Unsupported(str)} {
     (size, pos)
 }
 
+// A read reconstructs at most three objects' worth along a chain.
 fn reconstruction_limit() -> int { 3 * object_limit() }
 
 /// A capped read's bound, named as the object store names it.

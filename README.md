@@ -928,7 +928,11 @@ identity checks. It holds one body per level of the current chain, in buffers
 it reuses. A pack it refuses is read again in physical order (in index order for
 installation), so the first fault named is the one named before.
 
-A read reads an entry's header in one read of at most 4 KiB, then its stream in
+An entry's type and size can occupy up to nine bytes, including redundant
+zero digits. A continuation into byte ten is malformed. The object-size
+guard applies to the decoded size, not the number of digits.
+
+A read takes an entry's header in one read of at most 4 KiB, then its stream in
 windows of at most a MiB, each inflated in its own region into one output list.
 Full verification (`verify-pack`, `fsck`) walks every entry, so its first read
 of each entry is 128 bytes instead, enough for the longest header; only that

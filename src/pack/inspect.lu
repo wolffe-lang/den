@@ -225,8 +225,8 @@ fn entry_link(fd: int, end: int, index: Index, offset: int, next: int) -> (int, 
 /// reaches (a delta cycle) is read last, as a root, and refused by name. Rows
 /// come back in offset order, as the scan's did. strict is inspection's form
 /// (verify-pack, fsck): its rows, and the checks only inspection made before the
-/// walk (each stream ends where the next entry starts; no entry header over
-/// the reader’s object limit). Validation before install (strict false) makes the checks it made.
+/// walk (each stream ends where the next entry starts). The same object
+/// size and header width checks apply before installation and on read.
 fn verify_walk(fd: int, end: int, mut index: Index, strict: bool) -> Inspection ! PackErrors {
     var ignored = members()
     project_walk(fd, end, mut index, strict, false, discard_body, mut ignored)?
