@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """A failing leaf owns its nonzero END; child output is retained, not trusted."""
+import difflib
 import os
 import json
 import tempfile
@@ -35,15 +36,46 @@ if commands[0] != ['python3', '-I', 'tools/gate-prune.py', '--preflight']:
     raise SystemExit(1)
 assert ['python3', '-I', 'tools/gate-prune-test.py'] in commands
 print('PASS runner-prune-preflight-first')
-position = 0
-for line in (root / 'tools/gate').read_text().splitlines():
-    if not line.startswith('tools/'):
-        continue
-    command = shlex.split(line)
-    try:
-        position = commands.index(command, position) + 1
-    except ValueError:
-        raise AssertionError('missing or reordered inherited leaf: ' + line)
+# Compare argv, not shell spelling. Include Python and environment-prefixed
+# leaves as well as tools/... commands. The recorder groups the negative
+# oracle probes in one leaf and expands the binary loop into one per tier.
+def inherited(lines):
+    negative = []
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith('#'):
+            continue
+        if line.startswith('if tools/oracle '):
+            negative.append(line)
+            if len(negative) == 1:
+                yield ('tools/gate-record', '--internal-oracle-negative')
+        elif line.startswith('if tools/env '):
+            assert line == 'if tools/env python3 -I tools/diffbinary-oracle.py --tier "$tier"; then', line
+            for tier in ('native', 'release'):
+                yield ('tools/gate-record', '--internal-binary-strict', tier)
+        elif line.startswith(('tools/', 'python3 ')) and not line.startswith('python3 -I - '):
+            yield tuple(shlex.split(line))
+        elif re.match(r'^[A-Z_][A-Z_0-9]*=\S+\s+', line) and not line.startswith('DEN_GIT=$('):
+            yield ('env', *shlex.split(line))
+    assert negative == ['if tools/oracle --filter rev-parse --strict; then',
+                        'if tools/oracle --filter no-such-case; then'], negative
+
+
+# Only these record-specific jobs are additional to the inherited sequence.
+extras = {'prune-preflight', 'prune-test', 'runner-test', 'local-gate-routing',
+          'collect-evidence', 'ssh-interop'}
+names = [line.split('\t', 1)[0] for line in listed.stdout.splitlines()]
+expected = list(inherited((root / 'tools/gate').read_text().splitlines()))
+actual = [tuple(command) for name, command in zip(names, commands) if name not in extras]
+if actual != expected:
+    for tag, a, b, c, d in difflib.SequenceMatcher(None, expected, actual, autojunk=False).get_opcodes():
+        if tag != 'equal':
+            for argv in expected[a:b]:
+                print('FAIL runner-inherited-order: ' + shlex.join(argv), flush=True)
+            for argv in actual[c:d]:
+                print('FAIL runner-unexpected-leaf: ' + shlex.join(argv), flush=True)
+    raise SystemExit(1)
+print('PASS runner-inherited-order', flush=True)
 assert ['python3', '-I', 'ci/local-gate-test.py'] in commands
 print('gate-record: all inherited literal commands and local CI routing proof are leaves')
 
@@ -51,6 +83,7 @@ print('gate-record: all inherited literal commands and local CI routing proof ar
 plan_run = subprocess.run([str(root / 'tools/gate-record'), '--plan'], cwd=root,
                           env=env, capture_output=True, text=True, check=True)
 plan = [json.loads(line) for line in plan_run.stdout.splitlines()]
+assert [(r['name'], r['argv']) for r in plan] == list(zip(names, commands)), 'list and plan disagree'
 position = next(i for i, row in enumerate(plan) if row['name'] == 'binary-reviewed')
 remaining = plan[position+1:]
 assert any('target/native/diffbinary-client' in row['inputs'] for row in remaining)
