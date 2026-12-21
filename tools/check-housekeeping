@@ -21,6 +21,7 @@ for tier in native release; do
     tools/env python3 -I tools/repack-identity-test.py --tier "$tier"
     tools/env python3 -I tools/repack-reuse-test.py --tier "$tier"
     tools/env python3 -I tools/validator-test.py --tier "$tier"
+    tools/env python3 -I tools/fsck-tips.py --den "target/$tier/den"
     tools/env python3 -I tools/housekeeping-recovery-test.py --tier "$tier"
     tools/env python3 -I tools/prune-seam-test.py --tier "$tier"
 done

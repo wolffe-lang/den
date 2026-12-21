@@ -1,5 +1,6 @@
-import argparse,base64,hashlib,json,os,pathlib,shutil,subprocess
+import argparse,base64,hashlib,json,os,pathlib,runpy,shutil,subprocess
 R=pathlib.Path(__file__).resolve().parent.parent
+canonical=runpy.run_path(str(R/'tools/fsck-tips.py'))['canonical']
 G=str(next((R/'target/oracle').glob('*/root/opt/git/bin/git')))
 assert hashlib.sha256(pathlib.Path(G).read_bytes()).hexdigest()=='c4848492938c4ebfffbefe1fbbaa68b9af90c86d1f6a20e76816c5ff37fcfa60'
 os.environ['GIT_EXEC_PATH']=str(pathlib.Path(G).parent.parent/'libexec/git-core')
@@ -26,12 +27,11 @@ try:
    commands.extend([['verify-pack',str(idx)],['verify-pack','-v',str(idx)]])
   for cmd in commands:
    g=call(G,p,cmd);d=call(D,p,cmd)
-   if cmd[0]=='fsck' and bytes.fromhex(g['stdout']).count(b'dangling ')>1:
-    refused.append({'fixture':p.name,'args':cmd,'git':g,'den':d})
-    assert d['status']==2 and b'fsck multiple dangling object order' in bytes.fromhex(d['stderr']) and d['state']==before
-    continue
    rows.append({'fixture':p.name,'args':cmd,'git':g,'den':d})
-   assert g==d,(p.name,cmd,g,d)
+   expected=g
+   if cmd[0]=='fsck' and bytes.fromhex(g['stdout']).count(b'dangling ')>1:
+    expected=dict(g,stdout=canonical(bytes.fromhex(g['stdout'])).hex())
+   assert expected==d,(p.name,cmd,g,d)
    assert d['state']==before,(p.name,cmd,'mutation')
   print('PACK COMMAND',p.name,len(commands),flush=True)
  p=root/'linear-ofs'
