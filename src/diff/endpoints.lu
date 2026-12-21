@@ -170,13 +170,22 @@ pub fn changes(
             b += 1
         }
     }
-    var sources = candidates(deleted, false)
-    if options.copies {
-        for candidate in candidates(modified, true) { (mut sources).push(copy candidate) }
+    // A one-sided change cannot yield a rename. Retained sources still
+    // participate when copy detection is on. Do not copy the added bodies
+    // into a candidate pool or charge that pool's budget for an empty search.
+    var sources = List[rename.Candidate](), pairs = List[rename.Pair]()
+    if added.len != 0 && (deleted.len != 0 || modified.len != 0) {
+        sources = candidates(deleted, false)
+        if options.copies {
+            for candidate in candidates(modified, true) { (mut sources).push(copy candidate) }
+        }
+        let targets = candidates(added, false)
+        pairs = rename.pair(sources, targets, rename.Options {
+            enabled: options.renames,
+            copies: options.copies,
+            threshold: options.threshold,
+        })?
     }
-    let targets = candidates(added, false)
-    let pairs = rename.pair(sources, targets, rename.
-        Options { enabled: options.renames, copies: options.copies, threshold: options.threshold })?
     var taken_old = List[int](), taken_new = List[int]()
     for pair in pairs {
         let source = copy sources[pair.source]

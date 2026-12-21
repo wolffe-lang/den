@@ -54,6 +54,7 @@ struct Change { old_at: int, new_at: int, rename: bool, score: int, dropped: boo
 // Only the similarity search has a candidate budget. A changed path
 // present on both sides contributes to neither pool.
 fn check_candidates(removed: int, added: int) -> () ! CommitErrors {
+    if removed == 0 || added == 0 { return }
     if removed > 2000 || added > 2000 {
         return Fatal("limit: more than 2000 rename candidates on one side of a change summary")
     }
@@ -111,7 +112,7 @@ fn changes(
         }
     }
     check_candidates(removed, added)?
-    if removed != 0 || added != 0 {
+    if removed != 0 && added != 0 {
         var sources = List[int](), destinations = List[int]()
         var left = List[rename.Candidate](), right = List[rename.Candidate]()
         for i in 0..out.len {
