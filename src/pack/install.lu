@@ -127,12 +127,28 @@ pub fn install_injected(gitdir: str, value: Encoded, fail: str) -> str ! PackErr
     pack_closed = true
     fs_close(idxfile.fd) else |_| { return io }
     idx_closed = true
-    publish_pair(dir, "{temporary}.pack", "{temporary}.idx", value.name, id.bytes, fail,
-        mut pack_owned, mut idx_owned)?
+    publish_pair(
+        dir,
+        "{temporary}.pack",
+        "{temporary}.idx",
+        value.name,
+        id.bytes,
+        fail,
+        mut pack_owned,
+        mut idx_owned,
+    )?
 }
 
-fn publish_pair(dir: str, pack_path: str, idx_path: str, name: str, sum: List[byte], fail: str,
-    mut pack_owned: bool, mut idx_owned: bool) -> str ! PackErrors {
+fn publish_pair(
+    dir: str,
+    pack_path: str,
+    idx_path: str,
+    name: str,
+    sum: List[byte],
+    fail: str,
+    mut pack_owned: bool,
+    mut idx_owned: bool,
+) -> str ! PackErrors {
     let stem = "{dir}/pack-{name}"
     validate_pair(pack_path, idx_path)?
     if fs.exists("{stem}.pack") && !fs.exists("{stem}.idx") {

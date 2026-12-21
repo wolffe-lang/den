@@ -31,7 +31,15 @@ pub fn file_reuse(mut f: FileWriter, reuse: Reuse) -> () ! PackErrors {
         defer fs_close(fd) else |_| {}
         while pos < reuse.plan.len && reuse.sources[reuse.plan[pos]] == source {
             let i = reuse.plan[pos], at = f.stream.offset
-            let (crc, length) = copy_entry(mut unused, fd, reuse.rows[i], moved, crcs[i], f.stream.fd, at)?
+            let (crc, length) = copy_entry(
+                mut unused,
+                fd,
+                reuse.rows[i],
+                moved,
+                crcs[i],
+                f.stream.fd,
+                at,
+            )?
             moved[reuse.rows[i].name] = at
             remember_entry(mut f.table, reuse.rows[i].name, at, crc)?
             f.stream.offset += length
@@ -61,7 +69,9 @@ pub fn file_install(gitdir: str, mut f: FileWriter) -> str ! PackErrors {
     var slots = List[int]()
     for i in 0..f.table.offsets.len { (mut slots).push(i) }
     let index = idx_bytes(f.table, order_by(f.table.names, slots), sum)
-    var idxfile = fs.create_new_with_mode(idx_path, 0o444) else |_| { return Unsupported("pack writer temporary") }
+    var idxfile = fs.create_new_with_mode(idx_path, 0o444) else |_| {
+        return Unsupported("pack writer temporary")
+    }
     var owned = true, closed = false, pack_owned = true
     defer {
         if !closed { fs_close(idxfile.fd) else |_| {} }

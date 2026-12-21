@@ -311,12 +311,21 @@ fn small_pair(repo: repository.Repo, names: List[str], mode: str) -> bool ! obje
     true
 }
 
-fn stream_names(repo: repository.Repo, names: List[str], copied: Map[str, int], mut file: pack.FileWriter) -> () ! object.StoreErrors {
+fn stream_names(
+    repo: repository.Repo,
+    names: List[str],
+    copied: Map[str, int],
+    mut file: pack.FileWriter,
+) -> () ! object.StoreErrors {
     var failure = PendingCheck { code: 0, message: "" }
     for name in names {
         if (copied[name] else -1) >= 0 { continue }
         region one {
-            let value = object.read_object(repo, oid.parse("sha1", name)?, pack.object_limit()) else |e| match e {
+            let value = object.read_object(
+                repo,
+                oid.parse("sha1", name)?,
+                pack.object_limit(),
+            ) else |e| match e {
                 invalid => { return invalid },
                 invalid_oid => { return invalid_oid },
                 unsupported_format => { return unsupported_format },
@@ -342,8 +351,16 @@ fn stream_names(repo: repository.Repo, names: List[str], copied: Map[str, int], 
                 ambiguous => { return ambiguous },
                 cross_device => { return cross_device },
             }
-            pack.file_add(mut file, pack.Body { kind: value.kind, data: value.data }, name) else |e| match e {
-                Unsupported(message) => { failure.message = copy message; failure.code = 1; break },
+            pack.file_add(
+                mut file,
+                pack.Body { kind: value.kind, data: value.data },
+                name,
+            ) else |e| match e {
+                Unsupported(message) => {
+                    failure.message = copy message
+                    failure.code = 1
+                    break
+                },
                 not_found => { return not_found },
                 denied => { return denied },
                 io => { return io },

@@ -95,16 +95,18 @@ pub fn reachable(repo: repository.Repo) -> List[str] ! object.StoreErrors {
                 ambiguous => { return ambiguous },
                 cross_device => { return cross_device },
             }
-            if wanted != "" && body.kind != wanted { return Unsupported("repack wrong-type link") }
-            expected[name] = copy body.kind
-            for child in links(body)? {
-                let prior = expected[child.name] else ""
-                if prior != "" {
-                    if child.kind != prior { wrong_type = true; break }
-                    continue
+            wrong_type = wanted != "" && body.kind != wanted
+            if !wrong_type {
+                expected[name] = copy body.kind
+                for child in links(body)? {
+                    let prior = expected[child.name] else ""
+                    if prior != "" {
+                        if child.kind != prior { wrong_type = true; break }
+                        continue
+                    }
+                    expected[copy child.name] = copy child.kind
+                    if !(roots[child.name] else false) { (mut out).push(copy child.name) }
                 }
-                expected[copy child.name] = copy child.kind
-                if !(roots[child.name] else false) { (mut out).push(copy child.name) }
             }
         }
         if wrong_type { return Unsupported("repack wrong-type link") }
@@ -211,8 +213,16 @@ pub fn prune_present(
                 // A fresh packed read bypasses loose precedence and rechecks CRC,
                 // both checksums and canonical identity immediately before removal.
                 region removing {
-                    let _ = pack.read_object(repo.gitdir, name, pack.object_limit()) else |e| match e {
-                        Unsupported(message) => { error_payload = copy message; failed = true; break },
+                    let _ = pack.read_object(
+                        repo.gitdir,
+                        name,
+                        pack.object_limit(),
+                    ) else |e| match e {
+                        Unsupported(message) => {
+                            error_payload = copy message
+                            failed = true
+                            break
+                        },
                         not_found => { return not_found },
                         denied => { return denied },
                         io => { return io },
