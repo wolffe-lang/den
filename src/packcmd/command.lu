@@ -243,31 +243,114 @@ fn pack_objects(args: List[str]) -> int ! object.StoreErrors {
         return Unsupported("pack-objects output base (requires objects/pack/pack)")
     }
     let _ = inventory(repo)?
-    var input = fs.stdin(), bytes = List[byte]()
-    loop {
-        let chunk = fs.read_chunk(mut input, 65536) else |e| match e {
-            eof => { break },
-            _ => { return io },
+    let names = input_names()?
+    var loaded = object.opened(repo)
+    defer { if !repo.packs.loaded { object.release_opened(mut loaded) } }
+    if names.len <= 10000 && small_pair(loaded, names, mode)? { return 0 }
+    var file = pack.file_begin(repo.gitdir, names.len, mode)?
+    defer pack.writer_discard(mut file.stream)
+    stream_names(loaded, names, Map[str, int](), mut file)?
+    print(pack.file_install(repo.gitdir, mut file)?)
+    0
+}
+
+// A name is forty hex bytes. Ignore the optional path after the space;
+// neither it nor a long unterminated token is accumulated.
+fn input_names() -> List[str] ! object.StoreErrors {
+    var input = fs.stdin(), token = List[byte](), path = false, done = false
+    var names = List[str](), seen = Map[str, bool]()
+    while !done {
+        region chunk {
+            let bytes = fs.read_chunk(mut input, 65536) else |e| match e {
+                eof => { done = true; [10 as byte] },
+                _ => { return io },
+            }
+            for b in bytes {
+                if b == 10 as byte {
+                    if token.len != 0 || path {
+                        let text = str_from_utf8(token) else |_| { return invalid_oid }
+                        let name = oid.hex(oid.parse("sha1", text)?)?
+                        if !(seen[name] else false) {
+                            seen[copy name] = true
+                            (mut names).push(copy name)
+                        }
+                    }
+                    (mut token).clear()
+                    path = false
+                } else if b == 32 as byte {
+                    path = true
+                } else if !path {
+                    if token.len == 40 { return invalid_oid }
+                    (mut token).push(b)
+                }
+            }
         }
-        if chunk.len == 0 { break }
-        if chunk.len > 1000000 - bytes.len { return Unsupported("pack-objects input limit") }
-        for b in chunk { (mut bytes).push(b) }
     }
-    let text = str_from_utf8(bytes) else |_| { return Unsupported("pack-objects input bytes") }
+    names
+}
+
+// Preserve the original byte representation within the old encoder budget.
+fn small_pair(repo: repository.Repo, names: List[str], mode: str) -> bool ! object.StoreErrors {
     var bodies = List[pack.Body](), total = 0
-    for line in text.split("\n") {
-        if line == "" { continue }
-        let fields = line.split(" ")
-        let id = oid.parse("sha1", fields[0])?
-        let value = object.read_object(repo, id, 16777216)?
-        if value.data.len > 134217728 - total { return Unsupported("pack writer payload limit") }
+    for name in names {
+        let value = object.read_object(repo, oid.parse("sha1", name)?, pack.object_limit())?
+        if value.data.len > 16777216 || value.data.len > 134217728 - total { return false }
         total += value.data.len
-        if bodies.len >= 10000 { return Unsupported("pack writer object count limit") }
         (mut bodies).push(pack.Body { kind: copy value.kind, data: copy value.data })
     }
-    let value = pack.encode(bodies, mode)?
+    let value = pack.encode(bodies, mode) else |e| match e {
+        Unsupported(message) => {
+            if message == "pack writer output limit" { return false }
+            return Unsupported(message)
+        },
+        not_found => { return not_found },
+        denied => { return denied },
+        io => { return io },
+    }
     print(pack.install(repo.gitdir, value)?)
-    0
+    true
+}
+
+fn stream_names(repo: repository.Repo, names: List[str], copied: Map[str, int], mut file: pack.FileWriter) -> () ! object.StoreErrors {
+    var failure = PendingCheck { code: 0, message: "" }
+    for name in names {
+        if (copied[name] else -1) >= 0 { continue }
+        region one {
+            let value = object.read_object(repo, oid.parse("sha1", name)?, pack.object_limit()) else |e| match e {
+                invalid => { return invalid },
+                invalid_oid => { return invalid_oid },
+                unsupported_format => { return unsupported_format },
+                bad_header => { return bad_header },
+                bad_size => { return bad_size },
+                bad_oid => { return bad_oid },
+                truncated => { return truncated },
+                dictionary => { return dictionary },
+                checksum => { return checksum },
+                limit => { return limit },
+                trailing => { return trailing },
+                unsupported_level => { return unsupported_level },
+                not_found => { return not_found },
+                denied => { return denied },
+                io => { return io },
+                exists => { return exists },
+                unsupported => { return unsupported },
+                Unsupported(message) => {
+                    failure.message = copy message
+                    failure.code = 1
+                    break
+                },
+                ambiguous => { return ambiguous },
+                cross_device => { return cross_device },
+            }
+            pack.file_add(mut file, pack.Body { kind: value.kind, data: value.data }, name) else |e| match e {
+                Unsupported(message) => { failure.message = copy message; failure.code = 1; break },
+                not_found => { return not_found },
+                denied => { return denied },
+                io => { return io },
+            }
+        }
+    }
+    pending_check(failure)?
 }
 
 /// Process edge: unsupported policy is explicit and never mutates the store.
