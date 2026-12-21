@@ -48,8 +48,11 @@ def test(repo, den, base, width):
             check(rc == 2 and b'limit: a pack object larger than 536870912 bytes' in err, (rc, err))
         elif width >= 10:
             g, d = run(GIT, repo, *args), run(den, repo, *args)
-            check(g[0] > 0 and b'bad object header' in g[2], g)
-            check(g == d, (g, d))
+            # The pinned Git 2.56.0 reports width overflow, not the older
+            # field Git's generic bad-header message and object name.
+            expected = (1, (str(payload) + ': bad\n').encode(),
+                        b'fatal: object size too large for this platform\n')
+            check(g == expected and d == g, (g, d))
         else:
             for command in [args, ['fsck', '--full']] + [['cat-file', '-p', name] for name in base.names]:
                 g, d = run(GIT, repo, *command), run(den, repo, *command)
