@@ -9,3 +9,5 @@ cd "$DEN_ROOT"
 . tools/lib-toolchain.sh
 python3 -I tools/module-deps.py
 "$WOLF" fmt --check src probes
+# Hosted witness: the normal gate does not invoke the recorder.
+python3 -I tools/gate-record-test.py
