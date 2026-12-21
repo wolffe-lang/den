@@ -2086,12 +2086,13 @@ pub fn scan_status_ignoring(
 }
 
 /// The result and failures of `scan_status_ignoring`, with caller-owned observation.
-/// Its phases each run in a region of their own and copy out only what later
-/// phases read: the index (status_index), HEAD's entries (status_tree), the walk
-/// with its attribute check (status_walk) and the rows (status_compared). A
-/// phase's working set is freed when it ends, so the next phase takes those pages
-/// again instead of new ones. A phase that fails runs once more outside a region,
-/// so its error survives the region.
+/// HEAD's entries (status_tree) and the rows (status_compared) each run in a
+/// region of their own and copy out only what later phases read; a region's
+/// working set is freed when it ends, so the next region takes those pages again
+/// instead of new ones. The index read (status_index) and the walk with its
+/// attribute check (status_walk) run in the caller's region: copying their
+/// results out of a region costs more than the region saves. A phase in a region
+/// that fails runs once more outside it, so its error survives the region.
 pub fn scan_status_ignoring_observed(
     ctx: Context,
     include_untracked: bool,
