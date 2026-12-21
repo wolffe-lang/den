@@ -147,6 +147,9 @@ fn stage_checked(
     var code = 0, payload = "", changed = false
     region staging {
         var candidate = copy value, sink = copy observer
+        // The callback is borrowed, never copied out. A notification changes
+        // only its fixed registers, even when staging returns an error.
+        defer { for i in 0..sink.state.len { observer.state[i] = sink.state[i] } }
         var options = worktree.add_options()
         options.update = true
         var warnings = List[str]()
@@ -204,7 +207,6 @@ fn stage_checked(
                 List[List[byte]]()
             },
         }
-        observer = copy sink
         if code == 0 {
             changed = !same_flat(preview, flat_index(candidate)?)
             if !changed { value = copy candidate }
