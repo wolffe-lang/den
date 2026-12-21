@@ -93,7 +93,7 @@ esac
 leaf prune-preflight python3 -I tools/gate-prune.py --preflight
 leaf prune-test python3 -I tools/gate-prune-test.py
 leaf runner-test python3 -I tools/gate-record-test.py
-leaf planner python3 -I ci/tiers-test.py
+leaf planner python3 ci/tiers-test.py
 leaf oracle-image python3 -I ci/oracle-image-test.py
 leaf oracle-inputs python3 -I ci/oracle-inputs-test.py
 leaf local-gate-routing python3 -I ci/local-gate-test.py
@@ -112,6 +112,7 @@ PY
     export DEN_GIT
 fi
 leaf format tools/check-fmt
+leaf check-sync python3 -I tools/check-sync
 leaf build tools/build --all
 leaf progress tools/check-progress
 leaf newest-wolf tools/check-newest-wolf
@@ -123,6 +124,7 @@ leaf stash tools/check-stash
 leaf revision tools/check-revision
 leaf history tools/check-history
 leaf refs tools/check-refs
+leaf durable tools/check-durable
 leaf merge tools/check-merge
 leaf replay tools/check-replay
 leaf diff-units tools/check-diff --units-only
