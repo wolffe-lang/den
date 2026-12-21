@@ -617,10 +617,16 @@ object bytes and sizes, never pack-byte identity or pack-hash stdout parity.
 
 Bounded `fsck [--full] [--no-dangling] [--no-reflogs] [--no-progress]` validates
 all loose/packed objects, parsed trees/headers/identities, typed graph links,
-HEAD/refs/index/reflog roots and zero/one dangling tip. Single-file commit-graph
-validation and bounded missing/corrupt/type/root diagnostics are now implemented
-below. Multiple-tip/missing-output ordering, multiple broken-link ordering,
-unmeasured diagnostic combinations, split/Bloom graphs, strict/configured fsck
+HEAD/refs/index/reflog roots and dangling tips. All links mark their target as
+used, even in unreachable subgraphs. When the inventory contains missing edges,
+a separate walk from the roots reports the first broken link to each reachable
+missing target. An index root already reported as missing has no source link.
+Den orders broken links by target name, then dangling and missing records by
+object name. `tools/fsck-tips.py` compares complete Git records in that order,
+including both lines of each broken link, without deduplicating them. Standard
+error, exit and repository state are compared directly. Single-file commit-graph
+validation and bounded missing/corrupt/type/root diagnostics are described
+below. Unmeasured diagnostic combinations, split/Bloom graphs, strict/configured fsck
 and alternate stores remain named. The main packed fsck and count-objects rows
 both require parity. Bitmaps, multi-pack-index, cruft packs,
 .keep policy and pack-objects thin/stdout or nondefault window/depth forms remain named.

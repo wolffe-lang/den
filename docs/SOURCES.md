@@ -78,7 +78,11 @@ The 52 initial observations (kept in the history at commit 3281f37) retain compl
 process outputs, status and before/after file/mode state. Further independent
 validator captures establish exact error text/exit bits; documentation did not
 supply an implementation or diagnostic-order algorithm. Multiple dangling order
-changed between loose, packed and duplicate storage and remains named. Prune
+changed between loose, packed and duplicate storage. For den#319, a field
+Git 2.50.1 run of `tools/fsck-tips.py` gave four different orders for the
+same 80 tips held loose, in one pack, in a reversed pack and both loose and
+packed. Only generated inputs and command output were used. Den orders by
+object name rather than guessing an undocumented traversal. Prune
 packed dry-run preserves directory enumeration order within each ascending hex
 prefix; two copied directories can differ physically, so read-only parity uses
 one shared immutable physical fixture rather than sorting either output.
@@ -118,8 +122,8 @@ Read versioned Git v2.56.0 documentation only, from
   recomputed and malformed/truncated/reordered/extra replies rejected.
 - `git-fsck.adoc`: Synopsis, Description, Options, Discussion, Extracted
   Diagnostics and Environment. Commit-graph validation, complex corruption
-  diagnostics and multiple dangling-tip ordering are explicitly unimplemented,
-  not inferred from undocumented hash-table iteration.
+  diagnostics and multiple dangling-tip ordering were outside this initial
+  scope. For current listing behavior see the housekeeping section above.
 - `git-repack.adoc`: Description, `-a`/`-A`/`-d`, keep/cruft and window/depth
   options; `git-gc.adoc`: Description, Options, Aggressive and Notes. These
   housekeeping and expiry policies remain named refusals; publication never

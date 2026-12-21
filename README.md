@@ -1065,8 +1065,12 @@ A refusal is not a completed check. `fsck` supports
 validate chunk framing, fanout, object names, parent edges, checksums and object
 database metadata, including corrected generations. Missing objects, corrupt
 loose headers/hash paths, wrong tree types and invalid roots have measured
-bounded diagnostics. Multiple dangling/missing output ordering, multiple broken
-links, malformed refs and unmeasured diagnostic combinations remain named;
+bounded diagnostics. `fsck --full` lists multiple dangling and missing objects
+in object-name order, after any two-line broken-link records ordered by target.
+Git can print the same objects in different orders depending on their storage.
+A dangling tip alone is not an error. A missing object breaks connectivity only
+when reachable; `--no-dangling` does not suppress missing-object errors.
+Malformed refs and unmeasured diagnostic combinations remain named;
 split/Bloom graphs and strict/configured checks are also refused. The main packed
 fsck fixture now requires exact parity. No M4 completion is claimed.
 
