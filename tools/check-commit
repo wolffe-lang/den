@@ -28,6 +28,9 @@ for tier in native release; do
     # (tools/zone-test.py, den#84).
     tools/env python3 -I tools/zone-test.py --tier "$tier"
 done
+if [ "$(uname -s)" = Linux ]; then
+    tools/env python3 -I tools/summary-paths.py
+fi
 for test in commit_format_test commit_test; do
     "$WOLF" conform-run "src/$test.lu" --checked --json > "target/$test-checked.json"
     cat "target/$test-checked.json"
