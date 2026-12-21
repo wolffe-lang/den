@@ -49,7 +49,7 @@ def test(repo, den, base, width):
         elif width >= 10:
             g, d = run(GIT, repo, *args), run(den, repo, *args)
             check(g[0] > 0 and b'bad object header' in g[2], g)
-            check(d[0] > 0 and b'pack entry header' in d[2] and b'limit:' not in d[2], (g, d))
+            check(g == d, (g, d))
         else:
             for command in [args, ['fsck', '--full']] + [['cat-file', '-p', name] for name in base.names]:
                 g, d = run(GIT, repo, *command), run(den, repo, *command)
