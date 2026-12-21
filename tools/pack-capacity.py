@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
+import random
 import resource
 import runpy
 import shutil
@@ -34,10 +35,11 @@ def git(repo, *args):
     return out
 
 
-def blob_graph(lengths):
+def blob_graph(lengths, noisy=False):
     def oid(kind, body):
         return GRAPH['sha'](GRAPH['canonical'](kind, body))
-    objects = [(b'blob', i.to_bytes(4, 'big') + bytes(n - 4)) for i, n in enumerate(lengths)]
+    fill = random.Random(241).randbytes if noisy else bytes
+    objects = [(b'blob', i.to_bytes(4, 'big') + fill(n - 4)) for i, n in enumerate(lengths)]
     tree = b''.join(b'100644 f%04d\0' % i + oid(k, v) for i, (k, v) in enumerate(objects))
     commit = GRAPH['graph'](3)[0][-1][1]
     commit = b'tree ' + oid(b'tree', tree).hex().encode() + commit[45:]
@@ -56,7 +58,7 @@ def prepare(repo, shape, n):
     else:
         overhead = sum(len(v) for _, v in blob_graph([4]*12)[-2:])
         size, extra = divmod(n - overhead, 12)
-        objects = blob_graph([size + (i < extra) for i in range(12)])
+        objects = blob_graph([size + (i < extra) for i in range(12)], shape == 'output')
         check(sum(len(v) for _, v in objects) == n, 'aggregate mismatch')
     folder = repo / '.git/objects/pack'
     for group in (objects[:-1], objects[-1:]):
@@ -106,6 +108,8 @@ def exercise(parent, den, op, shape, n):
             indexes = list(folder.glob('*.idx'))
             check(len(indexes) == len(list(folder.glob('*.pack'))) == 1, list(folder.iterdir()))
             git(arm, 'verify-pack', indexes[0])
+            if shape == 'output':
+                check(indexes[0].with_suffix('.pack').stat().st_size > 128*M, 'output guard not exercised')
         check(state(arm) == before, name + ' changed object inventory or refs')
         results.append((rc, out, err))
     check(results[0] == results[1], results)
@@ -134,6 +138,8 @@ def main():
                                  ('payload', (128*M - 1, 128*M, 128*M + 1, 160*M)))
             for n in sizes for op in (('repack',) if shape == 'links' else ('repack', 'writer')
                                       if shape == 'many' else ('fsck', 'repack', 'writer'))]
+    for op in ('writer', 'repack'):
+        rows.append((op + '-output-over', (op, 'output', 144*M)))
     rows.append(('writer-invalid-token', ()))
     if opt.only:
         rows = [row for row in rows if row[0] == opt.only]
