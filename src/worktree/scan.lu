@@ -2209,7 +2209,8 @@ pub fn status_walk(
         mut warnings,
         mut observer,
     )?
-    found
+    let again = copy found
+    again
 }
 
 fn status_walked(
