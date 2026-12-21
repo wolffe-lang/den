@@ -148,7 +148,39 @@ fn units() -> () ! pack.PackErrors {
     assert(same(out, target) && declared == target.len)
 }
 
+// The three receive paths must agree on width, including at a chunk boundary.
+fn padded_headers() -> () ! pack.PackErrors {
+    let dir = fresh("width")?
+    let encoded = pack.encode([pack.Body { kind: "blob", data: "value".bytes() }], "none")?
+    for width in 5..11 {
+        var data = part(encoded.data, 0, 12)
+        (mut data).push(181 as byte)
+        for _ in 2..width { (mut data).push(128 as byte) }
+        var scan = pack.scan_begin()
+        if width < 10 {
+            let partial = pack.scan_more(mut scan, data) else |_| { return Unsupported("partial header") }
+            assert(partial == -1)
+        }
+        (mut data).push(0 as byte)
+        for b in part(encoded.data, 13, encoded.data.len - 20) { (mut data).push(b) }
+        for b in hash.sum1(data) { (mut data).push(b) }
+        let length = pack.scan_more(mut scan, data) else |_| { -2 }
+        let bodies = pack.decode(data, []) else |_| { List[pack.Body]() }
+        if width == 10 {
+            assert(length == -2 && bodies.len == 0)
+            assert(refused(dir, data)? == "Unsupported(pack entry header)")
+        } else {
+            assert(length == data.len && bodies.len == 1 && same(bodies[0].data, "value".bytes()))
+            let ix = received(dir, data)?
+            assert(pack.received_count(ix) == 1)
+            pack.received_discard(ix)
+        }
+    }
+    fs.remove_dir_all(dir) else |_| { return io }
+}
+
 fn ingest() -> () ! pack.PackErrors {
+    padded_headers()?
     var bodies = List[pack.Body]()
     var text = ""
     for i in 0..30 {
