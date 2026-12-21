@@ -587,6 +587,113 @@ fn wrong_link(
     }
 }
 
+// Incoming links determine which objects are tips, even outside the roots.
+// Missing objects, however, only break connectivity when reachable. Walk
+// from the roots only if the inventory actually encountered an absent target.
+// Bit 8 marks an enqueued source, independently of its incoming/root bits.
+fn reachable_gaps(
+    items: pack.Members,
+    mut state: Connectivity,
+    mut missing: Map[str, str],
+    mut broken: Map[str, int],
+) -> () ! object.StoreErrors {
+    var pending = List[int](), reported = Map[int, int]()
+    for slot in items.logical {
+        if state.flags[slot] as int & 2 != 0 && pack.member_span(items, slot) >= 0 {
+            mark_used(mut state, slot, 8)
+            (mut pending).push(slot)
+        }
+    }
+    while pending.len > 0 {
+        let source = (mut pending).pop() else { return invalid }
+        let span = pack.member_span(items, source)
+        for edge in items.spans[span].first..items.spans[span].end {
+            let target = items.targets[edge]
+            if pack.member_kind(items, target) != 0 {
+                if state.flags[target] as int & 8 == 0 && pack.member_span(items, target) >= 0 {
+                    mark_used(mut state, target, 8)
+                    (mut pending).push(target)
+                }
+                continue
+            }
+            // Git reports one link for the first discovery of a target.
+            // A missing index root is already reported without a source.
+            let expected = items.expected[edge] as int
+            let prior = reported[target] else 0
+            if prior != 0 && prior != expected {
+                return Unsupported("fsck conflicting missing types")
+            }
+            if prior != 0 || state.flags[target] as int & 2 != 0 { continue }
+            reported[target] = expected
+            let name = pack.member_name(items, target)
+            missing[name] = type_text(expected)
+            broken[name] = source
+        }
+    }
+}
+
+// Git's listing order changes with physical storage. Use the object name
+// for a stable presentation across loose, packed and duplicate copies.
+struct Finding { name: str, kind: str, missing: bool }
+
+fn findings(
+    items: pack.Members,
+    tips: List[int],
+    missing: Map[str, str],
+    broken: Map[str, int],
+) -> () ! object.StoreErrors {
+    if missing.len == 0 && tips.len <= 1 {
+        if tips.len == 1 {
+            let slot = tips[0]
+            print(
+                "dangling {type_text(pack.member_kind(items, slot))} {pack.member_name(items, slot)}",
+            )
+        }
+        return
+    }
+    var rows = List[Finding]()
+    (mut rows).reserve(tips.len + missing.len)
+    for slot in tips {
+        let name = pack.member_name(items, slot)
+        (mut rows).push(Finding {
+            name: name,
+            kind: type_text(pack.member_kind(items, slot)),
+            missing: false,
+        })
+    }
+    for (name, kind) in missing.pairs() {
+        (mut rows).push(Finding { name: copy name, kind: copy kind, missing: true })
+    }
+    (mut rows).sort_by(fn(a: Finding, b: Finding) { a.name < b.name })
+    // Preserve each two-line link as a unit, before the one-line facts.
+    if broken.len > 0 {
+        for row in rows {
+            let source = broken[row.name] else -1
+            if source < 0 { continue }
+            region link {
+                var from_kind = type_text(pack.member_kind(items, source)), to_kind = row.kind
+                while from_kind.len < 7 { from_kind = " {from_kind}" }
+                while to_kind.len < 7 { to_kind = " {to_kind}" }
+                print(
+                    "broken link from {from_kind} {pack.member_name(items, source)}\n              to {to_kind} {row.name}",
+                )
+            }
+        }
+    }
+    var buffer = List[byte]()
+    for row in rows {
+        region line {
+            let label = if row.missing then "missing" else "dangling"
+            for b in "{label} {row.kind} {row.name}\n".bytes() { (mut buffer).push(b) }
+        }
+        if buffer.len >= 65536 {
+            fs_write_chunk(1, buffer) else |_| { return io }
+            (mut buffer).reset()
+        }
+    }
+    if buffer.len > 0 { fs_write_chunk(1, buffer) else |_| { return io } }
+}
+
 fn fsck(args: List[str]) -> int ! object.StoreErrors {
     var dangling = true, logs = true
     for arg in args[1..] {
@@ -607,7 +714,11 @@ fn fsck(args: List[str]) -> int ! object.StoreErrors {
     let check_graph = (repo.config["core.commitgraph"] else "true") != "false"
     let split = check_graph && fs.exists("{repo.gitdir}/objects/info/commit-graphs")
     var items = checked_store(repo, split)?
-    var messages = List[str](), broken = List[str](), missing = Map[str, str](), status = 0
+    var messages = List[str](),
+        broken = Map[str, int](),
+        missing = Map[str, str](),
+        status = 0,
+        gaps = false
     for i in 0..items.logical.len {
         let slot = items.logical[i]
         if i < items.loose && !loose_fact(repo, slot, mut items)? {
@@ -628,12 +739,7 @@ fn fsck(args: List[str]) -> int ! object.StoreErrors {
             let target = items.targets[edge], expected = items.expected[edge] as int
             let actual = pack.member_kind(items, target)
             if actual == 0 {
-                let name = pack.member_name(items, target), kind = type_text(expected)
-                if (missing[name] else kind) != kind {
-                    return Unsupported("fsck conflicting missing types")
-                }
-                missing[name] = copy kind
-                status |= 2
+                gaps = true
             } else if actual != expected {
                 wrong_link(items, source, edge, mut state, mut messages)?
                 status |= 1
@@ -735,26 +841,9 @@ fn fsck(args: List[str]) -> int ! object.StoreErrors {
             add_root(mut state, slot)
         }
     }
-    if missing.len > 0 {
-        for source in items.logical {
-            let span = pack.member_span(items, source)
-            if span < 0 { continue }
-            for edge in items.spans[span].first..items.spans[span].end {
-                let target = items.targets[edge]
-                if pack.member_kind(items, target) != 0 || state.flags[target] as int & 2 != 0 {
-                    continue
-                }
-                var source_kind = type_text(pack.member_kind(items, source))
-                var target_kind = type_text(items.expected[edge] as int)
-                while source_kind.len < 7 { source_kind = " {source_kind}" }
-                while target_kind.len < 7 { target_kind = " {target_kind}" }
-                let from_name = pack.member_name(items, source),
-                    to_name = pack.member_name(items, target)
-                (mut broken).push(
-                    "broken link from {source_kind} {from_name}\n              to {target_kind} {to_name}",
-                )
-            }
-        }
+    if gaps {
+        reachable_gaps(items, mut state, mut missing, mut broken)?
+        if missing.len > 0 { status |= 2 }
     }
     var tips = List[int]()
     if dangling {
@@ -763,14 +852,7 @@ fn fsck(args: List[str]) -> int ! object.StoreErrors {
                 (mut tips).push(slot)
             }
         }
-        // Git's hash-table iteration is not sorted OID order. Until measured,
-        // refuse multiple-tip display rather than inventing porcelain parity.
-        if tips.len > 1 { return Unsupported("fsck multiple dangling object order") }
     }
-    if tips.len + missing.len > 1 {
-        return Unsupported("fsck multiple dangling or missing object order")
-    }
-    if broken.len > 1 { return Unsupported("fsck multiple broken-link order") }
     if items.identities.len > 0 {
         if messages.len > 0 {
             return Unsupported("fsck identity diagnostics beside other diagnostics")
@@ -780,12 +862,7 @@ fn fsck(args: List[str]) -> int ! object.StoreErrors {
     }
     for message in messages { eprint(message) }
     if default_references == 0 { eprint("notice: No default references") }
-    for line in broken { print(line) }
-    for (name, kind) in missing.pairs() { print("missing {kind} {name}") }
-    for slot in tips {
-        let kind = type_text(pack.member_kind(items, slot))
-        print("dangling {kind} {pack.member_name(items, slot)}")
-    }
+    findings(items, tips, missing, broken)?
     if check_graph && fs.exists("{repo.gitdir}/objects/info/commit-graph") {
         let bytes = repository.read_bytes("{repo.gitdir}/objects/info/commit-graph", 16777216)?
         return status | verify_commit_graph(bytes, items)?
