@@ -566,7 +566,10 @@ Git's `--minimal` counts, and Git's default ones wherever its default diff is
 minimal. Changing the contents of more than 2,000 files does not exhaust a
 rename budget. Pull and merge already count their changes in the stat; the
 following detail pass skips paths with unchanged names and modes. Rename
-pools are limited to 2,000 candidates per side. Exceeding a
+pools are limited to 2,000 candidates per side when both sides exist.
+A commit or pull that only adds or only removes paths has no rename search.
+For more than 2,000 edits, commit streams its detail lines after publication
+from metadata it checked beforehand. Exceeding a
 bound returns a named failure, never an approximate result presented as exact.
 
 A bound that fetch, pull, clone, merge or checkout reaches is a fatal error that

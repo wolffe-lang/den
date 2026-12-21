@@ -1436,7 +1436,11 @@ including content changes that the stat has already counted. Quiet
 commit skips display work. Nonquiet summaries count actual OID differences,
 even when a hash collision yields a 100-percent content score. The pairer is
 bounded at 2,000 candidates per side and body scoring at 1,000,000,000 bytes per
-file. A summary counts each pair with `difftext.counts`, in a region of its own.
+file. Without a source or destination there is no search; changed retained
+sources still count for copy detection. A summary counts each pair with
+`difftext.counts`, in a region of its own. The command checks the modes and
+retains edit positions for wide summaries, then emits detail rows in roughly
+64 KiB chunks after publication. The library APIs still return owned bytes.
 
 History (den#17) should reuse lossless object headers, `head`, `flatten_tree`, owned rows and
 the new pure diff consumer API below. `diff.collect`/`render` never refresh the
