@@ -1429,7 +1429,10 @@ sources when copies are requested. Unique-basename preselection, four best
 candidates per destination, stable slot ties and rename-before-copy assignment
 are independently measured. No source/destination index is an absence sentinel.
 
-Commit's metadata-only preview does not require unpublished `-a` blobs. Quiet
+Commit's metadata-only preview counts unmatched paths, not modifications,
+without retaining a second edit list or reading unpublished `-a` blobs.
+The detail-only pass after a pull or merge skips unchanged names and modes,
+including content changes that the stat has already counted. Quiet
 commit skips display work. Nonquiet summaries count actual OID differences,
 even when a hash collision yields a 100-percent content score. The pairer is
 bounded at 2,000 candidates per side and body scoring at 1,000,000,000 bytes per

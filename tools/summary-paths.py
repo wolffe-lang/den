@@ -41,13 +41,19 @@ def files(repo, n, version):
 def fixture(parent, kind, n):
     source = parent / 'source'
     git(parent, 'init', '--template=', '-q', '-b', 'main', source)
-    files(source, n, 'old')
+    if kind == 'lines':
+        (source / 'file.txt').write_bytes(b'old\n' * 1000)
+    else:
+        files(source, n, 'old')
     git(source, 'add', '.')
     git(source, 'commit', '-qm', 'base')
-    if kind == 'pull':
+    if kind in ('pull', 'lines'):
         seed = parent / 'seed'
         git(parent, 'clone', '--template=', '-q', source, seed)
-        files(source, n, 'new')
+        if kind == 'lines':
+            (source / 'file.txt').write_bytes(b'new\n' * (n - 1000))
+        else:
+            files(source, n, 'new')
         git(source, 'commit', '-qam', 'next')
         args = ['pull', '--ff-only', 'origin', 'main']
     else:
@@ -94,7 +100,10 @@ def parity(parent, den, kind, n):
         states.append(snapshot(repo))
         shutil.rmtree(repo)
     check(states[0] == states[1], 'different refs, commit, tree or index')
-    check(f'{n} files changed'.encode() in results[0][1], 'summary missing')
+    if kind == 'lines':
+        check(f'{n - 1000} insertions(+), 1000 deletions(-)'.encode() in results[0][1], 'line counts')
+    else:
+        check(f'{n} files changed'.encode() in results[0][1], 'summary missing')
     if kind == 'pull':
         check(results[0][1].count(b'.txt |') == n, 'stat truncated')
 
@@ -118,6 +127,7 @@ def main():
     opt = parser.parse_args()
     rows = [(f'summary-{kind}-{n}', (kind, n)) for kind in ('modified', 'pull')
             for n in (1999, 2000, 2001, 4096)]
+    rows += [(f'summary-lines-{n}', ('lines', n)) for n in (1999, 2000, 2001, 16000)]
     rows.append(('summary-bad-index-count', ()))
     if opt.only:
         rows = [row for row in rows if row[0] == opt.only]

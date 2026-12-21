@@ -563,7 +563,10 @@ merge`); Git's have none. A stat's counts (`--stat`, `--numstat`,
 commit's summary) have no bound on differing lines: they are a minimal
 script's counts, found in space linear in the two bodies (den#105). They equal
 Git's `--minimal` counts, and Git's default ones wherever its default diff is
-minimal. Rename pools are limited to 2,000 candidates per side. Exceeding a
+minimal. Changing the contents of more than 2,000 files does not exhaust a
+rename budget. Pull and merge already count their changes in the stat; the
+following detail pass skips paths with unchanged names and modes. Rename
+pools are limited to 2,000 candidates per side. Exceeding a
 bound returns a named failure, never an approximate result presented as exact.
 
 A bound that fetch, pull, clone, merge or checkout reaches is a fatal error that
