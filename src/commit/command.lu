@@ -473,8 +473,10 @@ fn dispatch(
         return Unsupported("commit non-UTF-8 author under i18n.commitEncoding")
     }
     let staged = flat_index(tx.value)?
-    var change_text = List[byte]()
-    if !value.quiet && parents.len < 2 { change_text = change_summary(ctx, baseline, staged)? }
+    var change_text = List[byte](), pending = detail_plan(true)
+    if !value.quiet && parents.len < 2 {
+        change_text = summary_with(ctx, baseline, staged, true, mut pending)?
+    }
     let bytes = object.build_commit(
         trees.root,
         parents,
@@ -536,7 +538,10 @@ fn dispatch(
         if !fast_revert { refs.remove_auto_merge(ctx.repo)? }
     }
     if late != "" { return Fatal(late) }
-    if !value.quiet { output(summary)? }
+    if !value.quiet {
+        output(summary)?
+        if pending.edits.len > 0 { emit_details(pending, baseline, staged)? }
+    }
     0
 }
 

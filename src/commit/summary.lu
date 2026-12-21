@@ -261,7 +261,8 @@ pub fn change_summary(
     before: List[worktree.FlatEntry],
     after: List[worktree.FlatEntry],
 ) -> List[byte] ! CommitErrors {
-    summary_with(ctx, before, after, true)?
+    var pending = detail_plan(false)
+    summary_with(ctx, before, after, true, mut pending)?
 }
 
 /// The create/delete/mode/rename rows alone, as a merge prints them below its
@@ -271,7 +272,8 @@ pub fn change_rows(
     before: List[worktree.FlatEntry],
     after: List[worktree.FlatEntry],
 ) -> List[byte] ! CommitErrors {
-    summary_with(ctx, before, after, false)?
+    var pending = detail_plan(false)
+    summary_with(ctx, before, after, false, mut pending)?
 }
 
 // Resolve once per changed blob, sharing parsed directory rules and the
@@ -307,14 +309,87 @@ fn summary_diff_policies(
     out
 }
 
+// The command can emit a large summary after publication using already
+// validated metadata. Library callers still receive the entire result.
+struct DetailPlan { stream: bool, quote: bool, edits: List[Change] }
+
+fn detail_plan(stream: bool) -> DetailPlan {
+    DetailPlan { stream: stream, quote: false, edits: List[Change]() }
+}
+
+fn detail_row(
+    mut detail: List[byte],
+    before: List[worktree.FlatEntry],
+    after: List[worktree.FlatEntry],
+    change: Change,
+    quote: bool,
+) -> () ! {invalid_tree} {
+    if change.rename {
+        add_bytes(mut detail, " rename ".bytes())
+        let path = renamed_path(before[change.old_at].path, after[change.new_at].path)
+        add_bytes(mut detail, worktree.quote(path, quote, false))
+        add_bytes(mut detail, " ({change.score}%)\n".bytes())
+        if before[change.old_at].mode != after[change.new_at].mode {
+            // The rename already names the path; Git's following mode row
+            // has no pathname and must retain this order.
+            add_bytes(
+                mut detail,
+                " mode change {object.mode_text(before[change.old_at].mode)?} => {object.mode_text(after[change.new_at].mode)?}\n".
+                    bytes(),
+            )
+        }
+    } else if change.old_at < 0 {
+        add_bytes(
+            mut detail,
+            " create mode {object.mode_text(after[change.new_at].mode)?} ".bytes(),
+        )
+        add_bytes(mut detail, worktree.quote(after[change.new_at].path, quote, false))
+        (mut detail).push(10 as byte)
+    } else if change.new_at < 0 {
+        add_bytes(
+            mut detail,
+            " delete mode {object.mode_text(before[change.old_at].mode)?} ".bytes(),
+        )
+        add_bytes(mut detail, worktree.quote(before[change.old_at].path, quote, false))
+        (mut detail).push(10 as byte)
+    } else if before[change.old_at].mode != after[change.new_at].mode {
+        add_bytes(
+            mut detail,
+            " mode change {object.mode_text(before[change.old_at].mode)?} => {object.mode_text(after[change.new_at].mode)?} ".
+                bytes(),
+        )
+        add_bytes(mut detail, worktree.quote(after[change.new_at].path, quote, false))
+        (mut detail).push(10 as byte)
+    }
+}
+
+fn emit_details(
+    pending: DetailPlan,
+    before: List[worktree.FlatEntry],
+    after: List[worktree.FlatEntry],
+) -> () ! CommitErrors {
+    var buffer = List[byte]()
+    for change in pending.edits {
+        if change.dropped { continue }
+        region row { detail_row(mut buffer, before, after, change, pending.quote)? }
+        if buffer.len >= 65536 {
+            output(buffer)?
+            (mut buffer).reset()
+        }
+    }
+    if buffer.len > 0 { output(buffer)? }
+}
+
 fn summary_with(
     ctx: worktree.Context,
     before: List[worktree.FlatEntry],
     after: List[worktree.FlatEntry],
     counts: bool,
+    mut pending: DetailPlan,
 ) -> List[byte] ! CommitErrors {
     let edits = changes(ctx, before, after, counts)?
     if edits.len == 0 { return List[byte]() }
+    let stream = pending.stream && edits.len > 2000
     var reader = object.reader_batch(ctx.repo)
     defer object.release(mut reader)
     var files = 0, added = 0, deleted = 0
@@ -348,43 +423,17 @@ fn summary_with(
             added += count.added
             deleted += count.deleted
         }
-        if change.rename {
-            add_bytes(mut detail, " rename ".bytes())
-            let path = renamed_path(before[change.old_at].path, after[change.new_at].path)
-            add_bytes(mut detail, worktree.quote(path, quote, false))
-            add_bytes(mut detail, " ({change.score}%)\n".bytes())
-            if before[change.old_at].mode != after[change.new_at].mode {
-                // The rename already names the path; Git's following mode row
-                // has no pathname and must retain this order.
-                add_bytes(
-                    mut detail,
-                    " mode change {object.mode_text(before[change.old_at].mode)?} => {object.mode_text(after[change.new_at].mode)?}\n".
-                        bytes(),
-                )
-            }
-        } else if change.old_at < 0 {
-            add_bytes(
-                mut detail,
-                " create mode {object.mode_text(after[change.new_at].mode)?} ".bytes(),
-            )
-            add_bytes(mut detail, worktree.quote(after[change.new_at].path, quote, false))
-            (mut detail).push(10 as byte)
-        } else if change.new_at < 0 {
-            add_bytes(
-                mut detail,
-                " delete mode {object.mode_text(before[change.old_at].mode)?} ".bytes(),
-            )
-            add_bytes(mut detail, worktree.quote(before[change.old_at].path, quote, false))
-            (mut detail).push(10 as byte)
-        } else if before[change.old_at].mode != after[change.new_at].mode {
-            add_bytes(
-                mut detail,
-                " mode change {object.mode_text(before[change.old_at].mode)?} => {object.mode_text(after[change.new_at].mode)?} ".
-                    bytes(),
-            )
-            add_bytes(mut detail, worktree.quote(after[change.new_at].path, quote, false))
-            (mut detail).push(10 as byte)
+        if stream {
+            // Publication must not move ahead of a possible mode error.
+            if change.old_at >= 0 { let _ = object.mode_text(before[change.old_at].mode)? }
+            if change.new_at >= 0 { let _ = object.mode_text(after[change.new_at].mode)? }
+        } else {
+            region row { detail_row(mut detail, before, after, change, quote)? }
         }
+    }
+    if stream {
+        pending.quote = quote
+        pending.edits = edits
     }
     if files == 0 { return List[byte]() }
     if !counts { return detail }
