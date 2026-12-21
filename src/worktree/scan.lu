@@ -2150,20 +2150,11 @@ pub fn scan_status_ignoring_observed(
     }
 }
 
-/// Status's index read in a region: the parsed index is copied out, and the bytes
-/// it was parsed from are freed with the region.
+/// Status's index read, in the caller's region: copying the parsed index out of
+/// a region of its own costs more than the region saves.
 pub fn status_index(ctx: Context) -> index.Index ! WorkErrors {
-    var failed = false
-    var kept = index.Index { version: 2, entries: [], extensions: [] }
-    region reading {
-        let found = read_index(ctx) else |_| {
-            failed = true
-            index.Index { version: 2, entries: [], extensions: [] }
-        }
-        if !failed { kept = copy found }
-    }
-    if failed { return read_index(ctx)? }
-    kept
+    let found = read_index(ctx)?
+    found
 }
 
 /// Status's head_flat in a region: HEAD's entries are copied out, and the trees
