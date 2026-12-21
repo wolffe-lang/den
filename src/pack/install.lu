@@ -100,7 +100,6 @@ pub fn install_injected(gitdir: str, value: Encoded, fail: str) -> str ! PackErr
     }
     let dir = "{gitdir}/objects/pack"
     fs.create_dir_all(dir) else |_| { return io }
-    let stem = "{dir}/pack-{value.name}"
     let temporary = "{dir}/tmp_den_{value.name}"
     var packfile = fs.create_new_with_mode("{temporary}.pack", 0o444) else |e| {
         return Unsupported("pack writer temporary {e}")
@@ -128,34 +127,41 @@ pub fn install_injected(gitdir: str, value: Encoded, fail: str) -> str ! PackErr
     pack_closed = true
     fs_close(idxfile.fd) else |_| { return io }
     idx_closed = true
-    validate_pair("{temporary}.pack", "{temporary}.idx")?
+    publish_pair(dir, "{temporary}.pack", "{temporary}.idx", value.name, id.bytes, fail,
+        mut pack_owned, mut idx_owned)?
+}
+
+fn publish_pair(dir: str, pack_path: str, idx_path: str, name: str, sum: List[byte], fail: str,
+    mut pack_owned: bool, mut idx_owned: bool) -> str ! PackErrors {
+    let stem = "{dir}/pack-{name}"
+    validate_pair(pack_path, idx_path)?
     if fs.exists("{stem}.pack") && !fs.exists("{stem}.idx") {
         // Recover only this content-addressed publication. Verify the orphan
         // against the newly constructed index and unchanged reader before
         // publishing its missing companion; never remove a foreign temporary.
-        validate_pair("{stem}.pack", "{temporary}.idx")?
+        validate_pair("{stem}.pack", idx_path)?
         if fail == "idx-rename" { return io }
-        fs.move_file("{temporary}.idx", "{stem}.idx") else |_| { return io }
+        fs.move_file(idx_path, "{stem}.idx") else |_| { return io }
         idx_owned = false
         fsync.dir(dir, "pack") else |_| { return io }
-        return copy value.name
+        return copy name
     }
     if fs.exists("{stem}.pack") || fs.exists("{stem}.idx") {
         validate_pair("{stem}.pack", "{stem}.idx")?
         let existing = load_index("{stem}.idx")?
-        if !same(existing.pack_sum, id.bytes) { return Unsupported("pack writer existing name") }
-        return copy value.name
+        if !same(existing.pack_sum, sum) { return Unsupported("pack writer existing name") }
+        return copy name
     }
     if fail == "pack-rename" { return io }
-    fs.move_file("{temporary}.pack", "{stem}.pack") else |_| { return io }
+    fs.move_file(pack_path, "{stem}.pack") else |_| { return io }
     pack_owned = false
     var published = false
     defer { if !published { fs.remove("{stem}.pack") else |_| {} } }
     if fail == "idx-rename" { return io }
-    fs.move_file("{temporary}.idx", "{stem}.idx") else |_| { return io }
+    fs.move_file(idx_path, "{stem}.idx") else |_| { return io }
     idx_owned = false
     published = true
     if fail == "directory-sync" { return io }
     fsync.dir(dir, "pack") else |_| { return io }
-    copy value.name
+    copy name
 }

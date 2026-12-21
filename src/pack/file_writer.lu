@@ -1,0 +1,78 @@
+// Use the transport writer for a local pack that will not fit in the
+// small-pair encoder. Only the index, not the pack payload, stays in memory.
+use std.fs
+use fsync
+use oid
+
+/// A file writer and the compact index columns collected so far.
+pub struct FileWriter { stream: Writer, table: Table }
+
+/// Begin an exclusive file-backed pair. Discard it on every exit.
+pub fn file_begin(gitdir: str, count: int, mode: str) -> FileWriter ! PackErrors {
+    let stream = writer_begin("{gitdir}/objects/pack", count, mode)?
+    FileWriter { stream: stream, table: empty_table() }
+}
+
+fn remember_entry(mut t: Table, name: str, offset: int, crc: int) -> () ! PackErrors {
+    let bytes = raw_name(name)
+    if bytes.len != 20 { return Unsupported("pack writer identity") }
+    for b in bytes { (mut t.names).push(b) }
+    (mut t.offsets).push(offset)
+    (mut t.crcs).push(crc)
+}
+
+/// Append verified stored entries first, with the usual source CRC and OFS checks.
+pub fn file_reuse(mut f: FileWriter, reuse: Reuse) -> () ! PackErrors {
+    let crcs = source_crcs(reuse)?
+    var moved = Map[str, int](), pos = 0, unused = List[byte]()
+    while pos < reuse.plan.len {
+        let source = reuse.sources[reuse.plan[pos]], path = reuse.indexes[source]
+        let fd = open_pack("{path[0..path.len - 4]}.pack")?
+        defer fs_close(fd) else |_| {}
+        while pos < reuse.plan.len && reuse.sources[reuse.plan[pos]] == source {
+            let i = reuse.plan[pos], at = f.stream.offset
+            let (crc, length) = copy_entry(mut unused, fd, reuse.rows[i], moved, crcs[i], f.stream.fd, at)?
+            moved[reuse.rows[i].name] = at
+            remember_entry(mut f.table, reuse.rows[i].name, at, crc)?
+            f.stream.offset += length
+            f.stream.written += 1
+            pos += 1
+        }
+    }
+}
+
+/// Encode and index a single verified body, without retaining the caller's scratch.
+pub fn file_add(mut f: FileWriter, body: Body, name: str) -> () ! PackErrors {
+    let at = f.stream.offset
+    let crc = write_entry(mut f.stream, body, name, true)?
+    remember_entry(mut f.table, name, at, crc)?
+}
+
+/// Finish the stream, build the v2 index and validate both files before publication.
+pub fn file_install(gitdir: str, mut f: FileWriter) -> str ! PackErrors {
+    let (path, size) = writer_finish(mut f.stream)?
+    let fd = open_pack(path)?
+    defer fs_close(fd) else |_| {}
+    let sum = range_bytes(fd, size - 20, 20)?
+    let id = oid.from_bytes("sha1", sum) else |_| { return Unsupported("pack writer identity") }
+    let name = oid.hex(id) else |_| { return Unsupported("pack writer identity") }
+    let dir = "{gitdir}/objects/pack"
+    let idx_path = "{dir}/tmp_den_{name}.idx"
+    var slots = List[int]()
+    for i in 0..f.table.offsets.len { (mut slots).push(i) }
+    let index = idx_bytes(f.table, order_by(f.table.names, slots), sum)
+    var idxfile = fs.create_new_with_mode(idx_path, 0o444) else |_| { return Unsupported("pack writer temporary") }
+    var owned = true, closed = false, pack_owned = true
+    defer {
+        if !closed { fs_close(idxfile.fd) else |_| {} }
+        if owned { fs.remove(idx_path) else |_| {} }
+        if !pack_owned { f.stream.path = "" }
+    }
+    fs.write_chunk(mut idxfile, index) else |_| { return io }
+    fs_set_mode_fd(fd, 0o444) else |_| { return io }
+    fsync.descriptor(fd, "pack") else |_| { return io }
+    fsync.file(mut idxfile, "pack") else |_| { return io }
+    fs_close(idxfile.fd) else |_| { return io }
+    closed = true
+    publish_pair(dir, path, idx_path, name, sum, "", mut pack_owned, mut owned)?
+}

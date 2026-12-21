@@ -358,13 +358,21 @@ fn window_name(w: Writer, k: int) -> str ! PackErrors {
 
 /// Append one object, named name (its identity, which the caller read).
 pub fn writer_add(mut w: Writer, body: Body, name: str) -> () ! PackErrors {
+    let _ = write_entry(mut w, body, name, false)?
+}
+
+fn write_entry(mut w: Writer, body: Body, name: str, indexed: bool) -> int ! PackErrors {
+    var crc = 0
     if w.fd < 0 { return Unsupported("pack writer closed") }
     if w.written >= w.count { return Unsupported("pack writer object count") }
     let code = kind_number(body.kind)?
     if body.data.len > object_limit() { return Unsupported("pack writer object size limit") }
     let raw = name.bytes()
     if raw.len != 40 { return Unsupported("pack writer identity") }
-    if code != w.kind {
+    // The delta matcher is bounded. Write larger objects whole, never
+    // consulting the matcher or retaining their bodies in the window.
+    let large = body.data.len > 16777216
+    if code != w.kind || large {
         w.kind = code
         w.filled = 0
         w.next = 0
@@ -475,6 +483,7 @@ pub fn writer_add(mut w: Writer, body: Body, name: str) -> () ! PackErrors {
             }
         }
         if !failed {
+            if indexed { crc = crc32(encoded) }
             fs_write_chunk(w.fd, encoded) else |_| { return Unsupported("pack write failed") }
             w.offset += encoded.len
         }
@@ -482,6 +491,8 @@ pub fn writer_add(mut w: Writer, body: Body, name: str) -> () ! PackErrors {
     if failed { return Unsupported(error_payload) }
     // The window keeps the last 10 objects of this type, as a ring of
     // buffers the writer owns.
+    w.written += 1
+    if large || w.mode == "none" { return crc }
     let k = w.next
     (mut w.data[k]).clear()
     for b in body.data { (mut w.data[k]).push(b) }
@@ -490,7 +501,7 @@ pub fn writer_add(mut w: Writer, body: Body, name: str) -> () ! PackErrors {
     w.depths[k] = depth
     if w.filled < 10 { w.filled += 1 }
     w.next = (k + 1) % 10
-    w.written += 1
+    crc
 }
 
 /// Close the pack: check its count, append the SHA-1 of what was written
