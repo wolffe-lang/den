@@ -31,11 +31,11 @@ because nothing they allocated was freed. The bounds, warm status:
   status-faults-warm-native    at most 406 faults (448 before; 571 before that)
   status-faults-warm-release   at most 359 faults (422 before; 545 before that)
 
-Status's phases now each run in a region of their own and hand the next phase
-only what it needs: the rows and the render take the pages the walk freed, and
-the tree some of what the index read freed. The index read touches more than
-before, because its entries are copied out of its region whole, and the walk
-takes few of the pages freed before it. Each bound is the change's measure plus
+HEAD's tree, the rows and the render now each run in a region of their own and
+hand the next phase only what it needs: the rows and the render take the pages
+the tree's region freed. The index read and the walk run where status runs:
+copying their results out of regions of their own touched about as many pages
+as later phases reused, and took time. Each bound is the change's measure plus
 8: the least of 62 samples, two memory copies of the head's binary at 31 each,
 from a measure that ran the base and the head interleaved in one hold (398 and
 351; the base read 447 and 399). Every comparison of den's memory is taken that
