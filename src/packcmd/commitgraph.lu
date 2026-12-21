@@ -240,17 +240,12 @@ pub fn parse_commit_graph(data: List[byte]) -> CommitGraph ! GraphErrors {
     }
 }
 
-fn member_length(items: pack.Members, slot: int) -> int {
-    let span = pack.member_span(items, slot)
-    if span < 0 then items.detail[slot] else items.spans[span].length
-}
-
 fn verify_commit_graph(bytes: List[byte], items: pack.Members) -> int ! object.StoreErrors {
     let graph = parse_commit_graph(bytes) else |e| match e {
         Unsupported(feature) => { return Unsupported(feature) },
         GraphDiagnostic(text) => { eprint(text); return 16 },
     }
-    var errors = List[str](), total = 0
+    var errors = List[str]()
     if !graph.checksum {
         (mut errors).push("the commit-graph file has incorrect checksum and is likely corrupt")
     }
@@ -263,10 +258,6 @@ fn verify_commit_graph(bytes: List[byte], items: pack.Members) -> int ! object.S
             )
             continue
         }
-        if member_length(items, at) > 134217728 - total {
-            return Unsupported("fsck commit-graph payload limit")
-        }
-        total += member_length(items, at)
         if pack.member_kind(items, at) != 1 {
             return Unsupported("fsck commit-graph non-commit diagnostics")
         }

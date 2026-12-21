@@ -18,7 +18,7 @@ fn loose_fact(
     region loose_body {
         let name = pack.member_name(graph, slot)
         let id = oid.parse("sha1", name)?
-        let body = object.read_object(repo, id, 16777216) else |_| { return false }
+        let body = object.read_object(repo, id, pack.object_limit()) else |_| { return false }
         let row = project_facts(name, body.kind, body.data)
         pack.record_member(mut graph, slot, body.kind, body.data.len, row)?
     }

@@ -47,9 +47,6 @@ fn entry_meta(
         size = cache.header_size
         kind = cache.header_kind
         base = cache.header_base
-        // This existing object-size boundary belongs to the later streaming
-        // object work; reusing a header must not silently change it here.
-        if size > 16777216 { return Unsupported("limit: a pack object larger than 16777216 bytes") }
     } else {
         let bytes = range_bytes(fd, offset, if next - offset > 40 then 40 else next - offset)?
         var b = bytes[0] as int, pos = 1, scale = 16
@@ -59,13 +56,13 @@ fn entry_meta(
             if pos >= bytes.len { return Unsupported("pack entry header") }
             b = bytes[pos] as int
             pos += 1
-            if b & 127 > (16777216 - size) / scale {
-                return Unsupported("limit: a pack object larger than 16777216 bytes")
+            if b & 127 > (object_limit() - size) / scale {
+                return Unsupported("limit: a pack object larger than 536870912 bytes")
             }
             size += (b & 127) * scale
             if b >= 128 {
-                if scale > 16777216 / 128 {
-                    return Unsupported("limit: a pack object larger than 16777216 bytes")
+                if scale > object_limit() / 128 {
+                    return Unsupported("limit: a pack object larger than 536870912 bytes")
                 }
                 scale *= 128
             }
@@ -249,7 +246,7 @@ fn entry_link(fd: int, end: int, index: Index, offset: int, next: int) -> (int, 
 /// come back in offset order, as the scan's did. strict is inspection's form
 /// (verify-pack, fsck): its rows, and the checks only inspection made before the
 /// walk (each stream ends where the next entry starts; no entry header over
-/// 16 MiB). Validation before install (strict false) makes the checks it made.
+/// the reader’s object limit). Validation before install (strict false) makes the checks it made.
 fn verify_walk(fd: int, end: int, mut index: Index, strict: bool) -> Inspection ! PackErrors {
     var ignored = members()
     project_walk(fd, end, mut index, strict, false, discard_body, mut ignored)?
@@ -305,8 +302,8 @@ fn project_walk(
         let next = next_offset(index, offset, end)
         let size = if strict then sizes[k] else 0
         k += 1
-        if strict && size > 16777216 {
-            return Unsupported("limit: a pack object larger than 16777216 bytes")
+        if strict && size > object_limit() {
+            return Unsupported("limit: a pack object larger than 536870912 bytes")
         }
         if strict && !compact {
             (mut objects).push(PackedEntry {

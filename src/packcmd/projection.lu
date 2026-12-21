@@ -101,7 +101,6 @@ fn project_tree(data: List[byte], mut refs: List[byte]) -> str {
 
 fn project_facts(name: str, kind: str, data: List[byte]) -> pack.Projection {
     var row = pack.projection()
-    if data.len > 16777216 { return row }
     let headers = if kind == "commit" || kind == "tag" then copy data else List[byte]()
     let body = object.Object { kind: copy kind, data: headers }
     row.identity = identity_diagnostic(name, body) else |e| match e {

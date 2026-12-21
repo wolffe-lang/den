@@ -608,7 +608,6 @@ fn fsck(args: List[str]) -> int ! object.StoreErrors {
     let split = check_graph && fs.exists("{repo.gitdir}/objects/info/commit-graphs")
     var items = checked_store(repo, split)?
     var messages = List[str](), broken = List[str](), missing = Map[str, str](), status = 0
-    var total = 0
     for i in 0..items.logical.len {
         let slot = items.logical[i]
         if i < items.loose && !loose_fact(repo, slot, mut items)? {
@@ -616,15 +615,6 @@ fn fsck(args: List[str]) -> int ! object.StoreErrors {
             status |= 1
             continue
         }
-        let length = member_length(items, slot)
-        if length > 16777216 {
-            corrupt_diagnostic(repo, pack.member_name(items, slot), mut messages)?
-            items.kinds[slot] = 0 as byte
-            status |= 1
-            continue
-        }
-        if length > 134217728 - total { return Unsupported("fsck payload limit") }
-        total += length
         let problem = items.problems[slot] else ""
         if problem != "" { return Unsupported(problem) }
     }
