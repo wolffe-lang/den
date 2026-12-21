@@ -28,28 +28,18 @@ fn stream_entries(data: List[byte]) -> (List[StreamEntry], int) ! StreamErrors {
     for _ in 0..count {
         let offset = pos
         if pos == data.len { return truncated }
-        var b = data[pos] as int, size = b & 15, scale = 16
-        let kind = b >> 4 & 7
-        pos += 1
-        while b >= 128 {
-            if pos == data.len { return truncated }
-            b = data[pos] as int
-            pos += 1
-            if b & 127 > (16777216 - size) / scale {
-                return Unsupported(
-                    "limit: a pack entry larger than 16777216 bytes in a pack stream decoded whole",
-                )
-            }
-            size += (b & 127) * scale
-            if b >= 128 {
-                if scale > 16777216 / 128 {
-                    return Unsupported(
-                        "limit: a pack entry larger than 16777216 bytes in a pack stream decoded whole",
-                    )
-                }
-                scale *= 128
-            }
+        let (size, after) = entry_size(data, pos) else |e| match e {
+            truncated => { return truncated },
+            invalid => { return Unsupported("pack entry header") },
         }
+        if size > 16777216 {
+            return Unsupported(
+                "limit: a pack entry larger than 16777216 bytes in a pack stream decoded whole",
+            )
+        }
+        var b = data[pos] as int
+        let kind = b >> 4 & 7
+        pos = after
         var base_offset = -1, base_name = ""
         if kind == 6 {
             if pos == data.len { return truncated }
@@ -231,24 +221,16 @@ pub fn scan_more(mut sc: Scan, data: List[byte]) -> int ! StreamErrors {
     while sc.left > 0 {
         var pos = sc.pos
         if pos >= data.len { return -1 }
-        var b = data[pos] as int, size = b & 15, scale = 16
-        let kind = b >> 4 & 7
-        pos += 1
-        while b >= 128 {
-            if pos >= data.len { return -1 }
-            b = data[pos] as int
-            pos += 1
-            if b & 127 > (536870912 - size) / scale {
-                return Unsupported("limit: a pack object larger than 536870912 bytes")
-            }
-            size += (b & 127) * scale
-            if b >= 128 {
-                if scale > 536870912 / 128 {
-                    return Unsupported("limit: a pack object larger than 536870912 bytes")
-                }
-                scale *= 128
-            }
+        let (size, after) = entry_size(data, pos) else |e| match e {
+            truncated => { return -1 },
+            invalid => { return Unsupported("pack entry header") },
         }
+        if size > object_limit() {
+            return Unsupported("limit: a pack object larger than 536870912 bytes")
+        }
+        var b = data[pos] as int
+        let kind = b >> 4 & 7
+        pos = after
         if kind == 6 {
             if pos >= data.len { return -1 }
             b = data[pos] as int

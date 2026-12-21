@@ -157,6 +157,31 @@ fn verify(fd: int, index: Index) -> int ! PackErrors {
 }
 
 // A read reconstructs at most three objects' worth along a chain.
+// A first nibble and at most eight seven-bit digits fit in sixty bits.
+// Git accepts redundant zero digits through byte nine. Separate the width
+// check from each caller's size budget and from an incomplete stream.
+fn entry_size(bytes: List[byte], start: int) -> (int, int) ! {truncated, invalid} {
+    if start >= bytes.len { return truncated }
+    var b = bytes[start] as int, size: int = b & 15, pos = start + 1, shift: int = 4
+    while b >= 128 {
+        if pos - start == 9 { return invalid }
+        if pos == bytes.len { return truncated }
+        b = bytes[pos] as int
+        size |= (b & 127) << shift
+        shift += 7
+        pos += 1
+    }
+    (size, pos)
+}
+
+fn object_header(bytes: List[byte]) -> (int, int) ! {Unsupported(str)} {
+    let (size, pos) = entry_size(bytes, 0) else |_| { return Unsupported("pack entry header") }
+    if size > object_limit() {
+        return Unsupported("limit: a pack object larger than 536870912 bytes")
+    }
+    (size, pos)
+}
+
 fn reconstruction_limit() -> int { 3 * object_limit() }
 
 /// A capped read's bound, named as the object store names it.
@@ -254,26 +279,9 @@ fn unpack(
     if bytes.len > window { window = bytes.len }
     read_bytes += bytes.len
     if bytes.len == 0 { return Unsupported("pack entry header") }
-    var byte0 = bytes[0] as int, pos: int = 1, size: int = byte0 & 15, scale: int = 16
-    let kind = byte0 >> 4 & 7
-    while byte0 >= 128 {
-        if pos == bytes.len { return Unsupported("pack entry header") }
-        byte0 = bytes[pos] as int
-        pos += 1
-        if byte0 & 127 > (object_limit() - size) / scale {
-            return Unsupported("limit: a pack object larger than 536870912 bytes")
-        }
-        size += (byte0 & 127) * scale
-        if byte0 >= 128 {
-            if scale > object_limit() / 128 {
-                return Unsupported("limit: a pack object larger than 536870912 bytes")
-            }
-            scale *= 128
-        }
-    }
-    if size > object_limit() {
-        return Unsupported("limit: a pack object larger than 536870912 bytes")
-    }
+    let kind = bytes[0] as int >> 4 & 7
+    let (size, after) = object_header(bytes)?
+    var pos = after
     var base_slot: int = -1, base_at: int = -1, has_base = false
     if kind == 6 {
         if pos == bytes.len { return Unsupported("pack OFS_DELTA offset") }
@@ -618,29 +626,12 @@ fn entry_kind(
     }
     if seen[offset] else false { return Unsupported("pack delta cycle") }
     seen[offset] = true
-    // The longest header: ten size bytes, then a 20-byte base name.
+    // The longest header: nine size bytes, then a 20-byte base name.
     let bytes = range_bytes(fd, offset, if end - offset > 32 then 32 else end - offset)?
     if bytes.len == 0 { return Unsupported("pack entry header") }
-    var byte0 = bytes[0] as int, pos: int = 1, size: int = byte0 & 15, scale: int = 16
-    let kind = byte0 >> 4 & 7
-    while byte0 >= 128 {
-        if pos == bytes.len { return Unsupported("pack entry header") }
-        byte0 = bytes[pos] as int
-        pos += 1
-        if byte0 & 127 > (object_limit() - size) / scale {
-            return Unsupported("limit: a pack object larger than 536870912 bytes")
-        }
-        size += (byte0 & 127) * scale
-        if byte0 >= 128 {
-            if scale > object_limit() / 128 {
-                return Unsupported("limit: a pack object larger than 536870912 bytes")
-            }
-            scale *= 128
-        }
-    }
-    if size > object_limit() {
-        return Unsupported("limit: a pack object larger than 536870912 bytes")
-    }
+    let kind = bytes[0] as int >> 4 & 7
+    let (_, after) = object_header(bytes)?
+    var pos = after
     if kind == 6 {
         if pos == bytes.len { return Unsupported("pack OFS_DELTA offset") }
         var b = bytes[pos] as int, distance: int = b & 127

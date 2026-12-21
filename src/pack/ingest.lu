@@ -222,23 +222,9 @@ fn scan_entry(
     end: int,
 ) -> int ! PackErrors {
     let peek = range_bytes(fd, pos, if end - pos < 32 then end - pos else 32)?
-    var b = peek[0] as int, at: int = 1, length: int = b & 15, scale: int = 16
+    let (length, after) = object_header(peek)?
+    var b = peek[0] as int, at = after
     let kind = b >> 4 & 7
-    while b >= 128 {
-        if at == peek.len { return Unsupported("pack entry header") }
-        b = peek[at] as int
-        at += 1
-        if b & 127 > (object_limit() - length) / scale {
-            return Unsupported("limit: a pack object larger than 536870912 bytes")
-        }
-        length += (b & 127) * scale
-        if b >= 128 {
-            if scale > object_limit() / 128 {
-                return Unsupported("limit: a pack object larger than 536870912 bytes")
-            }
-            scale *= 128
-        }
-    }
     var base = -1
     if kind == 6 {
         if at == peek.len { return Unsupported("pack OFS_DELTA offset") }

@@ -158,7 +158,9 @@ fn padded_headers() -> () ! pack.PackErrors {
         for _ in 2..width { (mut data).push(128 as byte) }
         var scan = pack.scan_begin()
         if width < 10 {
-            let partial = pack.scan_more(mut scan, data) else |_| { return Unsupported("partial header") }
+            let partial = pack.scan_more(mut scan, data) else |_| {
+                return Unsupported("partial header")
+            }
             assert(partial == -1)
         }
         (mut data).push(0 as byte)

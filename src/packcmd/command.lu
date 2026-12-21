@@ -180,7 +180,19 @@ fn verify_pack(args: List[str]) -> int ! object.StoreErrors {
         } else {
             path
         }
-        let result = pack.inspect("{stem}.idx")?
+        let result = pack.inspect("{stem}.idx") else |e| match e {
+            Unsupported(message) => {
+                let prefix = "pack entry header "
+                if !message.starts_with(prefix) { return Unsupported(message) }
+                eprint("error: bad object header")
+                eprint("fatal: cannot read existing object info {message[prefix.len..]}")
+                if verbose { print("{stem}.pack: bad") }
+                return 1
+            },
+            not_found => { return not_found },
+            denied => { return denied },
+            io => { return io },
+        }
         if verbose {
             var nondelta = 0, histogram = Map[int, int](), maximum = 0
             for row in result.objects {

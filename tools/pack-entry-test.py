@@ -37,8 +37,7 @@ pack bytes read for the entries, and reserved, the output bytes reserved for the
   padded-header-listing  the delta pack (whole entries and offset deltas) written again with every entry's
   padded-header-reads    type-and-size header in five bytes, the bytes past the size's own carrying nothing:
                          verify-pack -v prints Git's listing byte for byte, and fsck --full and every object
-                         read answer as Git's (headers of six to nine bytes, which Git also reads, den refuses
-                         in every command by its object-size limit; these rows do not cover them)
+                         read answer as Git's (wider headers: pack-header-width.py)
   unused-bit             a bit the stream never reads, flipped, the CRC as it was: den refuses it as `pack entry
                          CRC` (its CRC is checked over the bytes the stream used); Git reads it
   false-claim-counts     a declared size of 400 MiB in a pack running on past 8 MiB: refused, having read no more
@@ -427,9 +426,7 @@ def main():
         row(f'entry-{name}-reads', not bad, '; '.join(bad[:4]))
 
     # Entry headers with redundant continuation bytes: the delta pack written again with every entry's header in
-    # five bytes (its sizes need one to three). Git verifies and reads it; den answers as Git does. (Headers of six
-    # to nine bytes, which Git also reads, den refuses in every command by its object-size limit; from ten bytes
-    # Git refuses them too.)
+    # five bytes (its sizes need one to three). Git verifies and reads it; den answers as Git does.
     pack, idx = delta.padded(5)
     assert len(pack) > len(delta.pack), 'no header was padded'
     repo = install(delta_repo, delta_idx, 'case-padded-headers', pack, idx)

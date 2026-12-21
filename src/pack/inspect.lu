@@ -49,24 +49,10 @@ fn entry_meta(
         base = cache.header_base
     } else {
         let bytes = range_bytes(fd, offset, if next - offset > 40 then 40 else next - offset)?
-        var b = bytes[0] as int, pos = 1, scale = 16
-        size = b & 15
+        let (length, after) = object_header(bytes)?
+        size = length
+        var b = bytes[0] as int, pos = after
         kind = b >> 4 & 7
-        while b >= 128 {
-            if pos >= bytes.len { return Unsupported("pack entry header") }
-            b = bytes[pos] as int
-            pos += 1
-            if b & 127 > (object_limit() - size) / scale {
-                return Unsupported("limit: a pack object larger than 536870912 bytes")
-            }
-            size += (b & 127) * scale
-            if b >= 128 {
-                if scale > object_limit() / 128 {
-                    return Unsupported("limit: a pack object larger than 536870912 bytes")
-                }
-                scale *= 128
-            }
-        }
         if kind == 6 {
             if pos >= bytes.len { return Unsupported("pack OFS_DELTA offset") }
             b = bytes[pos] as int
@@ -201,15 +187,9 @@ fn entry_link(fd: int, end: int, index: Index, offset: int, next: int) -> (int, 
         return (0, -2)
     }
     if bytes.len == 0 { return (0, -2) }
-    var b = bytes[0] as int, pos = 1, size = b & 15, scale = 16
+    let (size, after) = object_header(bytes) else |_| { return (0, -2) }
+    var b = bytes[0] as int, pos = after
     let kind = b >> 4 & 7
-    while b >= 128 {
-        if pos >= bytes.len || scale > 4398046511104 { return (0, -2) }
-        b = bytes[pos] as int
-        pos += 1
-        size += (b & 127) * scale
-        scale *= 128
-    }
     if kind == 6 {
         if pos >= bytes.len { return (size, -2) }
         b = bytes[pos] as int
@@ -302,9 +282,6 @@ fn project_walk(
         let next = next_offset(index, offset, end)
         let size = if strict then sizes[k] else 0
         k += 1
-        if strict && size > object_limit() {
-            return Unsupported("limit: a pack object larger than 536870912 bytes")
-        }
         if strict && !compact {
             (mut objects).push(PackedEntry {
                 name: name_hex(index, slot)?,
@@ -485,6 +462,7 @@ fn inspect_scan(fd: int, end: int, index: Index) -> () ! PackErrors {
     // An object's diagnostic is built in object_check: it is copied out and
     // raised once the region is freed.
     var error_payload = "", failed = false
+    var failed_slot = -1
     for slot in index.by_offset {
         region object_check {
             var seen = Map[int, bool](),
@@ -511,6 +489,7 @@ fn inspect_scan(fd: int, end: int, index: Index) -> () ! PackErrors {
                 0,
             ) else |e| match e {
                 Unsupported(message) => {
+                    failed_slot = slot
                     error_payload = copy message
                     failed = true
                     break
@@ -538,6 +517,9 @@ fn inspect_scan(fd: int, end: int, index: Index) -> () ! PackErrors {
                 io => { return io },
             }
         }
+    }
+    if failed_slot >= 0 && error_payload == "pack entry header" {
+        return Unsupported("pack entry header {name_hex(index, failed_slot)?}")
     }
     if failed { return Unsupported(error_payload) }
 }
