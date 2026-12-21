@@ -302,21 +302,32 @@ fn dispatch(
         // The preview's file observations and the staging walk are not
         // part of the post-stage snapshot. Keep only the comparison inputs
         // across those boundaries, never two whole scans and a staging walk.
-        let preview = all_preview(
+        let first = observe_all(
             ctx,
             tx.value,
             expected.reference,
             value.amend,
             fast_revert,
             parents,
-            mut baseline,
+            true,
             mut warnings,
         )?
-        if !value.quiet && parents.len < 2 { check_summary_policy(ctx, baseline, preview)? }
+        baseline = first.baseline
+        if !value.quiet && parents.len < 2 { check_summary_policy(ctx, baseline, first.preview)? }
         if value.quiet { observer.enabled = false }
-        stage_checked(ctx, mut tx.value, preview, mut observer)?
+        stage_checked(ctx, mut tx.value, first.preview, mut observer)?
         // Keep the original post-stage validation, including HEAD trees.
-        worktree.scan_index_without_bodies(ctx, tx.value, false, mut warnings)?
+        var second = observe_all(
+            ctx,
+            tx.value,
+            expected.reference,
+            value.amend,
+            fast_revert,
+            parents,
+            false,
+            mut warnings,
+        )?
+        (mut second.after).pop() else { return invalid_index }
     } else if selective {
         worktree.scan_commit_refresh_counted(ctx, tx.value, written, mut work, mut warnings)?
     } else if fast_revert {

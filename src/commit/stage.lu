@@ -21,28 +21,43 @@ fn commit_trees(value: index.Index) -> index.TreeAssembly ! CommitErrors {
     (mut result).pop() else { index.build_trees(value)? }
 }
 
-fn all_preview(
+// Both walks use the same validation as a full commit scan. The first
+// needs only the two flat sides; the second needs the file observations
+// for refresh and the locked index for possible diagnostics. No file
+// contents or precomputed status rows escape either walk.
+struct Observation {
+    baseline: List[worktree.FlatEntry],
+    preview: List[worktree.FlatEntry],
+    after: List[worktree.Snapshot],
+}
+
+fn observation() -> Observation {
+    Observation { baseline: [], preview: [], after: [] }
+}
+
+fn observe_all(
     ctx: worktree.Context,
     value: index.Index,
     reference: str,
     amend: bool,
     replay: bool,
     parents: List[oid.Oid],
-    mut baseline: List[worktree.FlatEntry],
+    first: bool,
     mut warnings: List[str],
-) -> List[worktree.FlatEntry] ! CommitErrors {
-    var preview = List[worktree.FlatEntry]()
-    var code = 0, payload = ""
-    region observation {
-        var notes = List[str]()
-        let found = preview_inputs(
+) -> Observation ! CommitErrors {
+    var out = observation(), code = 0, payload = ""
+    region scanning {
+        var notes = List[str](), found = observation()
+        observe_inputs(
             ctx,
             value,
             reference,
             amend,
             replay,
             parents,
+            first,
             mut notes,
+            mut found,
         ) else |e| match e {
             invalid_index => { return invalid_index },
             unmerged => { return unmerged },
@@ -74,35 +89,18 @@ fn all_preview(
             invalid_identity => { return invalid_identity },
             invalid_cleanup => { return invalid_cleanup },
             invalid_comment => { return invalid_comment },
-            Unsupported(text) => {
-                code = 1
-                payload = copy text
-                List[List[worktree.FlatEntry]]()
-            },
-            Pathspec(text) => {
-                code = 2
-                payload = copy text
-                List[List[worktree.FlatEntry]]()
-            },
-            Fatal(text) => {
-                code = 3
-                payload = copy text
-                List[List[worktree.FlatEntry]]()
-            },
-            Failure(text) => {
-                code = 4
-                payload = copy text
-                List[List[worktree.FlatEntry]]()
-            },
+            Unsupported(text) => { code = 1; payload = copy text },
+            Pathspec(text) => { code = 2; payload = copy text },
+            Fatal(text) => { code = 3; payload = copy text },
+            Failure(text) => { code = 4; payload = copy text },
         }
         if code == 0 {
-            baseline = copy found[0]
-            preview = copy found[1]
+            out = copy found
             for note in notes { (mut warnings).push(copy note) }
         }
     }
     preview_error(code, payload)?
-    preview
+    out
 }
 
 fn preview_error(code: int, payload: str) -> () ! CommitErrors {
@@ -112,30 +110,37 @@ fn preview_error(code: int, payload: str) -> () ! CommitErrors {
     if code == 4 { return Failure(copy payload) }
 }
 
-fn preview_inputs(
+fn observe_inputs(
     ctx: worktree.Context,
     value: index.Index,
     reference: str,
     amend: bool,
     replay: bool,
     parents: List[oid.Oid],
+    first: bool,
     mut warnings: List[str],
-) -> List[List[worktree.FlatEntry]] ! CommitErrors {
-    let snapshot = if replay {
+    mut found: Observation,
+) -> () ! CommitErrors {
+    var snapshot = if first && replay {
         worktree.scan_replay_commit_at(ctx, value, false, true, [], mut warnings)?
     } else {
-        // The enclosing observation region already drops the file bodies.
-        // Avoid copying the full snapshot out of a nested scan region.
         worktree.scan_index_with_warnings(ctx, value, false, mut warnings)?
     }
     if snapshot.head.reference != reference { return Fatal("HEAD changed during commit") }
-    var baseline = List[worktree.FlatEntry]()
-    if amend {
-        if parents.len == 1 { baseline = worktree.flatten_tree(ctx.repo, parents[0])? }
+    if first {
+        if amend {
+            if parents.len == 1 { found.baseline = worktree.flatten_tree(ctx.repo, parents[0])? }
+        } else {
+            found.baseline = snapshot.head_entries
+        }
+        found.preview = preview_all(value, snapshot.files)?
     } else {
-        baseline = snapshot.head_entries
+        for i in 0..snapshot.files.len { snapshot.files[i].data = [] }
+        snapshot.head_entries = []
+        snapshot.directories = []
+        snapshot.rows = []
+        (mut found.after).push(take snapshot)
     }
-    [baseline, preview_all(value, snapshot.files)?]
 }
 
 // Staging can write objects. Execute exactly once and lift only the checked
