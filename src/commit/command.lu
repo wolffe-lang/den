@@ -298,7 +298,7 @@ fn dispatch(
     // A replay's direct commit (cherry-pick, revert, a rebase step) reads none
     // of HEAD's trees that its index is proven to hold, as its merge read none.
     var baseline = List[worktree.FlatEntry]()
-    var snapshot = if value.all {
+    let snapshot = if value.all {
         // The preview's file observations and the staging walk are not
         // part of the post-stage snapshot. Keep only the comparison inputs
         // across those boundaries, never two whole scans and a staging walk.
@@ -315,9 +315,8 @@ fn dispatch(
         if !value.quiet && parents.len < 2 { check_summary_policy(ctx, baseline, preview)? }
         if value.quiet { observer.enabled = false }
         stage_checked(ctx, mut tx.value, preview, mut observer)?
-        // No caller reads status rows here. Empty and editor cases build
-        // their own diagnostic snapshot from the locked index below.
-        worktree.scan_commit(ctx, tx.value, false, false, mut warnings)?
+        // Keep the original post-stage validation, including HEAD trees.
+        worktree.scan_index_without_bodies(ctx, tx.value, false, mut warnings)?
     } else if selective {
         worktree.scan_commit_refresh_counted(ctx, tx.value, written, mut work, mut warnings)?
     } else if fast_revert {
@@ -334,9 +333,8 @@ fn dispatch(
         } else {
             baseline = owned_flat(snapshot.head_entries)
         }
-        if !value.quiet && parents.len < 2 {
-            check_summary_policy(ctx, baseline, flat_index(tx.value)?)?
-        }
+        let preview = flat_index(tx.value)?
+        if !value.quiet && parents.len < 2 { check_summary_policy(ctx, baseline, preview)? }
     }
     refreshed_files += snapshot.files.len
     let racy = refresh_observed(mut tx.value, snapshot.files, written.len > 0)?

@@ -124,7 +124,9 @@ fn preview_inputs(
     let snapshot = if replay {
         worktree.scan_replay_commit_at(ctx, value, false, true, [], mut warnings)?
     } else {
-        worktree.scan_commit_at(ctx, value, false, true, [], mut warnings)?
+        // The enclosing observation region already drops the file bodies.
+        // Avoid copying the full snapshot out of a nested scan region.
+        worktree.scan_index_with_warnings(ctx, value, false, mut warnings)?
     }
     if snapshot.head.reference != reference { return Fatal("HEAD changed during commit") }
     var baseline = List[worktree.FlatEntry]()
