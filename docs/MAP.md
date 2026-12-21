@@ -558,6 +558,10 @@ are 10,000 input objects, 16 MiB per body and 128 MiB aggregate input/output.
 These are charged payload bounds, not peak RSS or a streaming writer promise.
 The generated idx-v2 uses 31-bit offsets because the output cap is below 2 GiB;
 the existing reader still accepts independently tested 64-bit offset tables.
+Beyond that encoder budget the CLI uses `pack.file_begin`, `file_reuse`,
+`file_add` and `file_install`. Only the index columns and a bounded delta window
+are retained by that writer. It produces large-offset slots when necessary.
+It validates the pair and follows the same publication order as `install`.
 
 `pack.install(gitdir, encoded)` writes an exclusive temporary pack/idx pair in
 `objects/pack`, syncs both, and validates every object through the pack-reading work's unchanged
@@ -638,8 +642,10 @@ are separate from the inherited gauntlet's counts.
 
 `packcmd.reachable(repo)` returns an owned typed closure from refs, HEAD, reflogs
 and index entries/cache trees. It reuses the existing tree/header/ref/index/reflog
-parsers, never `index.write_tree`. Bounds are 10,000 objects, 100,000 links,
-16-MiB bodies and 128-MiB accumulated payload, not peak RSS guarantees.
+parsers, never `index.write_tree`. It interns each queued name and checks
+each edge's expected type without keeping duplicate links. It retains no object
+payload between visits. The 512 MiB reader guard and separate limits of the
+ref, index and reflog root readers still apply.
 `index.cached_trees` exposes valid OIDs through the existing TREE parser.
 
 `packcmd.repack(repo, keep, remove, fail)` separates selection, `pack.encode_with`,

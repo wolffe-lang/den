@@ -997,8 +997,12 @@ fails once the pin moves or that machine renders the row correctly.
 
 Pack construction writes v2 packs and v2 indexes, with undeltified, OFS or REF
 entries. It shares the binary patch encoder, considers ten prior candidates and
-caps delta chains at fifty. Bounds are 10,000 objects, 16 MiB per body and
-128 MiB of aggregate input/output. There is no streaming or peak-RSS guarantee.
+caps delta chains at fifty. The in-memory encoder handles up to 10,000 objects,
+16 MiB per body and 128 MiB of aggregate input/output. For larger selections,
+`repack` and `pack-objects` write a temporary pack incrementally and keep the
+index columns in memory. Objects above the delta matcher's 16 MiB budget are
+written whole. The reader's 512 MiB object guard still applies. These are
+not peak-RSS guarantees.
 `pack-objects` accepts a stdin object list and the repository's
 `.git/objects/pack/pack` base; that command's stdout transport, thin output and
 nondefault window/depth settings remain named refusals. Wire services call the
@@ -1030,9 +1034,10 @@ stat's allocated blocks are 512-byte units, converted to KiB only for display.
 Unavailable allocation metadata is a named refusal. `fsck --full` checks
 objects, typed links and HEAD/ref/index/reflog roots without writes. It stores
 object names once and uses numbered links, without a fixed object or link count.
-The limits of 128 MiB of object data in total and 16 MiB each for individual
-object reads and the index still apply. Ref and reflog reader limits also
-apply, including the 10,000-root check on reflogs. These are den limits, not Git limits.
+There is no aggregate payload cap. Object reads still have den's 512 MiB
+limit. The 16 MiB single-file commit-graph limit remains. Repack's separate
+root readers still bound ref, index and reflog input, including a 10,000-root
+check on reflogs. These are den limits, not Git limits.
 A refusal is not a completed check. `fsck` supports
 `--no-dangling`, `--no-reflogs` and `--no-progress`. Single-file commit graphs
 validate chunk framing, fanout, object names, parent edges, checksums and object
