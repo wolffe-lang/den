@@ -2261,7 +2261,7 @@ pub fn status_compared(
 ) -> List[StatusRow] ! WorkErrors {
     var failed = false
     var kept = List[StatusRow]()
-    region comparing {
+    if true {
         var next_ignores = copy ignores
         var next_warnings = copy warnings
         var next_lookups = copy row_lookups
