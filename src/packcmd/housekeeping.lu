@@ -172,15 +172,7 @@ pub fn prune_present(
     // The measured dry-run walks fanout directories numerically and preserves
     // each directory's raw entry order; it is not a lexicographic OID listing.
     var loose = copy items.loose
-    for i in 1..loose.len {
-        var j = i
-        while j > 0 && loose[j][0..2] < loose[j - 1][0..2] {
-            let saved = copy loose[j]
-            loose[j] = copy loose[j - 1]
-            loose[j - 1] = saved
-            j -= 1
-        }
-    }
+    (mut loose).sort_by(fn(a: str, b: str) { a[0..2] < b[0..2] })
     // A removed loose object is then findable only in a pack: every pack is
     // made durable first (data, objects/pack, objects/), once, before the
     // first removal, whoever wrote it.

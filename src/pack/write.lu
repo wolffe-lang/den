@@ -238,15 +238,7 @@ pub fn encode_with(reuse: Reuse, bodies: List[Body], mode: str) -> (Encoded, int
     append_write(mut data, sum)
     let id = oid.from_bytes("sha1", sum) else |_| { return Unsupported("pack writer identity") }
     let name = oid.hex(id) else |_| { return Unsupported("pack writer identity") }
-    for i in 1..entries.len {
-        var j = i
-        while j > 0 && entries[j].name < entries[j - 1].name {
-            let saved = copy entries[j]
-            entries[j] = copy entries[j - 1]
-            entries[j - 1] = saved
-            j -= 1
-        }
-    }
+    (mut entries).sort_by(fn(a: Written, b: Written) { a.name < b.name })
     var index = [255 as byte, 116 as byte, 79 as byte, 99 as byte]
     put32(mut index, 2)
     var count = 0
