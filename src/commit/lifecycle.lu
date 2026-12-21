@@ -33,42 +33,47 @@ fn refresh_observed(
 ) -> List[int] ! CommitErrors {
     var racy = List[int]()
     if observed && files.len == 0 { return racy }
-    let entries = owned_entries(value.entries)
     var disk = 0
-    for pos in 0..entries.len {
-        if index.stage(entries[pos]) != 0 ||
-            entries[pos].extended & 0x6000 != 0 ||
-            entries[pos].flags & 0x8000 != 0 {
+    for pos in 0..value.entries.len {
+        if index.stage(value.entries[pos]) != 0 ||
+            value.entries[pos].extended & 0x6000 != 0 ||
+            value.entries[pos].flags & 0x8000 != 0 {
             continue
         }
         // A gitlink keeps the stat it has; Git never refreshes one (den#77).
-        if entries[pos].stat[6] == 0o160000 { continue }
-        while disk < files.len && compare_path(files[disk].path, entries[pos].path) < 0 {
+        if value.entries[pos].stat[6] == 0o160000 { continue }
+        while disk < files.len && compare_path(files[disk].path, value.entries[pos].path) < 0 {
             disk += 1
         }
-        if disk == files.len || compare_path(files[disk].path, entries[pos].path) != 0 { continue }
+        if disk == files.len || compare_path(files[disk].path, value.entries[pos].path) != 0 {
+            continue
+        }
         if observed && files[disk].stat.len == 0 { continue }
-        if files[disk].mode != entries[pos].stat[6] { continue }
-        if !oid.equal(files[disk].id, entries[pos].id) {
-            if observed && worktree.stat_matches(entries[pos], files[disk].stat, files[disk].mode) {
+        if files[disk].mode != value.entries[pos].stat[6] { continue }
+        if !oid.equal(files[disk].id, value.entries[pos].id) {
+            if observed &&
+                worktree.stat_matches(value.entries[pos], files[disk].stat, files[disk].mode) {
                 (mut racy).push(pos)
             }
             continue
         }
-        let path = owned(entries[pos].path)
-        let id = owned_id(entries[pos].id)
-        var record = List[int]()
-        for word in files[disk].stat { (mut record).push(word) }
+
         let mode = files[disk].mode
-        let flags = entries[pos].flags
-        let extended = entries[pos].extended
+        let flags = value.entries[pos].flags
+        let extended = value.entries[pos].extended
         var refreshed = if files[disk].kind == 3 {
-            index.entry_from_lstat(record, path, id, flags, extended)?
+            index.entry_from_lstat(
+                files[disk].stat,
+                value.entries[pos].path,
+                value.entries[pos].id,
+                flags,
+                extended,
+            )?
         } else {
             index.entry_from_stat(
-                record,
-                path,
-                id,
+                files[disk].stat,
+                value.entries[pos].path,
+                value.entries[pos].id,
                 if mode == 0o120000 then 0o100644 else mode,
                 flags,
                 extended,
@@ -84,10 +89,10 @@ fn preview_all(
     value: index.Index,
     files: List[worktree.FileState],
 ) -> List[worktree.FlatEntry] ! CommitErrors {
-    let entries = owned_entries(value.entries)
     var out = List[worktree.FlatEntry]()
+    (mut out).reserve(value.entries.len)
     var disk = 0
-    for entry in entries {
+    for entry in value.entries {
         if index.stage(entry) != 0 { return unmerged }
         if entry.flags & 0x8000 != 0 || entry.extended & 0x4000 != 0 {
             if entry.extended & 0x2000 == 0 {
@@ -133,14 +138,13 @@ fn prepare_commit_index(
     original: index.Index,
     racy: List[int],
 ) -> () ! CommitErrors {
-    let entries = owned_entries(tx.value.entries)
     // Each staged object is only checked to exist, as Git checks it (contract
     // 23): its body is not read, so neither its bytes nor its type are judged
     // here; its first reader does. One batch reader answers every check and
     // writes every tree, where each write reopened the repository.
     var reader = object.reader_batch(ctx.repo)
     defer object.release(mut reader)
-    for entry in entries {
+    for entry in tx.value.entries {
         if entry.extended & 0x2000 != 0 { continue }
         // A gitlink names a commit in its submodule, never this store (den#77).
         if entry.stat[6] == 0o160000 { continue }

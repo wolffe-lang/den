@@ -1,0 +1,215 @@
+// Keep scratch for each phase of commit -a only until the next one.
+use index
+use observe
+use oid
+use worktree
+
+// A pure tree build keeps only its assembly. A failure may own text, so
+// rerun the failed computation outside the region to propagate it intact.
+fn commit_trees(value: index.Index) -> index.TreeAssembly ! CommitErrors {
+    var result = List[index.TreeAssembly]()
+    region assembly {
+        let trees = index.build_trees(value) else |_| {
+            index.TreeAssembly {
+                root: oid.Oid { algorithm: "", bytes: [] },
+                objects: [],
+                cache: [],
+            }
+        }
+        if trees.root.bytes.len != 0 { (mut result).push(copy trees) }
+    }
+    (mut result).pop() else { index.build_trees(value)? }
+}
+
+fn all_preview(
+    ctx: worktree.Context,
+    value: index.Index,
+    reference: str,
+    amend: bool,
+    replay: bool,
+    parents: List[oid.Oid],
+    mut baseline: List[worktree.FlatEntry],
+    mut warnings: List[str],
+) -> List[worktree.FlatEntry] ! CommitErrors {
+    var preview = List[worktree.FlatEntry]()
+    var code = 0, payload = ""
+    region observation {
+        var notes = List[str]()
+        let found = preview_inputs(
+            ctx,
+            value,
+            reference,
+            amend,
+            replay,
+            parents,
+            mut notes,
+        ) else |e| match e {
+            invalid_index => { return invalid_index },
+            unmerged => { return unmerged },
+            invalid_tree => { return invalid_tree },
+            duplicate_name => { return duplicate_name },
+            invalid => { return invalid },
+            invalid_oid => { return invalid_oid },
+            unsupported_format => { return unsupported_format },
+            bad_header => { return bad_header },
+            bad_size => { return bad_size },
+            bad_oid => { return bad_oid },
+            truncated => { return truncated },
+            dictionary => { return dictionary },
+            checksum => { return checksum },
+            limit => { return limit },
+            trailing => { return trailing },
+            unsupported_level => { return unsupported_level },
+            not_found => { return not_found },
+            denied => { return denied },
+            io => { return io },
+            exists => { return exists },
+            unsupported => { return unsupported },
+            ambiguous => { return ambiguous },
+            cross_device => { return cross_device },
+            invalid_header => { return invalid_header },
+            utf8 => { return utf8 },
+            invalid_date => { return invalid_date },
+            invalid_timezone => { return invalid_timezone },
+            invalid_identity => { return invalid_identity },
+            invalid_cleanup => { return invalid_cleanup },
+            invalid_comment => { return invalid_comment },
+            Unsupported(text) => {
+                code = 1
+                payload = copy text
+                List[List[worktree.FlatEntry]]()
+            },
+            Pathspec(text) => {
+                code = 2
+                payload = copy text
+                List[List[worktree.FlatEntry]]()
+            },
+            Fatal(text) => {
+                code = 3
+                payload = copy text
+                List[List[worktree.FlatEntry]]()
+            },
+            Failure(text) => {
+                code = 4
+                payload = copy text
+                List[List[worktree.FlatEntry]]()
+            },
+        }
+        if code == 0 {
+            baseline = copy found[0]
+            preview = copy found[1]
+            for note in notes { (mut warnings).push(copy note) }
+        }
+    }
+    preview_error(code, payload)?
+    preview
+}
+
+fn preview_error(code: int, payload: str) -> () ! CommitErrors {
+    if code == 1 { return Unsupported(copy payload) }
+    if code == 2 { return Pathspec(copy payload) }
+    if code == 3 { return Fatal(copy payload) }
+    if code == 4 { return Failure(copy payload) }
+}
+
+fn preview_inputs(
+    ctx: worktree.Context,
+    value: index.Index,
+    reference: str,
+    amend: bool,
+    replay: bool,
+    parents: List[oid.Oid],
+    mut warnings: List[str],
+) -> List[List[worktree.FlatEntry]] ! CommitErrors {
+    let snapshot = if replay {
+        worktree.scan_replay_commit_at(ctx, value, false, true, [], mut warnings)?
+    } else {
+        worktree.scan_commit_at(ctx, value, false, true, [], mut warnings)?
+    }
+    if snapshot.head.reference != reference { return Fatal("HEAD changed during commit") }
+    var baseline = List[worktree.FlatEntry]()
+    if amend {
+        if parents.len == 1 { baseline = worktree.flatten_tree(ctx.repo, parents[0])? }
+    } else {
+        baseline = snapshot.head_entries
+    }
+    [baseline, preview_all(value, snapshot.files)?]
+}
+
+// Staging can write objects. Execute exactly once and lift only the checked
+// replacement index, progress state and possible diagnostic out of scratch.
+fn stage_checked(
+    ctx: worktree.Context,
+    mut value: index.Index,
+    preview: List[worktree.FlatEntry],
+    mut observer: observe.Observer,
+) -> () ! CommitErrors {
+    var code = 0, payload = "", changed = false
+    region staging {
+        var candidate = copy value, sink = copy observer
+        var options = worktree.add_options()
+        options.update = true
+        var warnings = List[str]()
+        let _ = worktree.stage_paths_observed(
+            ctx,
+            mut candidate,
+            [],
+            options,
+            mut warnings,
+            mut sink,
+        ) else |e| match e {
+            invalid_index => { return invalid_index },
+            unmerged => { return unmerged },
+            invalid_tree => { return invalid_tree },
+            duplicate_name => { return duplicate_name },
+            invalid => { return invalid },
+            invalid_oid => { return invalid_oid },
+            unsupported_format => { return unsupported_format },
+            bad_header => { return bad_header },
+            bad_size => { return bad_size },
+            bad_oid => { return bad_oid },
+            truncated => { return truncated },
+            dictionary => { return dictionary },
+            checksum => { return checksum },
+            limit => { return limit },
+            trailing => { return trailing },
+            unsupported_level => { return unsupported_level },
+            not_found => { return not_found },
+            denied => { return denied },
+            io => { return io },
+            exists => { return exists },
+            unsupported => { return unsupported },
+            ambiguous => { return ambiguous },
+            cross_device => { return cross_device },
+            invalid_header => { return invalid_header },
+            utf8 => { return utf8 },
+            Unsupported(text) => {
+                code = 1
+                payload = copy text
+                List[List[byte]]()
+            },
+            Pathspec(text) => {
+                code = 2
+                payload = copy text
+                List[List[byte]]()
+            },
+            Fatal(text) => {
+                code = 3
+                payload = copy text
+                List[List[byte]]()
+            },
+            Failure(text) => {
+                code = 4
+                payload = copy text
+                List[List[byte]]()
+            },
+        }
+        observer = copy sink
+        if code == 0 {
+            changed = !same_flat(preview, flat_index(candidate)?)
+            if !changed { value = copy candidate }
+        }
+    }
+    preview_error(code, payload)?
+    if changed { return Failure("worktree changed while staging for commit") }
+}
