@@ -28,17 +28,18 @@ allocation of 46 bytes and up per list it reaches), 20 after. Status's phases
 pages, about 259 in all on this fixture (tools/status-phase-faults-test.py),
 because nothing they allocated was freed. The bounds, warm status:
 
-  status-faults-warm-native    at most 373 faults (448 before; 571 before that)
-  status-faults-warm-release   at most 328 faults (422 before; 545 before that)
+  status-faults-warm-native    at most 406 faults (448 before; 571 before that)
+  status-faults-warm-release   at most 359 faults (422 before; 545 before that)
 
-These are the targets for status's phases each running in a region of its own,
-so that a phase takes the pages the one before it freed: the predicted upper
-end of the change's measure (365 and 320) plus 8. Once measured, each bound is
-the change's measure plus 8, half a chunk: the least of 31 samples from a
-measure that ran the base and the head interleaved in one hold, each binary from
-a copy in memory (before this change, 440 and 414). Every comparison of den's
-memory is taken that way, never across two holds, whose spread alone moves a
-peak by 0.5 MiB.
+Status's phases now each run in a region of their own and hand the next phase
+only what it needs: the rows and the render take the pages the walk freed, and
+the tree some of what the index read freed. The index read touches more than
+before, because its entries are copied out of its region whole, and the walk
+takes few of the pages freed before it. Each bound is the change's measure plus
+8: the least of 62 samples, two memory copies of the head's binary at 31 each,
+from a measure that ran the base and the head interleaved in one hold (398 and
+351; the base read 447 and 399). Every comparison of den's memory is taken that
+way, never across two holds, whose spread alone moves a peak by 0.5 MiB.
 
 Hosts read the same binary differently (the C library's and the loader's pages
 fault as each kernel maps them), so each bound rests on a recorded basis per
@@ -63,8 +64,8 @@ R = Path(__file__).resolve().parent.parent
 MARGIN = 8
 # Each host's basis per tier: the least of its measure of the bound's binary.
 BASES = {
-    'pool': {'native': 365, 'release': 320},
-    'hosted': {'native': 365, 'release': 320},
+    'pool': {'native': 398, 'release': 351},
+    'hosted': {'native': 398, 'release': 351},
 }
 
 
