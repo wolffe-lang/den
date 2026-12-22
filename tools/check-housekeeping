@@ -47,3 +47,4 @@ if [ "$(uname -s)" = Linux ]; then
 else
     echo 'SKIP fsck-pack-work reason=needs-Linux-libc; not measured'
 fi
+tools/env python3 -I tools/pack-span-work.py --wolf "$WOLF" --op repack

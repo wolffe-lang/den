@@ -77,7 +77,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--wolf', required=True, type=Path)
     parser.add_argument('--den', type=Path, default=ROOT / 'target/release/den')
-    parser.add_argument('--op', choices=['writer'], required=True)
+    parser.add_argument('--op', choices=['writer', 'repack'], required=True)
     opt = parser.parse_args()
     failed = False
     with tempfile.TemporaryDirectory(dir=ROOT / 'target') as base:
