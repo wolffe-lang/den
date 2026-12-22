@@ -2,7 +2,6 @@
 import argparse
 from collections import Counter
 from pathlib import Path
-from types import FunctionType, SimpleNamespace
 import runpy
 import shutil
 import subprocess
@@ -61,28 +60,32 @@ def prepare(source, shape):
     return len(objects)
 
 
-def padded_source(source):
-    # Each empty, non-final stored block is five legal bytes. Preserve the
-    # zlib header and Adler-32, and let the normal fixture generator recompute
-    # the entry CRC, index and both trailers. Only the reader's stream bound
-    # can distinguish this from the unpadded body.
-    graph = CAP['GRAPH']
-    write = graph['write_pair']
-    def padded(body):
-        encoded = zlib.compress(body)
-        if body != b'value 0\n':
-            return encoded
-        result = encoded[:2] + b'\0\0\0\xff\xff' * 1024 + encoded[2:]
-        check(zlib.decompress(result) == body, 'padded stream must be valid')
-        return result
-    codec = SimpleNamespace(compress=padded, crc32=zlib.crc32)
-    write_padded = FunctionType(write.__code__, dict(write.__globals__, zlib=codec))
+def rewritten_source(source, damage):
+    # Renew all surrounding checksums. For padding, each non-final empty
+    # stored block is legal: only the existing reader's bound distinguishes it.
     folder = source / '.git/objects/pack'
-    for path in folder.iterdir():
-        path.unlink()
-    bodies = graph['graph'](257)[0]
-    for group in (bodies[:-1], bodies[-1:]):
-        write_padded(folder, group)
+    idx = max(folder.glob('*.idx'), key=lambda p: p.stat().st_size)
+    pack = idx.with_suffix('.pack')
+    reader = runpy.run_path(str(ROOT / 'tools/pack-entry-test.py'))['Pack']
+    pair = reader(pack.read_bytes(), idx.read_bytes())
+    slot = pair.order[0]
+    kind, size, start, end = pair.span(slot)
+    stream = pair.pack[start:end]
+    plain = zlib.decompress(stream)
+    check(kind == 3 and len(plain) == size, 'expected a whole blob')
+    if damage == 'padding':
+        stream = stream[:2] + b'\0\0\0\xff\xff' * 1024 + stream[2:]
+        check(zlib.decompress(stream) == plain, 'padded stream must be valid')
+    elif damage == 'identity':
+        stream = zlib.compress(bytes([plain[0] ^ 1]) + plain[1:])
+    else:
+        stream = zlib.compress(plain, 0)
+    data, index = pair.rewrite(slot, pair.pack[pair.offsets[slot]:start] + stream, resign=damage != 'crc')
+    pack.unlink()
+    idx.unlink()
+    prefix = folder / ('pack-' + data[-20:].hex())
+    prefix.with_suffix('.idx').write_bytes(index)
+    prefix.with_suffix('.pack').write_bytes(data)
 
 
 def row(root, marked, den, op, damage, shape):
@@ -97,8 +100,8 @@ def row(root, marked, den, op, damage, shape):
         data = git(source, 'cat-file', '--batch-all-objects', '--batch-check=%(objectname)')
     if op == 'repack':
         args, data = ['repack', '-a', '-d', '-n', '-q'], b''
-    if damage == 'padding':
-        padded_source(source)
+    if damage in ('padding', 'identity', 'crc'):
+        rewritten_source(source, damage)
     elif damage:
         p = max((source / folder).glob('*.pack'), key=lambda path: path.stat().st_size)
         raw = bytearray(p.read_bytes())
@@ -159,7 +162,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=ROOT / 'target') as base:
         marked = mark(Path(base), opt.wolf.resolve())
         cases = [(s, '') for s in ('delta', 'loose', '4k', '1m')] if opt.wide else [
-            ('many', d) for d in ('flip', 'trailer', 'short', 'padding', '')]
+            ('many', d) for d in ('flip', 'trailer', 'short', 'padding', 'identity', 'crc', '')]
         for shape, damage in cases:
             name = opt.op + '-span-' + (shape if opt.wide else damage or 'work')
             try:
