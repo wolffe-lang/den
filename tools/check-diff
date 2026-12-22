@@ -15,7 +15,7 @@ for tier in native release; do
     if [ "$tier" = release ]; then flag=--release; fi
     mkdir -p "target/$tier"
     if [ "${1-}" != --corpus-only ]; then
-        for unit in difftext rename; do
+        for unit in difftext rename summary_work; do
             "$WOLF" build $flag --deny-warnings "src/${unit}_test.lu" -o "target/$tier/$unit-test"
             "target/$tier/$unit-test"
         done

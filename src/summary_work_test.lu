@@ -1,0 +1,84 @@
+//! member: false
+
+// Charge the actual result, not just transient work. Both measurements
+// compare allocations on the same compiler tier, with inputs already built.
+use diff
+use difftext
+use oid
+
+fn endpoint_order() -> bool {
+    let old = oid.parse("sha1", "1111111111111111111111111111111111111111") else { return false }
+    let new = oid.parse("sha1", "2222222222222222222222222222222222222222") else { return false }
+    var left = List[diff.File](), right = List[diff.File]()
+    for i in 0..1999 {
+        let path = "f{10000 + i}".bytes()
+        (mut left).push(diff.
+            File { path: copy path, mode: 0o100644, id: copy old, data: "old\n".bytes() })
+        (mut right).push(diff.
+            File { path: copy path, mode: 0o100644, id: copy new, data: "new\n".bytes() })
+    }
+    let options = diff.defaults()
+    var direct: int = 0, observed: int = 0
+    region baseline {
+        var rows = List[diff.Change]()
+        for i in 0..left.len {
+            (mut rows).push(diff.
+                Change { before: [copy left[i]], after: [copy right[i]], status: "M", percent: 0 })
+        }
+        if rows.len != left.len { return false }
+        direct = region_bytes(baseline)
+    }
+    region measured {
+        let rows = diff.changes(left, right, options) else |_| { return false }
+        if rows.len != left.len { return false }
+        observed = region_bytes(measured)
+        for i in 0..rows.len {
+            if rows[i].status != "M" || rows[i].after.len != 1 || rows[i].before.len != 1 {
+                return false
+            }
+            let name = str_from_utf8(rows[i].after[0].path) else |_| { return false }
+            if name != "f{10000 + i}" { return false }
+        }
+    }
+    print("ordered changes {observed} direct {direct}")
+    direct > 0 && observed <= direct + 4096
+}
+
+fn line_storage() -> bool {
+    let left = "old\n".repeat(1000).bytes()
+    let right = "new\n".repeat(999).bytes()
+    var direct: int = 0, observed: int = 0
+    region baseline {
+        var a = List[difftext.Line](), b = List[difftext.Line]()
+        var x = List[int](), y = List[int]()
+        (mut a).reserve(1000)
+        (mut b).reserve(999)
+        (mut x).reserve(2048)
+        (mut y).reserve(2048)
+        direct = region_bytes(baseline)
+    }
+    region measured {
+        let counts = difftext.counts(left, right) else |_| { return false }
+        if counts.deleted != 1000 || counts.added != 999 { return false }
+        observed = region_bytes(measured)
+    }
+    print("line spans {observed} direct {direct}")
+    direct > 0 && observed <= direct + 4096
+}
+
+fn main() -> int {
+    var failures = 0
+    if endpoint_order() {
+        print("PASS summary-ordered-endpoints")
+    } else {
+        print("FAIL summary-ordered-endpoints")
+        failures += 1
+    }
+    if line_storage() {
+        print("PASS summary-line-storage")
+    } else {
+        print("FAIL summary-line-storage")
+        failures += 1
+    }
+    if failures == 0 then 0 else 1
+}
