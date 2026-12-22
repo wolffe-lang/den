@@ -410,6 +410,14 @@ pub fn repack_observed(
 ) -> bool ! object.StoreErrors {
     housekeeping_config(repo)?
     recover_repack(repo, "")?
+    // Pre-publication injection needs the split count and copy phases of
+    // the general encoder. Its source-change and census probes stay there.
+    if fail != "hold-before-reuse" &&
+        fail != "before-publication" &&
+        fail != "reuse-census" &&
+        packed_selection(repo, keep, remove, fail, mut observer)? {
+        return true
+    }
     let items = inventory(repo)?
     // Keep the source number with each inspected entry. A stable pack order
     // breaks ties between equally short representations of the same object.
@@ -701,4 +709,84 @@ fn record_retirement(
     fsync.file(mut file, "ordered")?
     fsync.dir("{repo.gitdir}/objects/info", "ordered")?
     journal_text
+}
+
+// A fresh journal can consume proof from this very command, but only if
+// its record still matches and all files are still the ones checked. A
+// restarted command cannot use this proof and revalidates every old pair.
+fn retire_spans(
+    repo: repository.Repo,
+    name: str,
+    paths: List[str],
+    stamps: List[List[int]],
+    stamp: List[int],
+    fail: str,
+) -> () ! object.StoreErrors {
+    let text = record_retirement(repo, name, paths)?
+    if fail == "after-retirement-record" { return io }
+    let record = repository.read_bytes("{repo.gitdir}/objects/info/den-repack-retire", 32768)?
+    if (str_from_utf8(record) else "") != text {
+        return Unsupported("repack retirement record changed")
+    }
+    var old = List[str]()
+    let prefix = "{repo.gitdir}/objects/pack/pack-"
+    for i in 0..paths.len {
+        let path = paths[i], stem = path[0..path.len - 4]
+        if stem == "{prefix}{name}" { continue }
+        if !same_stamp(stamps[i], reuse_stamp(stem)?) {
+            return Unsupported("pack reuse source changed")
+        }
+        (mut old).push(copy stem[prefix.len..])
+    }
+    finish_retirement(repo, name, stamp, old, fail)?
+}
+
+fn packed_selection(
+    repo: repository.Repo,
+    keep: bool,
+    remove: bool,
+    fail: str,
+    mut observer: observe.Observer,
+) -> bool ! object.StoreErrors {
+    let paths = sorted_names(pack.paths(repo.gitdir)?)
+    if !pack.span_room(paths)? { return false }
+    let (loose, _) = loose_inventory(repo)?
+    if loose.len != 0 { return false }
+    var stamps = List[List[int]]()
+    for path in paths { (mut stamps).push(reuse_stamp(path[0..path.len - 4])?) }
+    let (roots, expected) = closure_roots(repo)?
+    let (name, a, b) = pack.repack_spans(
+        repo.gitdir,
+        paths,
+        roots,
+        expected,
+        keep,
+        project_object,
+        complete_selection,
+        mut observer,
+    )?
+    if name == "" { return false }
+    if fail == "after-publication" { return io }
+    if !remove { return true }
+    let stem = "{repo.gitdir}/objects/pack/pack-{name}"
+    var stamp = List[int]()
+    for i in [0, 1, 4, 6, 7, 9, 10, 14, 15, 16, 17] { (mut stamp).push(a[i]) }
+    for i in [0, 1, 4, 6, 7, 9, 10, 14, 15, 16, 17] { (mut stamp).push(b[i]) }
+    if !same_stamp(stamp, replacement_stamp(stem)?) {
+        return Unsupported("repack retirement replacement changed")
+    }
+    if fail == "before-removal" { return io }
+    retire_spans(repo, name, paths, stamps, stamp, fail)?
+    // A loose copy or a new pack can appear during publication. Use the
+    // full inventory and fresh per-object checks in that case.
+    let current = pack.paths(repo.gitdir)?
+    let (after, _) = loose_inventory(repo)?
+    if current.len != 1 || current[0] != "{stem}.idx" || after.len != 0 {
+        prune_packed(repo, false, "")?
+    }
+    if !same_stamp(stamp, replacement_stamp(stem)?) {
+        return Unsupported("repack retirement replacement changed")
+    }
+    if fail == "hold-after-retirement" { eprint(fail); hold_between_removals()? }
+    true
 }
