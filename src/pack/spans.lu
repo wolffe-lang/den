@@ -42,6 +42,10 @@ fn span_body(
     if kind < 1 || kind > 4 { return false }
     let (size, pos) = entry_size(s.data, start) else |_| { return false }
     if size > 16777216 || pos >= end { return false }
+    // The ordinary unpacker bounds its input window by this size hint.
+    // Leave longer streams to it: whether an initial header peek already
+    // covers them depends on the particular reader and its diagnostic order.
+    if end - pos > size + size / 16 + 64 { return false }
     var c: int = 4294967295
     for i in start..end { c = s.crc[(c ^ s.data[i] as int) & 255] ^ c >> 8 }
     if c ^ 4294967295 != crc { return Unsupported("pack entry CRC") }
