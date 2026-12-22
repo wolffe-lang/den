@@ -228,9 +228,11 @@ fn verify_pack(args: List[str]) -> int ! object.StoreErrors {
 }
 
 fn pack_objects(args: List[str]) -> int ! object.StoreErrors {
-    var mode = "ref", base = ""
+    var mode = "ref", base = "", reuse = true
     for arg in args[1..] {
-        if arg == "-q" || arg == "--no-reuse-delta" || arg == "--no-reuse-object" {
+        if arg == "--no-reuse-object" {
+            reuse = false
+        } else if arg == "-q" || arg == "--no-reuse-delta" {
             continue
         } else if arg == "--delta-base-offset" {
             mode = "ofs"
@@ -259,8 +261,23 @@ fn pack_objects(args: List[str]) -> int ! object.StoreErrors {
     if base != ".git/objects/pack/pack" && base != "{repo.gitdir}/objects/pack/pack" {
         return Unsupported("pack-objects output base (requires objects/pack/pack)")
     }
-    let _ = inventory(repo)?
+    // For whole-object output, a complete packed selection can keep every
+    // compressed stream. Loose copies still take precedence in the reader.
+    let paths = if reuse && mode == "none" then pack.paths(repo.gitdir)? else List[str]()
+    var eligible = pack.span_room(paths)?
+    if eligible {
+        let (loose, _) = loose_inventory(repo)?
+        eligible = loose.len == 0
+    }
+    if !eligible { let _ = inventory(repo)? }
     let names = input_names()?
+    if eligible {
+        region candidate {
+            let name = pack.write_spans(repo.gitdir, paths, names)?
+            if name != "" { print(name); return 0 }
+        }
+        let _ = inventory(repo)?
+    }
     var loaded = object.opened(repo)
     defer { if !repo.packs.loaded { object.release_opened(mut loaded) } }
     if names.len <= 10000 && small_pair(loaded, names, mode)? { return 0 }
