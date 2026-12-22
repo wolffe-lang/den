@@ -13,8 +13,8 @@ struct Spans {
     stamps: List[List[int]],
 }
 
-// Reading all input pairs is useful only if they fit the bounded workspace.
-// The ordinary encoder handles larger stores and all unsupported layouts.
+/// Reading all input pairs is useful only if they fit the bounded workspace.
+/// The ordinary encoder handles larger stores and all unsupported layouts.
 pub fn span_room(paths: List[str]) -> bool ! PackErrors {
     var room = 16777216
     if paths.len == 0 { return false }
@@ -103,8 +103,13 @@ fn span_pair(mut s: Spans, path: str, project: fn(str, Body) -> Projection) -> b
 
 fn requested(graph: Members, names: List[str]) -> bool {
     if graph.logical.len != names.len { return false }
+    var seen = List[bool]()
+    (mut seen).reserve(names.len)
+    for _ in names { (mut seen).push(false) }
     for name in names {
-        if named_member(graph, name) < 0 { return false }
+        let slot = named_member(graph, name)
+        if slot < 0 || seen[slot] { return false }
+        seen[slot] = true
     }
     true
 }
