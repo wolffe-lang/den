@@ -270,11 +270,11 @@ fn pack_objects(args: List[str]) -> int ! object.StoreErrors {
         eligible = loose.len == 0
     }
     if !eligible { let _ = inventory(repo)? }
-    let names = input_names()?
+    let selection = input_names()?
     if eligible {
         var failure = PendingCheck { code: 0, message: "" }
         region candidate {
-            let name = pack.write_spans(repo.gitdir, paths, names) else |e| match e {
+            let name = pack.write_spans(repo.gitdir, paths, selection) else |e| match e {
                 Unsupported(message) => {
                     failure.code = 1
                     failure.message = copy message
@@ -289,6 +289,9 @@ fn pack_objects(args: List[str]) -> int ! object.StoreErrors {
         pending_check(failure)?
         let _ = inventory(repo)?
     }
+    var names = List[str]()
+    (mut names).reserve(selection.logical.len)
+    for slot in selection.logical { (mut names).push(pack.member_name(selection, slot)) }
     var loaded = object.opened(repo)
     defer { if !repo.packs.loaded { object.release_opened(mut loaded) } }
     if names.len <= 10000 && small_pair(loaded, names, mode)? { return 0 }
@@ -301,9 +304,9 @@ fn pack_objects(args: List[str]) -> int ! object.StoreErrors {
 
 // A name is forty hex bytes. Ignore the optional path after the space;
 // neither it nor a long unterminated token is accumulated.
-fn input_names() -> List[str] ! object.StoreErrors {
+fn input_names() -> pack.Members ! object.StoreErrors {
     var input = fs.stdin(), token = List[byte](), path = false, done = false
-    var names = List[str](), seen = Map[str, bool]()
+    var names = pack.members()
     while !done {
         region chunk {
             let bytes = fs.read_chunk(mut input, 65536) else |e| match e {
@@ -313,12 +316,7 @@ fn input_names() -> List[str] ! object.StoreErrors {
             for b in bytes {
                 if b == 10 as byte {
                     if token.len != 0 || path {
-                        let text = str_from_utf8(token) else |_| { return invalid_oid }
-                        let name = oid.hex(oid.parse("sha1", text)?)?
-                        if !(seen[name] else false) {
-                            seen[copy name] = true
-                            (mut names).push(copy name)
-                        }
+                        if !pack.request_name(mut names, token) { return invalid_oid }
                     }
                     (mut token).clear()
                     path = false

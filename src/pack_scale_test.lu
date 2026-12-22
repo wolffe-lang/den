@@ -194,6 +194,15 @@ fn nameset_rows() -> int {
 }
 
 fn main() -> int {
+    var requests = pack.members()
+    assert(!pack.request_name(mut requests, "abc".bytes()))
+    assert(!pack.request_name(mut requests, "0123456789abcdef0123456789abcdef0123456Z".bytes()))
+    assert(pack.request_name(mut requests, "0123456789abcdef0123456789abcdef01234567".bytes()))
+    assert(pack.request_name(mut requests, "0123456789ABCDEF0123456789ABCDEF01234567".bytes()))
+    assert(pack.request_name(mut requests, "0123456789abcdef0123456789abcdef01234568".bytes()))
+    assert(requests.logical.len == 2)
+    assert(pack.member_name(requests, 1) == "0123456789abcdef0123456789abcdef01234568")
+
     let named = nameset_rows()
     print("pack nameset: {named} checks; zero skips")
     let rows = reference_rows()
