@@ -634,7 +634,6 @@ fn reachable_gaps(
 
 // Git's listing order changes with physical storage. Use the object name
 // for a stable presentation across loose, packed and duplicate copies.
-struct Finding { name: str, kind: str, missing: bool }
 
 fn findings(
     items: pack.Members,
@@ -651,41 +650,58 @@ fn findings(
         }
         return
     }
-    var rows = List[Finding]()
-    (mut rows).reserve(tips.len + missing.len)
+    // A mixed listing may contain roots absent from the inventory. Keep
+    // one dense key column, with the missing names following the tips.
+    // Moving a record with two owned strings on each sorting pass kept
+    // all earlier copies alive until the command ended.
+    var keys = List[byte](), kinds = List[str]()
+    (mut keys).reserve(20 * (tips.len + missing.len))
+    (mut kinds).reserve(missing.len)
     for slot in tips {
-        let name = pack.member_name(items, slot)
-        (mut rows).push(Finding {
-            name: name,
-            kind: type_text(pack.member_kind(items, slot)),
-            missing: false,
-        })
+        for i in slot * 20..slot * 20 + 20 { (mut keys).push(items.raw[i]) }
     }
     for (name, kind) in missing.pairs() {
-        (mut rows).push(Finding { name: copy name, kind: copy kind, missing: true })
+        region key {
+            let id = oid.parse("sha1", name)?
+            for b in id.bytes { (mut keys).push(b) }
+        }
+        (mut kinds).push(copy kind)
     }
-    (mut rows).sort_by(fn(a: Finding, b: Finding) { a.name < b.name })
+    let order = pack.name_positions(keys)?
     // Preserve each two-line link as a unit, before the one-line facts.
     if broken.len > 0 {
-        for row in rows {
-            let source = broken[row.name] else -1
-            if source < 0 { continue }
+        for i in order {
+            if i < tips.len { continue }
             region link {
-                var from_kind = type_text(pack.member_kind(items, source)), to_kind = row.kind
+                let name = hex_at(keys, i * 20)
+                let source = broken[name] else -1
+                if source < 0 { continue }
+                var from_kind = type_text(pack.member_kind(items, source)),
+                    to_kind = kinds[i - tips.len]
                 while from_kind.len < 7 { from_kind = " {from_kind}" }
                 while to_kind.len < 7 { to_kind = " {to_kind}" }
                 print(
-                    "broken link from {from_kind} {pack.member_name(items, source)}\n              to {to_kind} {row.name}",
+                    "broken link from {from_kind} {pack.member_name(items, source)}\n              to {to_kind} {name}",
                 )
             }
         }
     }
+    let hex = "0123456789abcdef"
     var buffer = List[byte]()
-    for row in rows {
-        region line {
-            let label = if row.missing then "missing" else "dangling"
-            for b in "{label} {row.kind} {row.name}\n".bytes() { (mut buffer).push(b) }
+    (mut buffer).reserve(65600)
+    for i in order {
+        let tip = i < tips.len
+        let label = if tip then "dangling " else "missing "
+        let kind = if tip then type_text(pack.member_kind(items, tips[i])) else kinds[i - tips.len]
+        for b in label.bytes() { (mut buffer).push(b) }
+        for b in kind.bytes() { (mut buffer).push(b) }
+        (mut buffer).push(32 as byte)
+        for k in i * 20..i * 20 + 20 {
+            let b = keys[k] as int
+            (mut buffer).push(hex.bytes()[b / 16])
+            (mut buffer).push(hex.bytes()[b % 16])
         }
+        (mut buffer).push(10 as byte)
         if buffer.len >= 65536 {
             fs_write_chunk(1, buffer) else |_| { return io }
             (mut buffer).reset()

@@ -224,3 +224,17 @@ fn member_order(index: Index, mut g: Members) -> List[int] ! PackErrors {
     (mut g.packs).push(g.physical.len)
     slots
 }
+
+/// Positions of a dense list of raw SHA-1 names in lexical order. Sort
+/// integer positions, not owned records. Names read from a single index
+/// already follow this order and do not need a merge pass.
+pub fn name_positions(raw: List[byte]) -> List[int] ! {invalid_oid} {
+    if raw.len % 20 != 0 { return invalid_oid }
+    var slots = List[int](), sorted = true
+    (mut slots).reserve(raw.len / 20)
+    for i in 0..raw.len / 20 {
+        if sorted && i > 0 && compare_name(raw, i - 1, raw, i * 20) > 0 { sorted = false }
+        (mut slots).push(i)
+    }
+    if sorted then slots else order_by(raw, slots)
+}
