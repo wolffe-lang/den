@@ -1,0 +1,146 @@
+// Bounded whole-entry reuse. Verify the original index and pack, then check
+// exactly the bytes copied to the candidate, including the span boundaries.
+// No encoder or caller-supplied pair can enter the verified publication path.
+use hash
+use oid
+use zlib
+
+struct Spans {
+    graph: Members,
+    table: Table,
+    data: List[byte],
+    crc: List[int],
+    stamps: List[List[int]],
+}
+
+// Reading all input pairs is useful only if they fit the bounded workspace.
+// The ordinary encoder handles larger stores and all unsupported layouts.
+pub fn span_room(paths: List[str]) -> bool ! PackErrors {
+    var room = 16777216
+    if paths.len == 0 { return false }
+    for path in paths {
+        if !path.ends_with(".idx") { return false }
+        for file in [copy path, "{path[0..path.len - 4]}.pack"] {
+            let stat = fs_lstat(file)?
+            if stat[0] != 0 || stat[1] < 0 || stat[1] > room { return false }
+            room -= stat[1]
+        }
+    }
+    true
+}
+
+fn span_body(
+    mut s: Spans,
+    slot: int,
+    start: int,
+    end: int,
+    crc: int,
+    project: fn(str, Body) -> Projection,
+) -> bool ! PackErrors {
+    let kind = s.data[start] as int >> 4 & 7
+    if kind < 1 || kind > 4 { return false }
+    let (size, pos) = entry_size(s.data, start) else |_| { return false }
+    if size > 16777216 || pos >= end { return false }
+    var c: int = 4294967295
+    for i in start..end { c = s.crc[(c ^ s.data[i] as int) & 255] ^ c >> 8 }
+    if c ^ 4294967295 != crc { return Unsupported("pack entry CRC") }
+    let body = zlib.inflate_sized(s.data, pos, size) else |_| { return false }
+    if body.consumed != end - pos || body.data.len != size { return false }
+    let label = kind_name(kind)
+    var digest = hash.new1()
+    hash.update1(mut digest, "{label} {size}\0".bytes())
+    hash.update1(mut digest, body.data)
+    let id = hash.final1(take digest)
+    if compare_name(s.graph.raw, slot, id, 0) != 0 { return Unsupported("pack object identity") }
+    if kind == 3 {
+        s.graph.kinds[slot] = 3 as byte
+        s.graph.detail[slot] = size
+    } else {
+        let row = project(member_name(s.graph, slot), Body { kind: label, data: body.data })
+        record_member(mut s.graph, slot, label, size, row)?
+    }
+    (mut s.table.offsets).push(start)
+    (mut s.table.crcs).push(crc)
+    for b in id { (mut s.table.names).push(b) }
+    true
+}
+
+fn span_pair(mut s: Spans, path: str, project: fn(str, Body) -> Projection) -> bool ! PackErrors {
+    let fd = fs_open(path)?
+    defer fs_close(fd) else |_| {}
+    let pack_path = "{path[0..path.len - 4]}.pack"
+    let payload = open_pack(pack_path)?
+    defer fs_close(payload) else |_| {}
+    let a = fs_fstat_record(fd) else |_| { return io }
+    let b = fs_fstat_record(payload) else |_| { return io }
+    if a[1] > 16777216 || b[1] > 16777216 - s.data.len { return false }
+    let index = load_index_at(path, fd)?
+    let end = verify(payload, index)?
+    let id = oid.from_bytes("sha1", index.pack_sum) else |_| { return false }
+    let hex = oid.hex(id) else |_| { return false }
+    if !path.ends_with("pack-{hex}.idx") { return false }
+    let slots = member_order(index, mut s.graph)?
+    let crcs = index_span(index, 1032 + index.count * 20, index.count * 4)?
+    let shift = s.data.len - 12
+    append_range(payload, mut s.data, 12, end - 12)?
+    for rank in 0..index.count {
+        let node = index.by_offset[rank], slot = slots[node]
+        if slot < 0 { return false }
+        let start = index.offsets[node] + shift
+        let stop = if rank + 1 == index.count {
+            s.data.len
+        } else {
+            index.offsets[index.by_offset[rank + 1]] + shift
+        }
+        region entry {
+            if !span_body(mut s, slot, start, stop, be32(crcs, node * 4), project)? { return false }
+        }
+    }
+    (mut s.stamps).push(copy a)
+    (mut s.stamps).push(copy b)
+    true
+}
+
+fn requested(graph: Members, names: List[str]) -> bool {
+    if graph.logical.len != names.len { return false }
+    for name in names {
+        if named_member(graph, name) < 0 { return false }
+    }
+    true
+}
+
+/// The writer has already removed duplicate requests. No object outside
+/// that exact selection may be introduced by copying a source pack.
+pub fn write_spans(gitdir: str, paths: List[str], names: List[str]) -> str ! PackErrors {
+    var s = Spans {
+        graph: members(),
+        table: empty_table(),
+        data: "PACK".bytes(),
+        crc: crc32_table(),
+        stamps: List[List[int]](),
+    }
+    put32(mut s.data, 2)
+    put32(mut s.data, 0)
+    for path in paths {
+        if !span_pair(mut s, path, discard_body)? { return "" }
+    }
+    if !requested(s.graph, names) { return "" }
+    let n = s.table.offsets.len
+    var slots = List[int]()
+    (mut slots).reserve(n)
+    for i in 0..n { (mut slots).push(i) }
+    for i in 0..4 { s.data[8 + i] = (n >> (3 - i) * 8 & 255) as byte }
+    let digest = hash.sum1(s.data)
+    let index = idx_bytes(s.table, order_by(s.table.names, slots), digest)
+    append_write(mut s.data, digest)
+    let id = oid.from_bytes("sha1", digest) else |_| { return Unsupported("pack writer identity") }
+    let name = oid.hex(id) else |_| { return Unsupported("pack writer identity") }
+    for i in 0..paths.len {
+        let path = paths[i]
+        if !same_read_index(path, s.stamps[2 * i]) ||
+            !same_read_index("{path[0..path.len - 4]}.pack", s.stamps[2 * i + 1]) {
+            return Unsupported("pack reuse source changed")
+        }
+    }
+    install_pair(gitdir, Encoded { data: s.data, index: index, name: name }, "", true)?
+}

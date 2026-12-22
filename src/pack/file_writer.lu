@@ -84,5 +84,6 @@ pub fn file_install(gitdir: str, mut f: FileWriter) -> str ! PackErrors {
     fsync.file(mut idxfile, "pack") else |_| { return io }
     fs_close(idxfile.fd) else |_| { return io }
     closed = true
+    validate_pair(path, idx_path)?
     publish_pair(dir, path, idx_path, name, sum, "", mut pack_owned, mut owned)?
 }

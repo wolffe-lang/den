@@ -91,6 +91,31 @@ pub fn install(gitdir: str, value: Encoded) -> str ! PackErrors {
 /// pack-rename failures leave no final files; idx-rename failures clean our new
 /// pack on ordinary unwind. A crash can leave an orphan pack, never prune data.
 pub fn install_injected(gitdir: str, value: Encoded, fail: str) -> str ! PackErrors {
+    install_pair(gitdir, value, fail, false)?
+}
+
+// Only a pair assembled from checked spans can carry this proof. Read back
+// both complete files, not their lengths or checksums alone. An exact match
+// preserves every verified entry, its identity, extent, offset and CRC.
+fn check_bytes(path: str, expected: List[byte]) -> () ! PackErrors {
+    let fd = fs_open(path)?
+    defer fs_close(fd) else |_| {}
+    if file_size(fd)? != expected.len { return Unsupported("pack writer changed temporary") }
+    var start = 0
+    while start < expected.len {
+        region chunk {
+            let left = expected.len - start
+            let data = read_window(fd, start, if left > 65536 then 65536 else left)?
+            for b in data {
+                if b != expected[start] { return Unsupported("pack writer changed temporary") }
+                start += 1
+            }
+        }
+    }
+    if file_size(fd)? != expected.len { return Unsupported("pack writer changed temporary") }
+}
+
+fn install_pair(gitdir: str, value: Encoded, fail: str, verified: bool) -> str ! PackErrors {
     let id = oid.parse("sha1", value.name) else |_| { return Unsupported("pack writer name") }
     if value.data.len < 32 ||
         value.data.len > 134217728 ||
@@ -127,6 +152,12 @@ pub fn install_injected(gitdir: str, value: Encoded, fail: str) -> str ! PackErr
     pack_closed = true
     fs_close(idxfile.fd) else |_| { return io }
     idx_closed = true
+    if verified {
+        check_bytes("{temporary}.pack", value.data)?
+        check_bytes("{temporary}.idx", value.index)?
+    } else {
+        validate_pair("{temporary}.pack", "{temporary}.idx")?
+    }
     publish_pair(
         dir,
         "{temporary}.pack",
@@ -150,7 +181,6 @@ fn publish_pair(
     mut idx_owned: bool,
 ) -> str ! PackErrors {
     let stem = "{dir}/pack-{name}"
-    validate_pair(pack_path, idx_path)?
     if fs.exists("{stem}.pack") && !fs.exists("{stem}.idx") {
         // Recover only this content-addressed publication. Verify the orphan
         // against the newly constructed index and unchanged reader before
