@@ -39,6 +39,7 @@ if [ "$(uname -s)" = Linux ]; then
     tools/env python3 -I tools/fsck-commit-graph-limits.py || graph_rc=$?
     tools/env python3 -I tools/fsck-graph-limits.py
     tools/env python3 -I tools/pack-capacity.py
+    tools/env python3 -I tools/fsck-tips-memory.py
     roots_rc=0
     tools/env python3 -I tools/fsck-root-limits.py || roots_rc=$?
     changed_rc=0
