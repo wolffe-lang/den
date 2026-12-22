@@ -142,6 +142,7 @@ fn inspect_pair(
     let end = verify(fd, index)?
     var error_payload = "", failed = false
     verified = true
+    var capture = capture_none()
     var result = project_walk(
         fd,
         end,
@@ -150,6 +151,7 @@ fn inspect_pair(
         compact,
         project,
         mut graph,
+        mut capture,
     ) else |e| match e {
         Unsupported(message) => {
             error_payload = copy message
@@ -229,7 +231,22 @@ fn entry_link(fd: int, end: int, index: Index, offset: int, next: int) -> (int, 
 /// size and header width checks apply before installation and on read.
 fn verify_walk(fd: int, end: int, mut index: Index, strict: bool) -> Inspection ! PackErrors {
     var ignored = members()
-    project_walk(fd, end, mut index, strict, false, discard_body, mut ignored)?
+    var capture = capture_none()
+    project_walk(fd, end, mut index, strict, false, discard_body, mut ignored, mut capture)?
+}
+
+// A whole-object writer can retain verified results of this same walk.
+// Stored-copy repack needs only its deepest link, not the bodies.
+struct Capture {
+    retain: bool,
+    total: int,
+    deepest: int,
+    slots: List[int],
+    bodies: List[Body],
+}
+
+fn capture_none() -> Capture {
+    Capture { retain: false, total: 0, deepest: 0, slots: List[int](), bodies: List[Body]() }
 }
 
 fn project_walk(
@@ -240,6 +257,7 @@ fn project_walk(
     compact: bool,
     project: fn(str, Body) -> Projection,
     mut graph: Members,
+    mut capture: Capture,
 ) -> Inspection ! PackErrors {
     order(mut index)?
     let slots = if compact then member_order(index, mut graph)? else List[int]()
@@ -371,6 +389,16 @@ fn project_walk(
                         // Only its logical owner supplies semantic facts.
                         let slot = slots[node]
                         if slot >= 0 {
+                            if path.len > capture.deepest { capture.deepest = path.len }
+                            if capture.retain {
+                                if body.data.len > 16777216 - capture.total {
+                                    capture.retain = false
+                                } else {
+                                    capture.total += body.data.len
+                                    (mut capture.slots).push(slot)
+                                    (mut capture.bodies).push(copy body)
+                                }
+                            }
                             let row = project(member_name(graph, slot), body)
                             record_member(mut graph, slot, body.kind, body.data.len, row)?
                         }
