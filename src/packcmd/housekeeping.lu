@@ -756,7 +756,7 @@ fn packed_selection(
     var stamps = List[List[int]]()
     for path in paths { (mut stamps).push(reuse_stamp(path[0..path.len - 4])?) }
     let (roots, expected) = closure_roots(repo)?
-    let (name, a, b) = pack.repack_spans(
+    let (verified, a, b) = pack.repack_spans(
         repo.gitdir,
         paths,
         bound,
@@ -767,6 +767,7 @@ fn packed_selection(
         complete_selection,
         mut observer,
     )?
+    let name = verified.name
     if name == "" { return false }
     if fail == "after-publication" { return io }
     if !remove { return true }
@@ -786,7 +787,7 @@ fn packed_selection(
     if current.len != 1 || current[0] != "{stem}.idx" || after.len != 0 {
         prune_packed(repo, false, "")?
     } else {
-        pack.check_remaining(current[0])?
+        pack.check_retained(current[0], verified)?
     }
     if !same_stamp(stamp, replacement_stamp(stem)?) {
         return Unsupported("repack retirement replacement changed")

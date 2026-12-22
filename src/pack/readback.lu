@@ -69,3 +69,20 @@ pub fn check_remaining(path: str) -> () ! PackErrors {
     defer fs_close(fd) else |_| {}
     let _ = verify(fd, index)?
 }
+
+/// Check both files again after retirement against the exact bytes just
+/// built and verified. This includes the two checksums and their binding.
+/// If either file differs, run the full checker for the original diagnostic;
+/// even a valid but different replacement must not inherit the proof.
+pub fn check_retained(path: str, verified: Encoded) -> () ! PackErrors {
+    if !path.ends_with(".idx") { return Unsupported("pack index pathname") }
+    var changed = false
+    check_bytes(path, verified.index) else |_| { changed = true }
+    if !changed {
+        check_bytes("{path[0..path.len - 4]}.pack", verified.data) else |_| { changed = true }
+    }
+    if changed {
+        check_remaining(path)?
+        return Unsupported("repack retirement replacement changed")
+    }
+}

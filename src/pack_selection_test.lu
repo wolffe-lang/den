@@ -57,10 +57,30 @@ fn replacement() -> () ! pack.PackErrors {
     var mismatch = false
     pack.fresh_entry(fresh, damaged, 0) else |_| { mismatch = true }
     assert(mismatch)
+    pack.check_retained("{stem}.idx", value)?
+    var swapped = false
+    pack.check_retained("{stem}.idx", damaged) else |_| { swapped = true }
+    assert(swapped)
     fs.write_bytes("{stem}.pack", damaged.data) else |_| { return io }
     var checksum = false
     pack.check_remaining("{stem}.idx") else |e| match e {
         Unsupported(message) => { checksum = message == "pack checksum" },
+        _ => { return io },
+    }
+    assert(checksum)
+    checksum = false
+    pack.check_retained("{stem}.idx", value) else |e| match e {
+        Unsupported(message) => { checksum = message == "pack checksum" },
+        _ => { return io },
+    }
+    assert(checksum)
+    fs.write_bytes("{stem}.pack", value.data) else |_| { return io }
+    fs.remove("{stem}.idx") else |_| { return io }
+    damaged.index[1032] = (damaged.index[1032] as int ^ 1) as byte
+    fs.write_bytes("{stem}.idx", damaged.index) else |_| { return io }
+    checksum = false
+    pack.check_retained("{stem}.idx", value) else |e| match e {
+        Unsupported(message) => { checksum = message == "pack index checksum" },
         _ => { return io },
     }
     assert(checksum)

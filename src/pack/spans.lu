@@ -257,16 +257,16 @@ pub fn repack_spans(
     project: fn(str, Body) -> Projection,
     select_all: fn(Members, Map[str, bool], Map[str, str], bool) -> bool,
     mut observer: observe.Observer,
-) -> (str, List[int], List[int]) ! PackErrors {
+) -> (Encoded, List[int], List[int]) ! PackErrors {
     var s = new_spans(bound)
     for path in paths {
-        if !span_pair(mut s, path, project, false)? { return ("", List[int](), List[int]()) }
+        if !span_pair(mut s, path, project, false)? { return no_selection() }
         observe.event(mut observer, observe.verifying(), s.table.offsets.len, -1, 0)
     }
     let n = s.table.offsets.len
     observe.event(mut observer, observe.counting(), 0, -1, 0)
     if n == 0 || !select_all(s.graph, roots, expected, keep) {
-        return ("", List[int](), List[int]())
+        return no_selection()
     }
     observe.event(mut observer, observe.counting(), n, n, 0)
     observe.event(mut observer, observe.compressing(), 0, n, 0)
@@ -283,7 +283,12 @@ pub fn repack_spans(
         return Unsupported("repack retirement replacement changed")
     }
     observe.event(mut observer, observe.verifying(), n, n, 0)
-    (name, a, b)
+    (result, a, b)
+}
+
+fn no_selection() -> (Encoded, List[int], List[int]) {
+    let empty = Encoded { data: List[byte](), index: List[byte](), name: "" }
+    (empty, List[int](), List[int]())
 }
 
 // The complete source pack moves by a single displacement. Every OFS
