@@ -107,6 +107,12 @@ pub struct Counts { added: int, deleted: int }
 // Line spans as lines() makes them, with no bound on their number.
 fn spans(data: List[byte]) -> List[Line] {
     var result = List[Line]()
+    // Earlier buffers from geometric growth stay alive through the count.
+    // Include the final unterminated line, but never a phantom line after LF.
+    if data.len > 0 {
+        let tail = if data[data.len - 1] == 10 as byte then 0 else 1
+        (mut result).reserve(bytes_count(data, 10 as byte) + tail)
+    }
     var start = 0, pos = 0
     var hash: int = 0
     while pos < data.len {
