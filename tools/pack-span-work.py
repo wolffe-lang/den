@@ -2,6 +2,7 @@
 import argparse
 from collections import Counter
 from pathlib import Path
+from types import FunctionType, SimpleNamespace
 import runpy
 import shutil
 import subprocess
@@ -60,6 +61,30 @@ def prepare(source, shape):
     return len(objects)
 
 
+def padded_source(source):
+    # Each empty, non-final stored block is five legal bytes. Preserve the
+    # zlib header and Adler-32, and let the normal fixture generator recompute
+    # the entry CRC, index and both trailers. Only the reader's stream bound
+    # can distinguish this from the unpadded body.
+    graph = CAP['GRAPH']
+    write = graph['write_pair']
+    def padded(body):
+        encoded = zlib.compress(body)
+        if body != b'value 0\n':
+            return encoded
+        result = encoded[:2] + b'\0\0\0\xff\xff' * 1024 + encoded[2:]
+        check(zlib.decompress(result) == body, 'padded stream must be valid')
+        return result
+    codec = SimpleNamespace(compress=padded, crc32=zlib.crc32)
+    write_padded = FunctionType(write.__code__, dict(write.__globals__, zlib=codec))
+    folder = source / '.git/objects/pack'
+    for path in folder.iterdir():
+        path.unlink()
+    bodies = graph['graph'](257)[0]
+    for group in (bodies[:-1], bodies[-1:]):
+        write_padded(folder, group)
+
+
 def row(root, marked, den, op, damage, shape):
     source = root / 'source'
     n = prepare(source, shape)
@@ -72,7 +97,9 @@ def row(root, marked, den, op, damage, shape):
         data = git(source, 'cat-file', '--batch-all-objects', '--batch-check=%(objectname)')
     if op == 'repack':
         args, data = ['repack', '-a', '-d', '-n', '-q'], b''
-    if damage:
+    if damage == 'padding':
+        padded_source(source)
+    elif damage:
         p = max((source / folder).glob('*.pack'), key=lambda path: path.stat().st_size)
         raw = bytearray(p.read_bytes())
         if damage == 'short':
@@ -132,7 +159,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=ROOT / 'target') as base:
         marked = mark(Path(base), opt.wolf.resolve())
         cases = [(s, '') for s in ('delta', 'loose', '4k', '1m')] if opt.wide else [
-            ('many', d) for d in ('flip', 'trailer', 'short', '')]
+            ('many', d) for d in ('flip', 'trailer', 'short', 'padding', '')]
         for shape, damage in cases:
             name = opt.op + '-span-' + (shape if opt.wide else damage or 'work')
             try:
