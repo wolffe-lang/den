@@ -749,7 +749,8 @@ fn packed_selection(
     mut observer: observe.Observer,
 ) -> bool ! object.StoreErrors {
     let paths = sorted_names(pack.paths(repo.gitdir)?)
-    if !pack.span_room(paths)? { return false }
+    let bound = pack.span_size(paths)?
+    if bound == 0 { return false }
     let (loose, _) = loose_inventory(repo)?
     if loose.len != 0 { return false }
     var stamps = List[List[int]]()
@@ -758,6 +759,7 @@ fn packed_selection(
     let (name, a, b) = pack.repack_spans(
         repo.gitdir,
         paths,
+        bound,
         roots,
         expected,
         keep,

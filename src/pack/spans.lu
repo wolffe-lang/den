@@ -17,18 +17,22 @@ struct Spans {
 
 /// Reading all input pairs is useful only if they fit the bounded workspace.
 /// The ordinary encoder handles larger stores and all unsupported layouts.
-pub fn span_room(paths: List[str]) -> bool ! PackErrors {
-    var room = 16777216
-    if paths.len == 0 { return false }
+pub fn span_size(paths: List[str]) -> int ! PackErrors {
+    var room = 16777216, bound = 32
+    if paths.len == 0 { return 0 }
     for path in paths {
-        if !path.ends_with(".idx") { return false }
+        if !path.ends_with(".idx") { return 0 }
         for file in [copy path, "{path[0..path.len - 4]}.pack"] {
             let stat = fs_lstat(file)?
-            if stat[0] != 0 || stat[1] < 0 || stat[1] > room { return false }
+            if stat[0] != 0 || stat[1] < 0 || stat[1] > room { return 0 }
             room -= stat[1]
+            if file.ends_with(".pack") {
+                if stat[1] < 32 { return 0 }
+                bound += stat[1] - 32
+            }
         }
     }
-    true
+    bound
 }
 
 fn span_body(
@@ -181,7 +185,7 @@ fn requested(graph: Members, names: Members) -> bool {
     true
 }
 
-fn new_spans() -> Spans {
+fn new_spans(bound: int) -> Spans {
     var s = Spans {
         graph: members(),
         table: empty_table(),
@@ -190,6 +194,9 @@ fn new_spans() -> Spans {
         stamps: List[List[int]](),
         expanded: false,
     }
+    // All entries share one header and trailer. Do not retain the abandoned
+    // doubling buffers while copying the complete input packs.
+    if bound > 0 && bound <= 16777216 { (mut s.data).reserve(bound) }
     put32(mut s.data, 2)
     put32(mut s.data, 0)
     s
@@ -202,8 +209,9 @@ pub fn write_spans(
     paths: List[str],
     names: Members,
     keep_delta: bool,
+    bound: int,
 ) -> str ! PackErrors {
-    var s = new_spans()
+    var s = new_spans(bound)
     for path in paths {
         if !span_pair(mut s, path, discard_body, !keep_delta)? { return "" }
     }
@@ -242,6 +250,7 @@ fn finish_spans(take spans: Spans, paths: List[str]) -> Encoded ! PackErrors {
 pub fn repack_spans(
     gitdir: str,
     paths: List[str],
+    bound: int,
     roots: Map[str, bool],
     expected: Map[str, str],
     keep: bool,
@@ -249,7 +258,7 @@ pub fn repack_spans(
     select_all: fn(Members, Map[str, bool], Map[str, str], bool) -> bool,
     mut observer: observe.Observer,
 ) -> (str, List[int], List[int]) ! PackErrors {
-    var s = new_spans()
+    var s = new_spans(bound)
     for path in paths {
         if !span_pair(mut s, path, project, false)? { return ("", List[int](), List[int]()) }
         observe.event(mut observer, observe.verifying(), s.table.offsets.len, -1, 0)

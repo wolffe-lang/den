@@ -268,7 +268,8 @@ fn pack_objects(args: List[str]) -> int ! object.StoreErrors {
     // A zero depth also forbids retaining an existing chain.
     if !search { mode = "none" }
     let paths = if reuse && mode == "none" then pack.paths(repo.gitdir)? else List[str]()
-    var eligible = pack.span_room(paths)?
+    let bound = pack.span_size(paths)?
+    var eligible = bound > 0
     if eligible {
         let (loose, _) = loose_inventory(repo)?
         eligible = loose.len == 0
@@ -283,6 +284,7 @@ fn pack_objects(args: List[str]) -> int ! object.StoreErrors {
                 paths,
                 selection,
                 keep_delta,
+                bound,
             ) else |e| match e {
                 Unsupported(message) => {
                     failure.code = 1
