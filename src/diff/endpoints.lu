@@ -170,6 +170,10 @@ pub fn changes(
             b += 1
         }
     }
+    // The two sorted endpoints already emitted modifications and type
+    // changes in path order. No unmatched path can add a rename or a copy,
+    // so there is no second list to merge and no keys to materialize.
+    if added.len == 0 && deleted.len == 0 { return out }
     // A one-sided change cannot yield a rename. Retained sources still
     // participate when copy detection is on. Do not copy the added bodies
     // into a candidate pool or charge that pool's budget for an empty search.
