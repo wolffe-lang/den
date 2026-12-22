@@ -272,10 +272,21 @@ fn pack_objects(args: List[str]) -> int ! object.StoreErrors {
     if !eligible { let _ = inventory(repo)? }
     let names = input_names()?
     if eligible {
+        var failure = PendingCheck { code: 0, message: "" }
         region candidate {
-            let name = pack.write_spans(repo.gitdir, paths, names)?
+            let name = pack.write_spans(repo.gitdir, paths, names) else |e| match e {
+                Unsupported(message) => {
+                    failure.code = 1
+                    failure.message = copy message
+                    ""
+                },
+                not_found => { return not_found },
+                denied => { return denied },
+                io => { return io },
+            }
             if name != "" { print(name); return 0 }
         }
+        pending_check(failure)?
         let _ = inventory(repo)?
     }
     var loaded = object.opened(repo)

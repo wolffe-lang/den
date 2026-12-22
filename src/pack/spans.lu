@@ -83,6 +83,7 @@ fn span_pair(mut s: Spans, path: str, project: fn(str, Body) -> Projection) -> b
     let crcs = index_span(index, 1032 + index.count * 20, index.count * 4)?
     let shift = s.data.len - 12
     append_range(payload, mut s.data, 12, end - 12)?
+    var message = ""
     for rank in 0..index.count {
         let node = index.by_offset[rank], slot = slots[node]
         if slot < 0 { return false }
@@ -93,9 +94,23 @@ fn span_pair(mut s: Spans, path: str, project: fn(str, Body) -> Projection) -> b
             index.offsets[index.by_offset[rank + 1]] + shift
         }
         region entry {
-            if !span_body(mut s, slot, start, stop, be32(crcs, node * 4), project)? { return false }
+            let ok = span_body(
+                mut s,
+                slot,
+                start,
+                stop,
+                be32(crcs, node * 4),
+                project,
+            ) else |e| match e {
+                Unsupported(reason) => { message = copy reason; break },
+                not_found => { return not_found },
+                denied => { return denied },
+                io => { return io },
+            }
+            if !ok { return false }
         }
     }
+    if message != "" { return Unsupported(message) }
     (mut s.stamps).push(copy a)
     (mut s.stamps).push(copy b)
     true
