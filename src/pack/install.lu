@@ -158,6 +158,14 @@ fn install_pair(gitdir: str, value: Encoded, fail: str, verified: bool) -> str !
     } else {
         validate_pair("{temporary}.pack", "{temporary}.idx")?
     }
+    // Repacking one complete pack often produces exactly the pair already
+    // installed. Compare it independently instead of rebuilding every chain.
+    let stem = "{dir}/pack-{value.name}"
+    if verified && fs.exists("{stem}.pack") && fs.exists("{stem}.idx") {
+        check_bytes("{stem}.pack", value.data)?
+        check_bytes("{stem}.idx", value.index)?
+        return copy value.name
+    }
     publish_pair(
         dir,
         "{temporary}.pack",

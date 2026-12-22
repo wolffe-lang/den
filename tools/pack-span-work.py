@@ -181,7 +181,16 @@ def row(root, marked, den, op, damage, shape):
                 for loose in copies:
                     loose.unlink()
             idx, = (repo / folder).glob('*.idx')
-            git(repo, 'verify-pack', idx)
+            listing = git(repo, 'verify-pack', '-v', idx)
+            if shape in ('delta', 'deep-ofs', 'deep-ref'):
+                depths = [int(cols[5]) for line in listing.splitlines()
+                          if len(cols := line.split()) == 7 and len(cols[0]) == 40]
+                if op == 'writer':
+                    check(not depths, 'window zero emitted a delta')
+                elif shape == 'delta':
+                    check(depths, 'shared-base deltas disappeared')
+                else:
+                    check(sorted(depths) == list(range(1, 51)), 'stored chain changed')
             check(CAP['state'](repo) == before, 'object inventory changed')
         outcomes.append((rc, out, err, snapshot(repo)))
     check(outcomes[0] == outcomes[1], 'marked and ordinary command differ')

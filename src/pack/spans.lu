@@ -1,4 +1,4 @@
-// Bounded whole-entry reuse. Verify the original index and pack, then check
+// Bounded stored-entry reuse. Verify the original index and pack, then check
 // exactly the bytes copied to the candidate, including the span boundaries.
 // No encoder or caller-supplied pair can enter the verified publication path.
 use hash
@@ -12,6 +12,7 @@ struct Spans {
     data: List[byte],
     crc: List[int],
     stamps: List[List[int]],
+    expanded: bool,
 }
 
 /// Reading all input pairs is useful only if they fit the bounded workspace.
@@ -70,7 +71,34 @@ fn span_body(
     true
 }
 
-fn span_pair(mut s: Spans, path: str, project: fn(str, Body) -> Projection) -> bool ! PackErrors {
+// A delta pack may retain decoded bodies and a compressor workspace. Never
+// accumulate either across source pairs. Only verified scalar columns, raw
+// names, stamps and output bytes survive this region.
+fn span_pair(
+    mut s: Spans,
+    path: str,
+    project: fn(str, Body) -> Projection,
+    expand: bool,
+) -> bool ! PackErrors {
+    var valid = false, reason = ""
+    region pair {
+        valid = span_pair_work(mut s, path, project, expand) else |e| match e {
+            Unsupported(message) => { reason = copy message; false },
+            not_found => { return not_found },
+            denied => { return denied },
+            io => { return io },
+        }
+    }
+    if reason != "" { return Unsupported(reason) }
+    valid
+}
+
+fn span_pair_work(
+    mut s: Spans,
+    path: str,
+    project: fn(str, Body) -> Projection,
+    expand: bool,
+) -> bool ! PackErrors {
     let fd = fs_open(path)?
     defer fs_close(fd) else |_| {}
     let pack_path = "{path[0..path.len - 4]}.pack"
@@ -79,15 +107,26 @@ fn span_pair(mut s: Spans, path: str, project: fn(str, Body) -> Projection) -> b
     let a = fs_fstat_record(fd) else |_| { return io }
     let b = fs_fstat_record(payload) else |_| { return io }
     if a[1] > 16777216 || b[1] > 16777216 - s.data.len { return false }
-    let index = load_index_at(path, fd)?
+    var index = load_index_at(path, fd)?
+    // A small pack can also have a valid nonminimal large-offset table.
+    // Its regenerated index would not necessarily be byte-identical.
+    if index.size != 1072 + 28 * index.count { return false }
     let end = verify(payload, index)?
     let id = oid.from_bytes("sha1", index.pack_sum) else |_| { return false }
     let hex = oid.hex(id) else |_| { return false }
     if !path.ends_with("pack-{hex}.idx") { return false }
-    let slots = member_order(index, mut s.graph)?
     let crcs = index_span(index, 1032 + index.count * 20, index.count * 4)?
     let shift = s.data.len - 12
     append_range(payload, mut s.data, 12, end - 12)?
+    (mut s.stamps).push(copy a)
+    (mut s.stamps).push(copy b)
+    for k in 0..index.count {
+        let offset = index.offsets[k]
+        if s.data[shift + offset] as int >> 4 & 7 >= 6 {
+            return delta_spans(mut s, payload, end, mut index, crcs, shift, project, expand)?
+        }
+    }
+    let slots = member_order(index, mut s.graph)?
     var message = ""
     for rank in 0..index.count {
         let node = index.by_offset[rank], slot = slots[node]
@@ -116,8 +155,6 @@ fn span_pair(mut s: Spans, path: str, project: fn(str, Body) -> Projection) -> b
         }
     }
     if message != "" { return Unsupported(message) }
-    (mut s.stamps).push(copy a)
-    (mut s.stamps).push(copy b)
     true
 }
 
@@ -151,6 +188,7 @@ fn new_spans() -> Spans {
         data: "PACK".bytes(),
         crc: crc32_table(),
         stamps: List[List[int]](),
+        expanded: false,
     }
     put32(mut s.data, 2)
     put32(mut s.data, 0)
@@ -162,11 +200,13 @@ fn new_spans() -> Spans {
 pub fn write_spans(gitdir: str, paths: List[str], names: Members) -> str ! PackErrors {
     var s = new_spans()
     for path in paths {
-        if !span_pair(mut s, path, discard_body)? { return "" }
+        if !span_pair(mut s, path, discard_body, true)? { return "" }
     }
     if !requested(s.graph, names) { return "" }
+    // Newly compressed entries still require independent validation on disk.
+    let copied = !s.expanded
     let result = finish_spans(take s, paths)?
-    install_pair(gitdir, result, "", true)?
+    install_pair(gitdir, result, "", copied)?
 }
 
 fn finish_spans(take spans: Spans, paths: List[str]) -> Encoded ! PackErrors {
@@ -206,7 +246,7 @@ pub fn repack_spans(
 ) -> (str, List[int], List[int]) ! PackErrors {
     var s = new_spans()
     for path in paths {
-        if !span_pair(mut s, path, project)? { return ("", List[int](), List[int]()) }
+        if !span_pair(mut s, path, project, false)? { return ("", List[int](), List[int]()) }
         observe.event(mut observer, observe.verifying(), s.table.offsets.len, -1, 0)
     }
     let n = s.table.offsets.len
@@ -230,4 +270,85 @@ pub fn repack_spans(
     }
     observe.event(mut observer, observe.verifying(), n, n, 0)
     (name, a, b)
+}
+
+// The complete source pack moves by a single displacement. Every OFS
+// distance and every REF name therefore remains valid in the combined
+// pack. Overlap and chains beyond the writer's budget still go through
+// the full planner, which may select a different copy of a base.
+fn delta_spans(
+    mut s: Spans,
+    fd: int,
+    end: int,
+    mut index: Index,
+    crcs: List[byte],
+    shift: int,
+    project: fn(str, Body) -> Projection,
+    expand: bool,
+) -> bool ! PackErrors {
+    var capture = capture_none()
+    capture.retain = expand
+    let first = s.graph.physical.len
+    let _ = project_walk(
+        fd,
+        end,
+        mut index,
+        true,
+        true,
+        project,
+        mut s.graph,
+        mut capture,
+    ) else |_| {
+        // Preserve the ordinary reader's diagnostic ordering on a refusal.
+        return false
+    }
+    if s.graph.logical.len != s.graph.physical.len { return false }
+    if expand {
+        if !capture.retain || capture.slots.len != index.count { return false }
+        while s.data.len > shift + 12 { let _ = (mut s.data).pop() else 0 as byte }
+        s.expanded = true
+        return emit_expanded(mut s, capture)?
+    }
+    if capture.deepest > 50 { return false }
+    for rank in 0..index.count {
+        let node = index.by_offset[rank]
+        let start = index.offsets[node] + shift
+        let stop = if rank + 1 == index.count {
+            s.data.len
+        } else {
+            index.offsets[index.by_offset[rank + 1]] + shift
+        }
+        var crc: int = 4294967295
+        for i in start..stop { crc = s.crc[(crc ^ s.data[i] as int) & 255] ^ crc >> 8 }
+        crc ^= 4294967295
+        if crc != be32(crcs, node * 4) { return Unsupported("pack entry CRC") }
+        (mut s.table.offsets).push(start)
+        (mut s.table.crcs).push(crc)
+        let slot = s.graph.physical[first + rank]
+        for i in slot * 20..slot * 20 + 20 { (mut s.table.names).push(s.graph.raw[i]) }
+    }
+    true
+}
+
+// No-delta output is still whole-object output. Use the checked bodies,
+// not a second lookup walking each one's chain from the leaf back up.
+fn emit_expanded(mut s: Spans, capture: Capture) -> bool ! PackErrors {
+    var tables = zlib.tables()
+    for i in 0..capture.slots.len {
+        region entry {
+            let kind = kind_number(capture.bodies[i].kind) else |_| { return false }
+            let compressed = deflated(mut tables, capture.bodies[i].data) else |_| { return false }
+            let header = entry_header(kind, capture.bodies[i].data.len)
+            let at = s.data.len
+            if header.len + compressed.len > 16777216 - at { return false }
+            append_write(mut s.data, header)
+            append_write(mut s.data, compressed)
+            let crc = crc32_update(s.crc, 0, header, header.len)
+            (mut s.table.crcs).push(crc32_update(s.crc, crc, compressed, compressed.len))
+            (mut s.table.offsets).push(at)
+            let slot = capture.slots[i]
+            for j in slot * 20..slot * 20 + 20 { (mut s.table.names).push(s.graph.raw[j]) }
+        }
+    }
+    true
 }

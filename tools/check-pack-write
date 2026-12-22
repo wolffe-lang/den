@@ -27,3 +27,4 @@ cat target/pack-write-checked.json
 python3 -I -c 'import json; rows=[json.loads(x) for x in open("target/pack-write-checked.json") if x.startswith("{")]; assert len(rows)==1 and rows[0]["verdict"]=="exit(0)", rows'
 echo 'pack writer: native/release Git verification, size bar, immutable commands, failure publication and actual checked; zero skips'
 tools/env python3 -I tools/pack-span-work.py --wolf "$WOLF" --op writer
+tools/env python3 -I tools/pack-span-work.py --wolf "$WOLF" --op writer --chains
