@@ -197,10 +197,15 @@ fn new_spans() -> Spans {
 
 /// Publish only a complete, deduplicated packed selection. An empty answer
 /// sends the caller back to ordinary object reads and compression.
-pub fn write_spans(gitdir: str, paths: List[str], names: Members) -> str ! PackErrors {
+pub fn write_spans(
+    gitdir: str,
+    paths: List[str],
+    names: Members,
+    keep_delta: bool,
+) -> str ! PackErrors {
     var s = new_spans()
     for path in paths {
-        if !span_pair(mut s, path, discard_body, true)? { return "" }
+        if !span_pair(mut s, path, discard_body, !keep_delta)? { return "" }
     }
     if !requested(s.graph, names) { return "" }
     // Newly compressed entries still require independent validation on disk.

@@ -1013,8 +1013,20 @@ nondefault window/depth settings remain named refusals. Wire services call the
 shared encoder directly; received thin streams are reconstructed as canonical
 loose objects rather than installed as thin on-disk packs.
 
-Publication writes and syncs an exclusive temporary pair, validates every object
-through the existing reader, then renames pack before idx and syncs the directory.
+For a complete selection of disjoint packed objects, the writer can reuse
+verified entries with `--window=0`, including existing delta chains. The
+zero window disables searching for new deltas. `--depth=0` or a zero window
+with `--no-reuse-delta` expands the chains instead. `--no-reuse-object`
+still recompresses the objects. Repack can keep entire delta chains when
+all members move together. These paths use a bounded workspace for sources
+whose packs and indexes together fit in 16 MiB. Larger or overlapping inputs
+use the ordinary planner and encoder.
+
+Publication writes and syncs an exclusive temporary pair. Newly encoded
+objects are validated through the reader; copied entries are checked against
+their source indexes, CRCs and canonical identities, and both temporary files
+are compared byte for byte with the verified result. Publication then renames
+pack before idx and syncs the directory.
 Ordinary failures clean owned temporaries. A repeated publication can restore a
 missing index after independently verifying the orphan pack against the new index.
 This is not a two-file transaction; the writer itself never prunes loose objects.

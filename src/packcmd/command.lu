@@ -228,16 +228,19 @@ fn verify_pack(args: List[str]) -> int ! object.StoreErrors {
 }
 
 fn pack_objects(args: List[str]) -> int ! object.StoreErrors {
-    var mode = "ref", base = "", reuse = true
+    var mode = "ref", base = "", reuse = true, keep_delta = true, search = true
     for arg in args[1..] {
         if arg == "--no-reuse-object" {
             reuse = false
-        } else if arg == "-q" || arg == "--no-reuse-delta" {
+        } else if arg == "--no-reuse-delta" {
+            keep_delta = false
+        } else if arg == "-q" {
             continue
         } else if arg == "--delta-base-offset" {
             mode = "ofs"
         } else if arg == "--window=0" || arg == "--depth=0" {
-            mode = "none"
+            search = false
+            if arg == "--depth=0" { keep_delta = false }
         } else if arg == "--window=10" || arg == "--depth=50" {
             continue
         } else if arg.starts_with("-") {
@@ -261,8 +264,9 @@ fn pack_objects(args: List[str]) -> int ! object.StoreErrors {
     if base != ".git/objects/pack/pack" && base != "{repo.gitdir}/objects/pack/pack" {
         return Unsupported("pack-objects output base (requires objects/pack/pack)")
     }
-    // For whole-object output, a complete packed selection can keep every
-    // compressed stream. Loose copies still take precedence in the reader.
+    // A zero search window forbids new deltas, not reuse of verified ones.
+    // A zero depth also forbids retaining an existing chain.
+    if !search { mode = "none" }
     let paths = if reuse && mode == "none" then pack.paths(repo.gitdir)? else List[str]()
     var eligible = pack.span_room(paths)?
     if eligible {
@@ -274,7 +278,12 @@ fn pack_objects(args: List[str]) -> int ! object.StoreErrors {
     if eligible {
         var failure = PendingCheck { code: 0, message: "" }
         region candidate {
-            let name = pack.write_spans(repo.gitdir, paths, selection) else |e| match e {
+            let name = pack.write_spans(
+                repo.gitdir,
+                paths,
+                selection,
+                keep_delta,
+            ) else |e| match e {
                 Unsupported(message) => {
                     failure.code = 1
                     failure.message = copy message
