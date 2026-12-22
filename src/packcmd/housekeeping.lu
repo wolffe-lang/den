@@ -353,6 +353,20 @@ pub fn recover_repack(repo: repository.Repo, fail: str) -> () ! object.StoreErro
         }
         (mut old_names).push(copy old)
     }
+    finish_retirement(repo, name, stamp, old_names, fail)?
+}
+
+// Both restart recovery and an uninterrupted repack check the identity of
+// the fully verified replacement before each irreversible removal.
+fn finish_retirement(
+    repo: repository.Repo,
+    name: str,
+    stamp: List[int],
+    old_names: List[str],
+    fail: str,
+) -> () ! object.StoreErrors {
+    let journal = "{repo.gitdir}/objects/info/den-repack-retire"
+    let dir = "{repo.gitdir}/objects/pack"
     for old in old_names {
         let stem = "{dir}/pack-{old}"
         // Each removal is irreversible: the replacement must still be the pair
@@ -614,22 +628,7 @@ fn retire_packs(
     indexes: List[str],
     fail: str,
 ) -> () ! object.StoreErrors {
-    var journal_text = "den-repack-retire-v1\n{name}\n"
-    for path in indexes {
-        if path == "{repo.gitdir}/objects/pack/pack-{name}.idx" { continue }
-        let prefix = "{repo.gitdir}/objects/pack/pack-"
-        if !path.starts_with(prefix) { return Unsupported("repack retirement filename") }
-        let old = path[prefix.len..path.len - 4]
-        let _ = oid.parse("sha1", old)?
-        journal_text = "{journal_text}{old}\n"
-    }
-    journal_text = "{journal_text}complete\n"
-    let journal = "{repo.gitdir}/objects/info/den-repack-retire"
-    var file = fs.create_new_with_mode(journal, 0o444)?
-    defer fs_close(file.fd) else |_| {}
-    fs.write_chunk(mut file, journal_text.bytes())?
-    fsync.file(mut file, "ordered")?
-    fsync.dir("{repo.gitdir}/objects/info", "ordered")?
+    let _ = record_retirement(repo, name, indexes)?
     if fail == "after-retirement-record" { return io }
     recover_repack(repo, fail)?
 }
@@ -678,4 +677,28 @@ fn housekeeping(args: List[str], mut observer: observe.Observer) -> int ! object
         print("Nothing new to pack.")
     }
     0
+}
+
+fn record_retirement(
+    repo: repository.Repo,
+    name: str,
+    indexes: List[str],
+) -> str ! object.StoreErrors {
+    var journal_text = "den-repack-retire-v1\n{name}\n"
+    for path in indexes {
+        if path == "{repo.gitdir}/objects/pack/pack-{name}.idx" { continue }
+        let prefix = "{repo.gitdir}/objects/pack/pack-"
+        if !path.starts_with(prefix) { return Unsupported("repack retirement filename") }
+        let old = path[prefix.len..path.len - 4]
+        let _ = oid.parse("sha1", old)?
+        journal_text = "{journal_text}{old}\n"
+    }
+    journal_text = "{journal_text}complete\n"
+    let journal = "{repo.gitdir}/objects/info/den-repack-retire"
+    var file = fs.create_new_with_mode(journal, 0o444)?
+    defer fs_close(file.fd) else |_| {}
+    fs.write_chunk(mut file, journal_text.bytes())?
+    fsync.file(mut file, "ordered")?
+    fsync.dir("{repo.gitdir}/objects/info", "ordered")?
+    journal_text
 }

@@ -2,6 +2,7 @@
 // exactly the bytes copied to the candidate, including the span boundaries.
 // No encoder or caller-supplied pair can enter the verified publication path.
 use hash
+use observe
 use oid
 use zlib
 
@@ -139,9 +140,7 @@ fn requested(graph: Members, names: Members) -> bool {
     true
 }
 
-/// Publish only a complete, deduplicated packed selection. An empty answer
-/// sends the caller back to ordinary object reads and compression.
-pub fn write_spans(gitdir: str, paths: List[str], names: Members) -> str ! PackErrors {
+fn new_spans() -> Spans {
     var s = Spans {
         graph: members(),
         table: empty_table(),
@@ -151,10 +150,23 @@ pub fn write_spans(gitdir: str, paths: List[str], names: Members) -> str ! PackE
     }
     put32(mut s.data, 2)
     put32(mut s.data, 0)
+    s
+}
+
+/// Publish only a complete, deduplicated packed selection. An empty answer
+/// sends the caller back to ordinary object reads and compression.
+pub fn write_spans(gitdir: str, paths: List[str], names: Members) -> str ! PackErrors {
+    var s = new_spans()
     for path in paths {
         if !span_pair(mut s, path, discard_body)? { return "" }
     }
     if !requested(s.graph, names) { return "" }
+    let result = finish_spans(take s, paths)?
+    install_pair(gitdir, result, "", true)?
+}
+
+fn finish_spans(take spans: Spans, paths: List[str]) -> Encoded ! PackErrors {
+    var s = spans
     let n = s.table.offsets.len
     var slots = List[int]()
     (mut slots).reserve(n)
@@ -172,5 +184,46 @@ pub fn write_spans(gitdir: str, paths: List[str], names: Members) -> str ! PackE
             return Unsupported("pack reuse source changed")
         }
     }
-    install_pair(gitdir, Encoded { data: s.data, index: index, name: name }, "", true)?
+    Encoded { data: s.data, index: index, name: name }
+}
+
+/// Combine disjoint packed inventories only after the caller's typed walk
+/// selects every object. Report the stamp of the final pair whose complete
+/// bytes were checked, for the journal's per-removal freshness checks.
+pub fn repack_spans(
+    gitdir: str,
+    paths: List[str],
+    roots: Map[str, bool],
+    expected: Map[str, str],
+    keep: bool,
+    project: fn(str, Body) -> Projection,
+    select_all: fn(Members, Map[str, bool], Map[str, str], bool) -> bool,
+    mut observer: observe.Observer,
+) -> (str, List[int], List[int]) ! PackErrors {
+    var s = new_spans()
+    for path in paths {
+        if !span_pair(mut s, path, project)? { return ("", List[int](), List[int]()) }
+        observe.event(mut observer, observe.verifying(), s.table.offsets.len, -1, 0)
+    }
+    let n = s.table.offsets.len
+    observe.event(mut observer, observe.counting(), 0, -1, 0)
+    if n == 0 || !select_all(s.graph, roots, expected, keep) {
+        return ("", List[int](), List[int]())
+    }
+    observe.event(mut observer, observe.counting(), n, n, 0)
+    observe.event(mut observer, observe.compressing(), 0, n, 0)
+    let result = finish_spans(take s, paths)?
+    observe.event(mut observer, observe.compressing(), n, n, 0)
+    observe.event(mut observer, observe.writing(), 0, n, 0)
+    let name = install_pair(gitdir, result, "", true)?
+    observe.event(mut observer, observe.writing(), n, n, 0)
+    let stem = "{gitdir}/objects/pack/pack-{name}"
+    let a = fs_lstat("{stem}.idx")?, b = fs_lstat("{stem}.pack")?
+    check_bytes("{stem}.idx", result.index)?
+    check_bytes("{stem}.pack", result.data)?
+    if !same_read_index("{stem}.idx", a) || !same_read_index("{stem}.pack", b) {
+        return Unsupported("repack retirement replacement changed")
+    }
+    observe.event(mut observer, observe.verifying(), n, n, 0)
+    (name, a, b)
 }
