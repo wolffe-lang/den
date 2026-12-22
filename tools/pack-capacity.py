@@ -120,10 +120,20 @@ def hostile(parent, den):
     prepare(repo, 'many', 3)
     old = state(repo)
     data = b'0' * (2*M) + b'\n'
-    for tool in (GIT, den):
-        rc, _, err = run(tool, repo, 'pack-objects', '-q', '.git/objects/pack/pack', data=data, bounded=True)
-        check(rc == 128 and err and b'trap' not in err, (rc, err[:120]))
-        check(state(repo) == old, 'mutation after invalid object token')
+    # An aborted pack-objects may leave its own temporary. Never pass the
+    # other command a directory that the first command has already changed.
+    for tool, name in ((GIT, 'oracle'), (den, 'candidate')):
+        arm = parent / name
+        shutil.copytree(repo, arm)
+        folder = arm / '.git/objects/pack'
+        before = {p.name: (p.stat().st_mode, p.read_bytes()) for p in folder.iterdir()}
+        rc, out, err = run(tool, arm, 'pack-objects', '-q', '.git/objects/pack/pack', data=data, bounded=True)
+        after = {p.name: (p.stat().st_mode, p.read_bytes()) for p in folder.iterdir()}
+        print('invalid-token', name, 'exit', rc, 'extra files', sorted(after.keys() - before.keys()), flush=True)
+        check(rc == 128 and not out and err and b'trap' not in err, (name, rc, err[:120]))
+        check(state(arm) == old, 'mutation after invalid object token')
+        if name == 'candidate':
+            check(after == before, 'candidate changed a pack file or left a temporary')
 
 
 def main():
