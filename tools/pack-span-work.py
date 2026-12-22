@@ -24,10 +24,27 @@ def mark(dest, wolf):
         text = source.read_text()
         check(text.count(anchor) == 1, anchor)
         source.write_text(text.replace(anchor, code + '\n' + anchor))
+    # The root heap is not on the explicit-region ledger. The writer already
+    # has a candidate region; give the marked repack invocation a counted
+    # owner as well. No marked code enters a timed binary.
+    source = dest / 'src/den.lu'
+    text = source.read_text()
+    anchor = '"repack" => { return packcmd.run_observed(args, mut observer) },'
+    check(text.count(anchor) == 1, anchor)
+    source.write_text(text.replace(anchor, '"repack" => { region counted { '
+                                   'return packcmd.run_observed(args, mut observer) } },'))
     source = dest / 'src/pack/spans.lu'
     text = source.read_text()
     anchor = '    append_range(payload, mut s.data, 12, end - 12)?'
     check(text.count(anchor) == 1, anchor)
+    # Count actual allocation on the same owning region, not just a zero
+    # from an unobserved root. The 12-byte header is in this buffer already.
+    header = '    put32(mut s.data, 2)'
+    start = '    var s = Spans {'
+    check(text.count(header) == text.count(start) == 1, 'span buffer')
+    text = text.replace(start, '    let before = live_region_bytes()\n' + start)
+    text = text.replace(header, '    let owned = live_region_bytes() - before\n'
+                         '    eprint("WORK owned {owned}")\n' + header)
     source.write_text(text.replace(anchor, '    let initial = live_region_bytes()\n' + anchor +
                                    '\n    let growth = live_region_bytes() - initial' +
                                    '\n    eprint("WORK growth {growth}")'))
@@ -300,8 +317,11 @@ def row(root, marked, den, op, damage, shape):
                 check(work[b'WORK compare'] >= 6 and not work[b'WORK reparse'],
                       'expect a fresh comparison of both files without rebuilding index order')
             if shape in ('4k', '1m'):
-                print('BUFFER', op, shape, 'growth during append', growth, flush=True)
+                owned = [int(k.split()[2]) for k in work.elements() if k.startswith(b'WORK owned ')]
+                print('BUFFER', op, shape, 'growth during append', growth, 'owned', owned, flush=True)
                 check(len(growth) == 2 and max(growth) < 65536, 'output grew during append')
+                payload = sum(p.stat().st_size - 32 for p in (source / folder).glob('*.pack'))
+                check(len(owned) == 1 and owned[0] >= payload, 'span reservation was not observed')
                 print('SCALAR', op, shape, 'adler', work[b'WORK scalar-adler'], 'crc', work[b'WORK scalar-crc'])
                 check(not work[b'WORK scalar-adler'] and not work[b'WORK scalar-crc'],
                       'large bodies used one dependent checksum step per byte')
