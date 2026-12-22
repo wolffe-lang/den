@@ -41,6 +41,15 @@ def mark(dest, wolf):
     anchor = 'fn check_bytes(path: str, expected: List[byte]) -> () ! PackErrors {'
     check(text.count(anchor) == 1, anchor)
     source.write_text(text.replace(anchor, anchor + '\n    eprint("WORK compare")'))
+    # Count calls entering the byte-at-a-time checksum loops. Small tails
+    # are expected; a full large body should take neither scalar path.
+    for file, anchor, predicate, label in (
+            ('zlib/inflate', '    for value in src {', 'src.len >= 4096', 'adler'),
+            ('pack/spans', '    for i in start..end { c = s.crc', 'end - start >= 4096', 'crc')):
+        source = dest / ('src/' + file + '.lu')
+        text = source.read_text()
+        check(text.count(anchor) == 1, anchor)
+        source.write_text(text.replace(anchor, '    if ' + predicate + ' { eprint("WORK scalar-' + label + '") }\n' + anchor))
     subprocess.run([wolf, 'build', '--deny-warnings', 'src/den.lu', '-o', 'marked-den'], cwd=dest, check=True)
     return dest / 'marked-den'
 
@@ -293,6 +302,9 @@ def row(root, marked, den, op, damage, shape):
             if shape in ('4k', '1m'):
                 print('BUFFER', op, shape, 'growth during append', growth, flush=True)
                 check(len(growth) == 2 and max(growth) < 65536, 'output grew during append')
+                print('SCALAR', op, shape, 'adler', work[b'WORK scalar-adler'], 'crc', work[b'WORK scalar-crc'])
+                check(not work[b'WORK scalar-adler'] and not work[b'WORK scalar-crc'],
+                      'large bodies used one dependent checksum step per byte')
 
 
 def main():

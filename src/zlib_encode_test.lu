@@ -16,6 +16,20 @@ fn main() -> int ! {
     dictionary,
     checksum,
 } {
+    for size in [0, 1, 63, 64, 65, 4095, 4096, 4097, 65535, 65536, 65537, 131073] {
+        region checksum {
+            var data = List[byte](), a = 1, b = 0
+            (mut data).reserve(size)
+            for i in 0..size {
+                let value = if i % 5 == 0 then i & 255 else 255
+                (mut data).push(value as byte)
+                a = (a + value) % 65521
+                b = (b + a) % 65521
+            }
+            assert(zlib.adler32(data) == b * 65536 + a)
+        }
+    }
+    print("PASS Adler sums across batch boundaries")
     let input: List[byte] = [0 as byte, 255 as byte, 0 as byte, 255 as byte, 0 as byte, 255 as byte]
     for level in [0, 1, -1] {
         region sample {
