@@ -6,6 +6,7 @@ import runpy
 import shutil
 import subprocess
 import tempfile
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 CAP = runpy.run_path(str(ROOT / 'tools/pack-capacity.py'))
@@ -17,6 +18,7 @@ def mark(dest, wolf):
     for name, anchor, code in (
             ('inflate', '    if size < 0 || start < 0 || base < 0 || base > st.at',
              '    if st.phase == 0 { eprint("WORK inflate") }'),
+            ('inflate', '    if src.len < 2 { return truncated }', '    eprint("WORK loose")'),
             ('deflate', '    if t.heads.len != 32768 || t.links.len != 32768', '    eprint("WORK deflate")')):
         source = dest / f'src/zlib/{name}.lu'
         text = source.read_text()
@@ -26,14 +28,48 @@ def mark(dest, wolf):
     return dest / 'marked-den'
 
 
-def row(root, marked, den, op, damage):
+def prepare(source, shape):
+    graph = CAP['GRAPH']
+    if shape == 'many':
+        return CAP['prepare'](source, 'many', 257)
+    if shape == 'delta':
+        graph['PACK']['fixture'](source, 'ofs')
+        graph['PACK']['members'](source, 'ofs')
+        idx, = (source / '.git/objects/pack').glob('*.idx')
+        depth = [int(cols[5]) for line in git(source, 'verify-pack', '-v', idx).splitlines()
+                 if len(cols := line.split()) == 7 and len(cols[0]) == 40]
+        check(depth and max(depth) > 0, 'no offset deltas in fixture')
+        print('SOURCE delta entries', len(depth), 'depth', max(depth))
+        return 98
+    graph['init'](source)
+    if shape == 'loose':
+        objects = graph['graph'](2048)[0]
+        for kind, body in objects:
+            data = graph['canonical'](kind, body)
+            name = graph['sha'](data).hex()
+            path = source / '.git/objects' / name[:2] / name[2:]
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(zlib.compress(data))
+    else:
+        size, count = {'4k': (4096, 1024), '1m': (1 << 20, 8)}[shape]
+        objects = CAP['blob_graph']([size] * count, True)
+        for group in (objects[:-1], objects[-1:]):
+            graph['write_pair'](source / '.git/objects/pack', group)
+    tip = graph['sha'](graph['canonical'](*objects[-1])).hex()
+    (source / '.git/refs/heads/main').write_text(tip + '\n')
+    return len(objects)
+
+
+def row(root, marked, den, op, damage, shape):
     source = root / 'source'
-    n = CAP['prepare'](source, 'many', 257)
+    n = prepare(source, shape)
     before = CAP['state'](source)
     folder = Path('.git/objects/pack')
     args = ['pack-objects', '-q', '--window=0', '.git/objects/pack/pack']
     data = b''.join(line[:40].upper() + b' optional path\n' for line in reversed(before[1]))
     data += data.splitlines()[0]  # duplicate without newline
+    if shape != 'many':
+        data = git(source, 'cat-file', '--batch-all-objects', '--batch-check=%(objectname)')
     if op == 'repack':
         args, data = ['repack', '-a', '-d', '-n', '-q'], b''
     if damage:
@@ -63,14 +99,26 @@ def row(root, marked, den, op, damage):
                 for path in (repo / folder).iterdir():
                     if path.stem != stem:
                         path.unlink()
+            if shape == 'loose':
+                copies = list((repo / '.git/objects').glob('??/' + '?' * 38))
+                check(len(copies) == (n if op == 'writer' else 0), 'wrong loose retention')
+                for loose in copies:
+                    loose.unlink()
             idx, = (repo / folder).glob('*.idx')
             git(repo, 'verify-pack', idx)
             check(CAP['state'](repo) == before, 'object inventory changed')
         outcomes.append((rc, out, err, snapshot(repo)))
     check(outcomes[0] == outcomes[1], 'marked and ordinary command differ')
     if not damage:
-        print('WORK', op, 'objects', n, 'inflates', work[b'WORK inflate'], 'deflates', work[b'WORK deflate'])
-        check(work == Counter({b'WORK inflate': n}), 'expected one decode and no recompression per object')
+        print('WORK', op, shape, 'objects', n, 'packed', work[b'WORK inflate'],
+              'loose', work[b'WORK loose'], 'deflates', work[b'WORK deflate'], flush=True)
+        if shape == 'loose':
+            check(work[b'WORK loose'] == n and work[b'WORK inflate'] <= n and work[b'WORK deflate'] >= n,
+                  'expect a single loose read and at most one packed check per object')
+        elif shape == 'delta':
+            check(work[b'WORK inflate'] <= 2 * n and work[b'WORK inflate'] >= n, 'delta reconstruction repeated')
+        else:
+            check(work == Counter({b'WORK inflate': n}), 'expected one decode and no recompression per object')
 
 
 def main():
@@ -78,15 +126,18 @@ def main():
     parser.add_argument('--wolf', required=True, type=Path)
     parser.add_argument('--den', type=Path, default=ROOT / 'target/release/den')
     parser.add_argument('--op', choices=['writer', 'repack'], required=True)
+    parser.add_argument('--wide', action='store_true')
     opt = parser.parse_args()
     failed = False
     with tempfile.TemporaryDirectory(dir=ROOT / 'target') as base:
         marked = mark(Path(base), opt.wolf.resolve())
-        for damage in ('flip', 'trailer', 'short', ''):
-            name = opt.op + '-span-' + (damage or 'work')
+        cases = [(s, '') for s in ('delta', 'loose', '4k', '1m')] if opt.wide else [
+            ('many', d) for d in ('flip', 'trailer', 'short', '')]
+        for shape, damage in cases:
+            name = opt.op + '-span-' + (shape if opt.wide else damage or 'work')
             try:
                 with tempfile.TemporaryDirectory(dir=base) as scratch:
-                    row(Path(scratch), marked, opt.den.resolve(), opt.op, damage)
+                    row(Path(scratch), marked, opt.den.resolve(), opt.op, damage, shape)
             except Exception as exc:
                 print('FAIL', name, flush=True)
                 print(str(exc)[:400], flush=True)
