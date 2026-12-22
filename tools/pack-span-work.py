@@ -134,6 +134,58 @@ def rewritten_source(source, damage):
     prefix.with_suffix('.pack').write_bytes(data)
 
 
+def missing_base(source):
+    # Keep both outer checksums and the dependent entry's CRC valid. Only
+    # the first REF delta loses its base; no particular diagnostic is required.
+    idx = max((source / '.git/objects/pack').glob('*.idx'), key=lambda p: p.stat().st_size)
+    pack = idx.with_suffix('.pack')
+    reader = runpy.run_path(str(ROOT / 'tools/pack-entry-test.py'))['Pack']
+    pair = reader(pack.read_bytes(), idx.read_bytes())
+    slot = pair.order[1]
+    kind, _, start, end = pair.span(slot)
+    check(kind == 7 and '00' * 20 not in pair.names, 'expected a reference delta')
+    entry = pair.pack[pair.offsets[slot]:start] + bytes(20) + pair.pack[start + 20:end]
+    data, index = pair.rewrite(slot, entry)
+    pack.unlink()
+    idx.unlink()
+    stem = idx.parent / ('pack-' + data[-20:].hex())
+    stem.with_suffix('.pack').write_bytes(data)
+    stem.with_suffix('.idx').write_bytes(index)
+
+
+def checked_depths(repo, stem, den):
+    folder = repo / '.git/objects/pack'
+    for p in folder.iterdir():
+        if p.stem != stem:
+            p.unlink()
+    idx, = folder.glob('*.idx')
+    git(repo, 'index-pack', '--verify', idx.with_suffix('.pack'))
+    rc, out, err = run(den, repo, 'verify-pack', idx)
+    check((rc, out, err) == (0, b'', b''), (rc, out, err))
+    return [int(cols[5]) for line in git(repo, 'verify-pack', '-v', idx).splitlines()
+            if len(cols := line.split()) == 7 and len(cols[0]) == 40]
+
+
+def oracle_depths(root, source, den, data, before):
+    # Every arm starts without any output from the other arms.
+    for label, options in [('depth', ['--depth=0']), ('fresh', ['--window=0', '--no-reuse-object']),
+                           ('disable', ['--window=0', '--no-reuse-delta']),
+                           ('both', ['--depth=0', '--window=0']), ('keep', ['--window=0'])]:
+        for arm, exe in [('oracle', CAP['GIT']), ('den', den)]:
+            if arm == 'den' and label == 'keep':
+                break
+            repo = root / (arm + '-' + label)
+            shutil.copytree(source, repo)
+            rc, out, err = run(exe, repo, 'pack-objects', '-q', *options, '.git/objects/pack/pack', data=data)
+            check((rc, err) == (0, b''), (options, rc, err))
+            depths = checked_depths(repo, 'pack-' + out.strip().decode(), den)
+            check(CAP['state'](repo) == before, 'chain inventory changed')
+            if label == 'keep':
+                check(depths, 'expected the oracle to retain a delta')
+                return len(depths)
+            check(not depths, (options, 'unexpected delta', len(depths)))
+
+
 def row(root, marked, den, op, damage, shape):
     source = root / 'source'
     n = prepare(source, shape)
@@ -146,7 +198,14 @@ def row(root, marked, den, op, damage, shape):
         data = git(source, 'cat-file', '--batch-all-objects', '--batch-check=%(objectname)')
     if op == 'repack':
         args, data = ['repack', '-a', '-d', '-n', '-q'], b''
-    if damage in ('padding', 'identity', 'crc'):
+    chains = shape in ('delta', 'deep-ofs', 'deep-ref')
+    if op == 'writer' and chains and not damage:
+        kept = oracle_depths(root, source, den, data, before)
+    if damage == 'missing-base':
+        missing_base(source)
+    elif damage == 'corrupt-base':
+        rewritten_source(source, 'identity')
+    elif damage in ('padding', 'identity', 'crc'):
         rewritten_source(source, damage)
     elif damage:
         p = max((source / folder).glob('*.pack'), key=lambda path: path.stat().st_size)
@@ -186,7 +245,10 @@ def row(root, marked, den, op, damage, shape):
                 depths = [int(cols[5]) for line in listing.splitlines()
                           if len(cols := line.split()) == 7 and len(cols[0]) == 40]
                 if op == 'writer':
-                    check(not depths, 'window zero emitted a delta')
+                    verified = checked_depths(repo, stem, den)
+                    check(verified == depths, 'verification changed the chain')
+                    print('KEPT', shape, 'oracle', kept, 'writer', len(depths), flush=True)
+                    check(len(depths) == kept, 'window zero changed the kept-delta count')
                 elif shape == 'delta':
                     check(depths, 'shared-base deltas disappeared')
                 else:
@@ -201,8 +263,8 @@ def row(root, marked, den, op, damage, shape):
             check(work[b'WORK loose'] == n and work[b'WORK inflate'] <= n and work[b'WORK deflate'] == n,
                   'expect one loose read, at most one packed decode and no literal-only delta trials')
         elif shape in ('delta', 'deep-ofs', 'deep-ref'):
-            check(work[b'WORK inflate'] == (2 * n if op == 'writer' else n), 'delta reconstruction repeated')
-            check(work[b'WORK deflate'] <= (n if op == 'writer' else 0), 'unexpected delta compression')
+            check(work[b'WORK inflate'] == n, 'delta reconstruction repeated')
+            check(work[b'WORK deflate'] == 0, 'unexpected delta compression')
         else:
             check(work == Counter({b'WORK inflate': n}), 'expected one decode and no recompression per object')
 
@@ -223,10 +285,12 @@ def main():
             ('many', d) for d in ('flip', 'trailer', 'short', 'padding', 'identity', 'crc', '')]
         if opt.chains:
             cases = [(s, '') for s in ('delta', 'deep-ofs', 'deep-ref')]
+        if opt.chains or opt.wide:
+            cases.extend([('deep-ref', 'corrupt-base'), ('deep-ref', 'missing-base')])
         if opt.shape:
             cases = [(opt.shape, '')]
         for shape, damage in cases:
-            name = opt.op + '-span-' + (shape if opt.wide or opt.shape or opt.chains else damage or 'work')
+            name = opt.op + '-span-' + (damage or (shape if opt.wide or opt.shape or opt.chains else 'work'))
             try:
                 with tempfile.TemporaryDirectory(dir=base) as scratch:
                     row(Path(scratch), marked, opt.den.resolve(), opt.op, damage, shape)
