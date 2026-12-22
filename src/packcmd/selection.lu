@@ -1,0 +1,45 @@
+// Walk the same typed roots as reachable, with every packed body already
+// checked. A partial selection or ambiguous diagnostic takes the ordinary
+// path. An unclaimed slot never becomes an implicit root.
+use pack
+
+/// True only when the checked closure selects the whole packed inventory.
+/// With keep, extra objects are included but every reachable edge must agree.
+pub fn complete_selection(
+    graph: pack.Members,
+    roots: Map[str, bool],
+    expected: Map[str, str],
+    keep: bool,
+) -> bool {
+    var seen = List[bool](), queue = List[int]()
+    (mut seen).reserve(graph.kinds.len)
+    (mut queue).reserve(graph.logical.len)
+    for _ in graph.kinds { (mut seen).push(false) }
+    for (name, _) in roots.pairs() {
+        let slot = pack.named_member(graph, name)
+        let kind = pack.member_kind(graph, slot)
+        let wanted = expected[name] else ""
+        if kind == 0 || wanted != "" && type_text(kind) != wanted { return false }
+        if !seen[slot] {
+            seen[slot] = true
+            (mut queue).push(slot)
+        }
+    }
+    var at = 0
+    while at < queue.len {
+        let slot = queue[at]
+        at += 1
+        let span = pack.member_span(graph, slot)
+        if span < 0 { continue }
+        if (graph.problems[slot] else "") != "" { return false }
+        for i in graph.spans[span].first..graph.spans[span].end {
+            let target = graph.targets[i]
+            if pack.member_kind(graph, target) != graph.expected[i] as int { return false }
+            if !seen[target] {
+                seen[target] = true
+                (mut queue).push(target)
+            }
+        }
+    }
+    keep || queue.len == graph.logical.len
+}

@@ -1,0 +1,41 @@
+//! member: false
+
+use pack
+use packcmd
+
+fn links() -> () ! pack.PackErrors {
+    var graph = pack.members(), raw = List[byte]()
+    for _ in 0..20 { (mut raw).push(0 as byte) }
+    let tree = pack.claim_member(mut graph, raw, 0)?
+    let name = pack.member_name(graph, tree)
+    var roots = Map[str, bool](), expected = Map[str, str]()
+    roots[name] = true
+    expected[name] = "tree"
+    raw[19] = 1 as byte
+    var row = pack.projection()
+    for _ in 0..2 {
+        (mut row.refs).push(3 as byte)
+        for b in raw { (mut row.refs).push(b) }
+    }
+    pack.record_member(mut graph, tree, "tree", 60, row)?
+    assert(!packcmd.complete_selection(graph, roots, expected, true))
+    let blob = pack.claim_member(mut graph, raw, 0)?
+    pack.record_member(mut graph, blob, "blob", 10, pack.projection())?
+    assert(packcmd.complete_selection(graph, roots, expected, false))
+    raw[19] = 2 as byte
+    let extra = pack.claim_member(mut graph, raw, 0)?
+    pack.record_member(mut graph, extra, "blob", 20, pack.projection())?
+    assert(!packcmd.complete_selection(graph, roots, expected, false))
+    assert(packcmd.complete_selection(graph, roots, expected, true))
+    graph.expected[1] = 1 as byte
+    assert(!packcmd.complete_selection(graph, roots, expected, true))
+    graph.expected[1] = 3 as byte
+    expected[name] = "commit"
+    assert(!packcmd.complete_selection(graph, roots, expected, true))
+}
+
+fn main() -> int {
+    links() else |e| { eprint("{e}"); return 1 }
+    print("PASS repack typed closure: duplicate, missing, unreachable and conflicting links")
+    0
+}

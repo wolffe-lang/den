@@ -10,8 +10,8 @@ use pack
 use refs
 use repository
 
-/// Owned closure identities; reading this never refreshes or writes the index.
-pub fn reachable(repo: repository.Repo) -> List[str] ! object.StoreErrors {
+// Both closure walks must see the same refs, HEAD, reflogs, index and cache trees.
+fn closure_roots(repo: repository.Repo) -> (Map[str, bool], Map[str, str]) ! object.StoreErrors {
     var roots = Map[str, bool](), expected = Map[str, str]()
     for reference in refs.list(repo, "refs/")? {
         let name = oid.hex(reference.id)?
@@ -50,6 +50,13 @@ pub fn reachable(repo: repository.Repo) -> List[str] ! object.StoreErrors {
             }
         }
     }
+    (roots, expected)
+}
+
+/// Owned closure identities; reading this never refreshes or writes the index.
+pub fn reachable(repo: repository.Repo) -> List[str] ! object.StoreErrors {
+    let (roots, initial) = closure_roots(repo)?
+    var expected = copy initial
     // The queue is the result. Intern before enqueueing; a second edge
     // must agree with the first edge or the already checked object's type.
     var out = List[str]()

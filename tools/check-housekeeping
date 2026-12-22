@@ -12,6 +12,8 @@ for tier in native release; do
     "target/$tier/housekeeping-test"
     "$WOLF" build $flag --deny-warnings src/pack_reuse_test.lu -o "target/$tier/pack-reuse-test"
     "target/$tier/pack-reuse-test"
+    "$WOLF" build $flag --deny-warnings src/pack_selection_test.lu -o "target/$tier/pack-selection-test"
+    "target/$tier/pack-selection-test"
     "$WOLF" build $flag --deny-warnings probes/housekeeping-client/main.lu -o "target/$tier/housekeeping-client"
     "$WOLF" build $flag --deny-warnings probes/pack-write-client/main.lu -o "target/$tier/pack-write-client"
     "$WOLF" build $flag --deny-warnings probes/pack-client/main.lu -o "target/$tier/pack-client"
