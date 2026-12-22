@@ -1,5 +1,6 @@
 //! member: false
 
+use std.fs
 use pack
 use packcmd
 
@@ -34,7 +35,42 @@ fn links() -> () ! pack.PackErrors {
     assert(!packcmd.complete_selection(graph, roots, expected, true))
 }
 
+fn replacement() -> () ! pack.PackErrors {
+    let dir = "target/tmp/pack-selection-test"
+    if fs.exists(dir) { fs.remove_dir_all(dir) else |_| { return io } }
+    fs.create_dir_all(dir) else |_| { return io }
+    defer fs.remove_dir_all(dir) else |_| {}
+    let value = pack.encode([pack.Body { kind: "blob", data: "fresh bytes".bytes() }], "none")?
+    let name = pack.install(dir, value)?
+    let stem = "{dir}/objects/pack/pack-{name}"
+    let names = pack.names("{stem}.idx")?
+    let proof = pack.readback(dir, value, names)?
+    pack.fresh_entry(proof, value, 0)?
+    var stale = false
+    fs.remove("{stem}.pack") else |_| { return io }
+    fs.write_bytes("{stem}.pack", value.data) else |_| { return io }
+    pack.fresh_entry(proof, value, 0) else |_| { stale = true }
+    assert(stale)
+    let fresh = pack.readback(dir, value, names)?
+    var damaged = copy value
+    damaged.data[12] = (damaged.data[12] as int ^ 1) as byte
+    var mismatch = false
+    pack.fresh_entry(fresh, damaged, 0) else |_| { mismatch = true }
+    assert(mismatch)
+    fs.write_bytes("{stem}.pack", damaged.data) else |_| { return io }
+    var checksum = false
+    pack.check_remaining("{stem}.idx") else |e| match e {
+        Unsupported(message) => { checksum = message == "pack checksum" },
+        _ => { return io },
+    }
+    assert(checksum)
+    fs.remove("{stem}.idx") else |_| { return io }
+    assert(!pack.still_published(fresh))
+}
+
 fn main() -> int {
+    replacement() else |e| { eprint("{e}"); return 1 }
+    print("PASS repack fresh entry: replaced pack, different bytes and missing index")
     links() else |e| { eprint("{e}"); return 1 }
     print("PASS repack typed closure: duplicate, missing, unreachable and conflicting links")
     0

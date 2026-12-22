@@ -783,6 +783,8 @@ fn packed_selection(
     let (after, _) = loose_inventory(repo)?
     if current.len != 1 || current[0] != "{stem}.idx" || after.len != 0 {
         prune_packed(repo, false, "")?
+    } else {
+        pack.check_remaining(current[0])?
     }
     if !same_stamp(stamp, replacement_stamp(stem)?) {
         return Unsupported("repack retirement replacement changed")

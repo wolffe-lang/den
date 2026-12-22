@@ -1,0 +1,71 @@
+// Read back a small pair installed by the ordinary, validating encoder.
+// Keep the exact bytes until the last loose copy is safely removed.
+
+/// File identities and physical bounds of a verified published pair. The
+/// caller must retain its original encoded bytes for each subsequent check.
+pub struct Readback {
+    index: Index,
+    payload: str,
+    table_stamp: List[int],
+    data_stamp: List[int],
+}
+
+/// Validate the published bytes against the encoder and its selected names.
+/// The names must be in strictly increasing canonical order, just like idx v2.
+pub fn readback(gitdir: str, value: Encoded, names: List[str]) -> Readback ! PackErrors {
+    let stem = "{gitdir}/objects/pack/pack-{value.name}"
+    let a = fs_lstat("{stem}.idx")?, b = fs_lstat("{stem}.pack")?
+    check_bytes("{stem}.idx", value.index)?
+    check_bytes("{stem}.pack", value.data)?
+    let index = load_index("{stem}.idx")?
+    if index.count != names.len { return Unsupported("repack verification count") }
+    for i in 0..names.len {
+        var valid = false
+        region name {
+            let raw = raw_name(names[i])
+            valid = raw.len == 20 && compare_window_name(value.index, 1032 + 20 * i, raw) == 0
+        }
+        if !valid { return Unsupported("repack verification identity") }
+    }
+    let proof = Readback { index: index, payload: "{stem}.pack", table_stamp: a, data_stamp: b }
+    if !still_published(proof) { return Unsupported("repack retirement replacement changed") }
+    proof
+}
+
+/// Both paths, including their device, inode, size, mtime and ctime, must
+/// still name the files whose whole contents were compared on readback.
+pub fn still_published(proof: Readback) -> bool {
+    same_read_index(proof.index.path, proof.table_stamp) &&
+        same_read_index(proof.payload, proof.data_stamp)
+}
+
+/// Read the packed copy afresh before removing its loose counterpart. The
+/// entire entry, not a hash or header, must equal the validated stream. The
+/// two stamp checks also cover the index and any delta bases in the pair.
+pub fn fresh_entry(proof: Readback, value: Encoded, slot: int) -> () ! PackErrors {
+    if slot < 0 || slot >= proof.index.count || !still_published(proof) {
+        return Unsupported("repack retirement replacement changed")
+    }
+    let fd = open_pack(proof.payload)?
+    defer fs_close(fd) else |_| {}
+    let start = proof.index.offsets[slot]
+    let end = next_offset(proof.index, start, value.data.len - 20)
+    if start < 12 || start >= end || end > value.data.len - 20 {
+        return Unsupported("repack verification identity")
+    }
+    let bytes = range_bytes(fd, start, end - start)?
+    for i in 0..bytes.len {
+        if bytes[i] != value.data[start + i] { return Unsupported("repack packed entry changed") }
+    }
+    if !still_published(proof) { return Unsupported("repack retirement replacement changed") }
+}
+
+/// Recheck both checksums and all index invariants after the final old
+/// pack removal, as inventory does, without materializing its hex names.
+pub fn check_remaining(path: str) -> () ! PackErrors {
+    if !path.ends_with(".idx") { return Unsupported("pack index pathname") }
+    let index = load_index(path)?
+    let fd = open_pack("{path[0..path.len - 4]}.pack")?
+    defer fs_close(fd) else |_| {}
+    let _ = verify(fd, index)?
+}
