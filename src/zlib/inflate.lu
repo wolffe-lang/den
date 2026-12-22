@@ -631,6 +631,22 @@ pub fn inflate_resume(
 pub fn adler32(src: List[byte]) -> int {
     var a: int = 1
     var b: int = 0
+    // Reduction commutes with addition. With at most 65536 input bytes
+    // between reductions even an all-255 block keeps b below 2^40.
+    if src.len >= 64 {
+        var at = 0
+        while at < src.len {
+            let stop = if src.len - at > 65536 then at + 65536 else src.len
+            for i in at..stop {
+                a += src[i] as int
+                b += a
+            }
+            a = a % 65521
+            b = b % 65521
+            at = stop
+        }
+        return b * 65536 + a
+    }
     for value in src {
         a = (a + value as int) % 65521
         b = (b + a) % 65521
