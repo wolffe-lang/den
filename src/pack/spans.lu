@@ -35,6 +35,36 @@ pub fn span_size(paths: List[str]) -> int ! PackErrors {
     bound
 }
 
+// Advance one byte contribution over one, two or three following bytes
+// by feeding zero through the same CRC recurrence. The four contributions
+// are independent because each update is linear in the bits of its input.
+fn span_crc(mut s: Spans, start: int, end: int) -> int {
+    var c: int = 4294967295
+    if end - start >= 1024 {
+        if s.crc.len == 256 {
+            (mut s.crc).reserve(1024)
+            for k in 0..768 {
+                let x = s.crc[k]
+                let next = s.crc[x & 255] ^ x >> 8
+                (mut s.crc).push(next)
+            }
+        }
+        var pos = start
+        while end - pos >= 4 {
+            let a = (c ^ s.data[pos] as int) & 255
+            let b = (c >> 8 ^ s.data[pos + 1] as int) & 255
+            let d = (c >> 16 ^ s.data[pos + 2] as int) & 255
+            let e = (c >> 24 ^ s.data[pos + 3] as int) & 255
+            c = s.crc[768 + a] ^ s.crc[512 + b] ^ s.crc[256 + d] ^ s.crc[e]
+            pos += 4
+        }
+        for j in pos..end { c = s.crc[(c ^ s.data[j] as int) & 255] ^ c >> 8 }
+        return c ^ 4294967295
+    }
+    for i in start..end { c = s.crc[(c ^ s.data[i] as int) & 255] ^ c >> 8 }
+    c ^ 4294967295
+}
+
 fn span_body(
     mut s: Spans,
     slot: int,
@@ -51,9 +81,7 @@ fn span_body(
     // Leave longer streams to it: whether an initial header peek already
     // covers them depends on the particular reader and its diagnostic order.
     if end - pos > size + size / 16 + 64 { return false }
-    var c: int = 4294967295
-    for i in start..end { c = s.crc[(c ^ s.data[i] as int) & 255] ^ c >> 8 }
-    if c ^ 4294967295 != crc { return Unsupported("pack entry CRC") }
+    if span_crc(mut s, start, end) != crc { return Unsupported("pack entry CRC") }
     let body = zlib.inflate_sized(s.data, pos, size) else |_| { return false }
     if body.consumed != end - pos || body.data.len != size { return false }
     let label = kind_name(kind)
