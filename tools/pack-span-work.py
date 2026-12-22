@@ -31,6 +31,16 @@ def mark(dest, wolf):
     source.write_text(text.replace(anchor, '    let initial = live_region_bytes()\n' + anchor +
                                    '\n    let growth = live_region_bytes() - initial' +
                                    '\n    eprint("WORK growth {growth}")'))
+    source = dest / 'src/pack/readback.lu'
+    text = source.read_text()
+    anchor = 'pub fn check_remaining(path: str) -> () ! PackErrors {'
+    check(text.count(anchor) == 1, anchor)
+    source.write_text(text.replace(anchor, anchor + '\n    eprint("WORK reparse")'))
+    source = dest / 'src/pack/install.lu'
+    text = source.read_text()
+    anchor = 'fn check_bytes(path: str, expected: List[byte]) -> () ! PackErrors {'
+    check(text.count(anchor) == 1, anchor)
+    source.write_text(text.replace(anchor, anchor + '\n    eprint("WORK compare")'))
     subprocess.run([wolf, 'build', '--deny-warnings', 'src/den.lu', '-o', 'marked-den'], cwd=dest, check=True)
     return dest / 'marked-den'
 
@@ -276,6 +286,10 @@ def row(root, marked, den, op, damage, shape):
             growth = [int(key.split()[2]) for key in work.elements() if key.startswith(b'WORK growth ')]
             check(work[b'WORK inflate'] == n and not work[b'WORK loose'] and not work[b'WORK deflate'],
                   'expected one decode and no recompression per object')
+            if op == 'repack' and shape == 'many':
+                print('RETIRE', work[b'WORK compare'], 'compares', work[b'WORK reparse'], 'reparses')
+                check(work[b'WORK compare'] >= 6 and not work[b'WORK reparse'],
+                      'expect a fresh comparison of both files without rebuilding index order')
             if shape in ('4k', '1m'):
                 print('BUFFER', op, shape, 'growth during append', growth, flush=True)
                 check(len(growth) == 2 and max(growth) < 65536, 'output grew during append')
