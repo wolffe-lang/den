@@ -24,6 +24,13 @@ def mark(dest, wolf):
         text = source.read_text()
         check(text.count(anchor) == 1, anchor)
         source.write_text(text.replace(anchor, code + '\n' + anchor))
+    source = dest / 'src/pack/spans.lu'
+    text = source.read_text()
+    anchor = '    append_range(payload, mut s.data, 12, end - 12)?'
+    check(text.count(anchor) == 1, anchor)
+    source.write_text(text.replace(anchor, '    let initial = live_region_bytes()\n' + anchor +
+                                   '\n    let growth = live_region_bytes() - initial' +
+                                   '\n    eprint("WORK growth {growth}")'))
     subprocess.run([wolf, 'build', '--deny-warnings', 'src/den.lu', '-o', 'marked-den'], cwd=dest, check=True)
     return dest / 'marked-den'
 
@@ -266,7 +273,12 @@ def row(root, marked, den, op, damage, shape):
             check(work[b'WORK inflate'] == n, 'delta reconstruction repeated')
             check(work[b'WORK deflate'] == 0, 'unexpected delta compression')
         else:
-            check(work == Counter({b'WORK inflate': n}), 'expected one decode and no recompression per object')
+            growth = [int(key.split()[2]) for key in work.elements() if key.startswith(b'WORK growth ')]
+            check(work[b'WORK inflate'] == n and not work[b'WORK loose'] and not work[b'WORK deflate'],
+                  'expected one decode and no recompression per object')
+            if shape in ('4k', '1m'):
+                print('BUFFER', op, shape, 'growth during append', growth, flush=True)
+                check(len(growth) == 2 and max(growth) < 65536, 'output grew during append')
 
 
 def main():
