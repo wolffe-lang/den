@@ -28,10 +28,56 @@ def mark(dest, wolf):
     return dest / 'marked-den'
 
 
+def deep_chain(source, ref):
+    # A deterministic fifty-link chain. Each object copies the same first
+    # 63 bytes from its immediate predecessor, then inserts a new suffix.
+    graph = CAP['GRAPH']
+    graph['init'](source)
+    folder = source / '.git/objects/pack'
+    objects = [(b'blob', bytes(range(63)) + bytes([i])) for i in range(51)]
+    def name(k, v):
+        return graph['sha'](graph['canonical'](k, v))
+    tree = b''.join(b'100644 f%06d\0' % i + name(k, v) for i, (k, v) in enumerate(objects))
+    commit = b'tree ' + name(b'tree', tree).hex().encode() + graph['graph'](3)[0][-1][1][45:]
+    graph['write_pair'](folder, [(b'tree', tree), (b'commit', commit)])
+    word = graph['word']
+    payload = bytearray(b'PACK' + word(2) + word(len(objects)))
+    previous, records = 0, []
+    for i, (kind, body) in enumerate(objects):
+        start = len(payload)
+        if not i:
+            entry = bytes([0xb0, 4]) + zlib.compress(body)
+        else:
+            distance = start - previous
+            check(distance < 128, 'expected one-byte offset')
+            base = name(*objects[i - 1]) if ref else bytes([distance])
+            delta = bytes([64, 64, 0x90, 63, 1, i])
+            entry = bytes([0x76 if ref else 0x66]) + base + zlib.compress(delta)
+        records.append((name(kind, body), zlib.crc32(entry), start))
+        payload.extend(entry)
+        previous = start
+    records.sort()
+    checksum = graph['sha'](payload)
+    index = (b'\xfftOc' + word(2) + b''.join(word(sum(s[0][0] <= i for s in records)) for i in range(256)) +
+             b''.join(s[0] for s in records) + b''.join(word(s[1]) for s in records) +
+             b''.join(word(s[2]) for s in records) + checksum)
+    pack = folder / ('pack-' + checksum.hex() + '.pack')
+    pack.write_bytes(payload + checksum)
+    pack.with_suffix('.idx').write_bytes(index + graph['sha'](index))
+    (source / '.git/refs/heads/main').write_text(name(b'commit', commit).hex() + '\n')
+    lines = git(source, 'verify-pack', '-v', pack.with_suffix('.idx')).splitlines()
+    depths = [int(cols[5]) for line in lines if len(cols := line.split()) == 7 and len(cols[0]) == 40]
+    check(sorted(depths) == list(range(1, 51)), 'not a fifty-link chain')
+    print('SOURCE', 'ref' if ref else 'ofs', 'entries', len(depths), 'depth', max(depths))
+    return len(objects) + 2
+
+
 def prepare(source, shape):
     graph = CAP['GRAPH']
     if shape == 'many':
         return CAP['prepare'](source, 'many', 257)
+    if shape in ('deep-ofs', 'deep-ref'):
+        return deep_chain(source, shape == 'deep-ref')
     if shape == 'delta':
         graph['PACK']['fixture'](source, 'ofs')
         graph['PACK']['members'](source, 'ofs')
@@ -143,10 +189,11 @@ def row(root, marked, den, op, damage, shape):
         print('WORK', op, shape, 'objects', n, 'packed', work[b'WORK inflate'],
               'loose', work[b'WORK loose'], 'deflates', work[b'WORK deflate'], flush=True)
         if shape == 'loose':
-            check(work[b'WORK loose'] == n and work[b'WORK inflate'] <= n and work[b'WORK deflate'] >= n,
-                  'expect a single loose read and at most one packed check per object')
-        elif shape == 'delta':
-            check(work[b'WORK inflate'] <= 2 * n and work[b'WORK inflate'] >= n, 'delta reconstruction repeated')
+            check(work[b'WORK loose'] == n and work[b'WORK inflate'] <= n and work[b'WORK deflate'] == n,
+                  'expect one loose read, at most one packed decode and no literal-only delta trials')
+        elif shape in ('delta', 'deep-ofs', 'deep-ref'):
+            check(work[b'WORK inflate'] == (2 * n if op == 'writer' else n), 'delta reconstruction repeated')
+            check(work[b'WORK deflate'] <= (n if op == 'writer' else 0), 'unexpected delta compression')
         else:
             check(work == Counter({b'WORK inflate': n}), 'expected one decode and no recompression per object')
 
@@ -157,14 +204,20 @@ def main():
     parser.add_argument('--den', type=Path, default=ROOT / 'target/release/den')
     parser.add_argument('--op', choices=['writer', 'repack'], required=True)
     parser.add_argument('--wide', action='store_true')
+    parser.add_argument('--chains', action='store_true')
+    parser.add_argument('--shape', choices=['loose', 'delta', 'deep-ofs', 'deep-ref', '4k', '1m'])
     opt = parser.parse_args()
     failed = False
     with tempfile.TemporaryDirectory(dir=ROOT / 'target') as base:
         marked = mark(Path(base), opt.wolf.resolve())
-        cases = [(s, '') for s in ('delta', 'loose', '4k', '1m')] if opt.wide else [
+        cases = [(s, '') for s in ('delta', 'deep-ofs', 'deep-ref', 'loose', '4k', '1m')] if opt.wide else [
             ('many', d) for d in ('flip', 'trailer', 'short', 'padding', 'identity', 'crc', '')]
+        if opt.chains:
+            cases = [(s, '') for s in ('delta', 'deep-ofs', 'deep-ref')]
+        if opt.shape:
+            cases = [(opt.shape, '')]
         for shape, damage in cases:
-            name = opt.op + '-span-' + (shape if opt.wide else damage or 'work')
+            name = opt.op + '-span-' + (shape if opt.wide or opt.shape or opt.chains else damage or 'work')
             try:
                 with tempfile.TemporaryDirectory(dir=base) as scratch:
                     row(Path(scratch), marked, opt.den.resolve(), opt.op, damage, shape)
