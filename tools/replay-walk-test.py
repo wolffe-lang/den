@@ -150,6 +150,10 @@ def rows(git, den, root):
                 ok &= (repo / 'other/a').read_bytes() == b'keep me\n'
             if name == 'late-file':
                 ok &= (repo / 'd0/a').read_bytes() == b'keep me\n'
+            if name == 'late-policy':
+                ok &= 'scan' in marks and (repo / 'd0/a').read_bytes() == b'd0/a original\n'
+            if name == 'late-info':
+                ok &= 'scan' in marks
             if name == 'untracked-add':
                 ok &= (repo / 'blocked').read_bytes() == b'keep me\n'
             if name not in ('racy', 'nanoseconds', 'attributes', 'late-info'):
