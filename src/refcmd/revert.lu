@@ -37,10 +37,16 @@ fn revert_command(args: List[str]) -> int ! commit.CommitErrors {
     // The replay in a region of its own, as cherry-pick's (pick_one_action): its
     // diagnostics copied out and raised once the region is freed, and the
     // commit started after every working set it made is released.
-    var out = Replayed { done: true, result: 0, keep: false }
+    var out = Replayed { done: true, result: 0, keep: false, pass: worktree.no_replay_pass() }
     var error_payload = "", raised = 0
     region replay {
-        revert_replay(ctx, head, target, item, no_commit, mut out) else |e| match e {
+        var result = Replayed {
+            done: true,
+            result: 0,
+            keep: false,
+            pass: worktree.no_replay_pass(),
+        }
+        revert_replay(ctx, head, target, item, no_commit, mut result) else |e| match e {
             invalid_index => { return invalid_index },
             unmerged => { return unmerged },
             invalid_tree => { return invalid_tree },
@@ -88,6 +94,7 @@ fn revert_command(args: List[str]) -> int ! commit.CommitErrors {
             invalid_comment => { return invalid_comment },
             utf8 => { return utf8 },
         }
+        if raised == 0 { out = copy result }
     }
     if raised == 1 { return Unsupported(error_payload) }
     if raised == 2 { return Pathspec(error_payload) }
@@ -95,7 +102,7 @@ fn revert_command(args: List[str]) -> int ! commit.CommitErrors {
     if raised == 4 { return Failure(error_payload) }
     if out.done { return out.result }
     let who = commit.environment_identity(ctx, "AUTHOR", "")?
-    let result = commit.run_revert(
+    let result = commit.run_replay_checked(
         [
             "commit",
             "--no-edit",
@@ -104,6 +111,8 @@ fn revert_command(args: List[str]) -> int ! commit.CommitErrors {
             "-F",
             "{ctx.repo.gitdir}/MERGE_MSG",
         ],
+        "",
+        out.pass,
     )
     if result != 0 { fs.remove("{ctx.repo.gitdir}/REVERT_HEAD") else |_| {} }
     result
@@ -128,7 +137,11 @@ fn revert_replay(
     // The index as read: its valid TREE records name trees den wrote durable.
     let trusted = index.cached_trees(tx.value) else |_| List[oid.Oid]()
     var unmerged = false, changed = false
-    replay_scanned(ctx, mut tx.value, mut unmerged, mut changed)?
+    var pass = worktree.no_replay_pass()
+    if item.parents.len <= 1 { pass = worktree.replay_pass(ctx, tx.value, head) }
+    if pass.count == 0 {
+        replay_scanned(ctx, mut tx.value, mut unmerged, mut changed)?
+    }
     if item.parents.len > 1 {
         index.commit(mut tx)?
         eprint("error: commit {oid.hex(target)?} is a merge but no -m option was given.")
@@ -169,24 +182,31 @@ fn revert_replay(
             supplied[oid.hex(file.id)?] = copy file.data
         }
     }
-    worktree.merge_check_supplied(ctx, tx.value, flat, supplied) else |e| match e {
-        Failure(text) => {
-            index.commit(mut tx)?
-            eprint("error: {text}")
-            return Fatal("revert failed")
-        },
-        Fatal(reason) => { return Fatal(reason) },
-        Unsupported(reason) => { return Unsupported(reason) },
-        _ => { return Unsupported("revert safety: {e}") },
+    if !worktree.replay_safe(ctx, tx.value, flat, mut pass) {
+        worktree.merge_check_supplied(ctx, tx.value, flat, supplied) else |e| match e {
+            Failure(text) => {
+                index.commit(mut tx)?
+                eprint("error: {text}")
+                return Fatal("revert failed")
+            },
+            Fatal(reason) => { return Fatal(reason) },
+            Unsupported(reason) => { return Unsupported(reason) },
+            _ => { return Unsupported("revert safety: {e}") },
+        }
     }
     // The reverted commit was named on the command line: secured before any
     // object or record takes entries from it, or the pseudo-ref names it.
     repository.secure(ctx.repo, [copy target])?
     let root = assembled_root(ctx, plan.files, plan.supplied, trusted, inside)?
     state_file(ctx, "AUTO_MERGE", "{oid.hex(root)?}\n".bytes())?
-    worktree.transition(ctx, mut tx.value, flat, "merge")?
+    worktree.replay_transition(ctx, mut tx.value, flat, mut pass)?
     conflict_index(mut tx.value, plan.stages)?
     index.commit(mut tx)?
+    if pass.count > 0 && plan.stages.len == 0 {
+        pass.installed = tx.written
+        tx.written = []
+        out.pass = pass
+    }
     var message = "Revert \"{subject}\"\n\nThis reverts commit {oid.hex(target)?}.\n"
     if plan.conflicts.len > 0 {
         message += "\n# Conflicts:\n"

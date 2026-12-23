@@ -18,7 +18,7 @@ struct PickOptions { allow_empty: bool, empty: str }
 /// What a step's replay leaves its commit: whether the step ended there (a
 /// conflict stop, a dropped commit) and with what result, and whether its
 /// commit is kept when empty. It holds nothing the replay's region owns.
-struct Replayed { done: bool, result: int, keep: bool }
+struct Replayed { done: bool, result: int, keep: bool, pass: worktree.ReplayPass }
 
 /// The commit's view of the index: whether it has unmerged entries, and (when
 /// it has none) the root of the tree it holds.
@@ -529,6 +529,7 @@ fn pick_commit(
     item: walk.Commit,
     allow: bool,
     direct: bool,
+    pass: worktree.ReplayPass,
 ) -> int ! commit.CommitErrors {
     var args = ["commit", "--no-edit", "--cleanup=strip", "-F", "{ctx.repo.gitdir}/MERGE_MSG"]
     if allow { (mut args).push("--allow-empty") }
@@ -547,7 +548,8 @@ fn pick_commit(
     if item.parents.len == 1 {
         originally_empty = oid.equal(item.tree, walk.read(ctx.repo, item.parents[0])?.tree)
     }
-    if direct then commit.run_pick(args, !originally_empty) else commit.run(args)
+    if !direct { return commit.run(args) }
+    commit.run_replay_checked(args, if originally_empty then "" else "cherry-pick", pass)
 }
 
 fn pick_one(
@@ -597,7 +599,11 @@ fn pick_replay(
     // The index as read: its valid TREE records name trees den wrote durable.
     let trusted = index.cached_trees(tx.value) else |_| List[oid.Oid]()
     var unmerged = false, changed = false
-    replay_scanned(ctx, mut tx.value, mut unmerged, mut changed)?
+    var pass = worktree.no_replay_pass()
+    if !rebasing { pass = worktree.replay_pass(ctx, tx.value, head) }
+    if pass.count == 0 {
+        replay_scanned(ctx, mut tx.value, mut unmerged, mut changed)?
+    }
     if unmerged { return Unsupported("cherry-pick unmerged index") }
     if changed {
         index.commit(mut tx)?
@@ -613,13 +619,15 @@ fn pick_replay(
     if !rebasing { repository.secure(ctx.repo, [copy item.id])? }
     // Merge objects are observable even when dirty/untracked safety then fails.
     let root = assembled_root(ctx, plan.files, plan.supplied, trusted, inside)?
-    worktree.merge_check(ctx, tx.value, flat) else |e| match e {
-        Failure(text) => {
-            index.commit(mut tx)?
-            eprint("error: {text}")
-            return Fatal("cherry-pick failed")
-        },
-        _ => { return Unsupported("cherry-pick safety: {e}") },
+    if !worktree.replay_safe(ctx, tx.value, flat, mut pass) {
+        worktree.merge_check(ctx, tx.value, flat) else |e| match e {
+            Failure(text) => {
+                index.commit(mut tx)?
+                eprint("error: {text}")
+                return Fatal("cherry-pick failed")
+            },
+            _ => { return Unsupported("cherry-pick safety: {e}") },
+        }
     }
     replay_write(ctx, "AUTO_MERGE", "{oid.hex(root)?}\n".bytes()) else |e| match e {
         exists => {
@@ -631,9 +639,14 @@ fn pick_replay(
         },
         _ => { return Fatal("AUTO_MERGE: {e}") },
     }
-    worktree.transition(ctx, mut tx.value, flat, "merge")?
+    worktree.replay_transition(ctx, mut tx.value, flat, mut pass)?
     conflict_index(mut tx.value, plan.stages)?
     index.commit(mut tx)?
+    if pass.count > 0 && plan.stages.len == 0 {
+        pass.installed = tx.written
+        tx.written = []
+        out.pass = pass
+    }
     var message = str_from_utf8(item.headers.message)?
     if !message.ends_with("\n") { message += "\n" }
     if plan.conflicts.len > 0 {
@@ -696,10 +709,16 @@ fn pick_one_action(
     // 1 Unsupported, 2 Pathspec, 3 Fatal, 4 Failure) and raised once the region
     // is freed: the replay writes, so it is never run twice. The commit starts
     // after every working set the replay made is released.
-    var out = Replayed { done: true, result: 0, keep: false }
+    var out = Replayed { done: true, result: 0, keep: false, pass: worktree.no_replay_pass() }
     var error_payload = "", raised = 0
     region replay {
-        pick_replay(ctx, item, options, rebasing, mut out) else |e| match e {
+        var result = Replayed {
+            done: true,
+            result: 0,
+            keep: false,
+            pass: worktree.no_replay_pass(),
+        }
+        pick_replay(ctx, item, options, rebasing, mut result) else |e| match e {
             invalid_index => { return invalid_index },
             unmerged => { return unmerged },
             invalid_tree => { return invalid_tree },
@@ -747,6 +766,7 @@ fn pick_one_action(
             invalid_comment => { return invalid_comment },
             utf8 => { return utf8 },
         }
+        if raised == 0 { out = copy result }
     }
     if raised == 1 { return Unsupported(error_payload) }
     if raised == 2 { return Pathspec(error_payload) }
@@ -769,7 +789,7 @@ fn pick_one_action(
             "{reflog} (pick)",
         )
     }
-    pick_commit(ctx, item, out.keep, true)?
+    pick_commit(ctx, item, out.keep, true, out.pass)?
 }
 
 fn pick_reset(ctx: worktree.Context, target: oid.Oid) -> () ! commit.CommitErrors {
@@ -980,7 +1000,7 @@ fn pick_resume(ctx: worktree.Context, action: str) -> int ! commit.CommitErrors 
         if action == "--abort" { if persistent { sequence_remove(ctx)? }; return 0 }
     } else if stopped {
         let item = walk.read(ctx.repo, replay_target(ctx, "CHERRY_PICK_HEAD")?)?
-        let result = pick_commit(ctx, item, false, false)?
+        let result = pick_commit(ctx, item, false, false, worktree.no_replay_pass())?
         if result != 0 { return result }
     }
     if persistent && steps.len > 0 { return pick_steps(ctx, steps[1..], options, true)? }
