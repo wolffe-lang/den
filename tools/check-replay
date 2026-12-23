@@ -20,6 +20,7 @@ for tier in native release; do
 done
 # Peak memory of cherry-pick, revert and merge at 12,000 files beside Git, on
 # the release tier: each phase's working set must end with the phase.
+tools/env python3 -I tools/replay-phase-test.py --wolf "$WOLF"
 tools/env python3 -I tools/replay-peak-test.py --tier release
 "$WOLF" conform-run src/sequencer_test.lu --checked --json > target/sequencer-checked.json
 cat target/sequencer-checked.json
