@@ -1,5 +1,6 @@
 // A short-lived proof for a merge over the existing regular files. It never
 // survives the command, and a change of path set takes the ordinary walk.
+use std.fs
 use index
 use oid
 
@@ -24,7 +25,7 @@ fn replay_policy(ctx: Context) -> bool ! WorkErrors {
     ensure_filters(ctx)?
     if config_bool(ctx, "core.ignorecase", false)? || attributes_fs_casefold(ctx)? { return false }
     var work = refresh_work()
-    absent_attributes(ctx.root, mut work)? && absent_attributes("{ctx.repo.gitdir}/info", mut work)?
+    absent_attributes(ctx.root, mut work)? && !fs.exists("{ctx.repo.gitdir}/info/attributes")
 }
 
 fn replay_entries(
