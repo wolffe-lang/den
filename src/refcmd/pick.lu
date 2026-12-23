@@ -73,8 +73,7 @@ fn replay_scan(
 ) -> () ! commit.CommitErrors {
     let snapshot = worktree.scan_index(ctx, value)?
     commit.refresh_index(mut value, snapshot.files)?
-    let entries = copy value.entries
-    for entry in entries {
+    for entry in value.entries {
         if index.stage(entry) != 0 { unmerged = true }
     }
     for row in snapshot.rows {
