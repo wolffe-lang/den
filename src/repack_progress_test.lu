@@ -1,0 +1,72 @@
+//! member: false
+
+// Test entry only. The observer uses the command's own clock at the event,
+// never the arrival time of the pipe read or the renderer's sample rate.
+use fsync
+use observe
+use packcmd
+use progress
+
+fn record(state: List[int], phase: int, done: int, total: int, bytes: int) -> (
+    int,
+    int,
+    int,
+    int,
+    int,
+    int,
+    int,
+    int,
+) {
+    let _ = bytes
+    if phase == observe.verifying() && total < 0 || total > 0 && done == total {
+        let stamp = os_clock_ns()
+        eprint("EVENT {stamp} {phase} {done} {total}")
+    }
+    (state[0], 0, 0, 0, 0, 0, 0, 0)
+}
+
+fn sample(delta: int) -> int {
+    // The test build substitutes the pipe's otherwise unused width register
+    // for the renderer's clock. No wall time elapses between these events.
+    let (_, configured) = progress.begin(["repack", "--progress"])
+    var sink = configured
+    if !sink.enabled || sink.state[0] != 0 { return 1 }
+    sink.state[2] = 1000000000
+    sink.state[3] = 900000000
+    sink.state[6] = 1000000000
+    observe.event(mut sink, observe.writing(), 3072, 3072, 0)
+    sink.state[6] = 1000000000 + delta
+    observe.event(mut sink, observe.verifying(), 3072, 3072, 0)
+    observe.clear(mut sink)
+    sink.state[7]
+}
+
+fn main() -> int {
+    let args = env_args()
+    if args.len == 1 && args[0] == "short" { return sample(99999999) }
+    if args.len == 1 && args[0] == "long" { return sample(100000000) }
+    var sink = observe.Observer {
+        enabled: true,
+        state: [0, 0, 0, 0, 0, 0, 0, 0],
+        notify: record,
+    }
+    fsync.start()
+    let start = os_clock_ns()
+    eprint("BEGIN {start}")
+    if args.len == 1 && args[0] == "events" {
+        observe.event(mut sink, observe.verifying(), 128, -1, 0)
+        observe.event(mut sink, observe.counting(), 128, 128, 0)
+        observe.event(mut sink, observe.compressing(), 128, 128, 0)
+        observe.event(mut sink, observe.writing(), 128, 128, 0)
+        observe.event(mut sink, observe.verifying(), 128, 128, 0)
+        let end = os_clock_ns()
+        eprint("END {end}")
+        return 0
+    }
+    let policy = progress.policy(args, false)
+    if !policy.enabled || policy.words.len == 0 || policy.words[0] != "repack" { return 2 }
+    let rc = packcmd.run_observed(policy.words, mut sink)
+    let end = os_clock_ns()
+    eprint("END {end}")
+    rc
+}
