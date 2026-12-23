@@ -27,12 +27,19 @@ struct IndexRoot { unmerged: bool, root: List[oid.Oid] }
 // den frees memory only when a region ends. Each phase of a replay below runs
 // in a region of its own and copies out only its answer, as merge's phases do,
 // so a phase's working set is released when the phase ends rather than kept,
-// with every later phase's, to the end of the command. A read-only phase that
-// fails is run again outside its region, where its error's message can leave
-// it (a message built inside would be freed with it).
+// with every later phase's, to the end of the command. A failure ends that
+// decision. Propagate plain errors directly and copy owned diagnostics
+// before the region ends, without reading possibly changed inputs again.
 
-/// replay_plan_kept in a region: the index read for the plan, the three
-/// trees compared and the proof are released; the plan and the trees found
+fn replay_failure(raised: int, payload: str) -> () ! commit.CommitErrors {
+    if raised == 1 { return Unsupported(copy payload) }
+    if raised == 2 { return Pathspec(copy payload) }
+    if raised == 3 { return Fatal(copy payload) }
+    if raised == 4 { return Failure(copy payload) }
+}
+
+/// replay_plan_kept in a region: the three trees and their proof are
+/// released; only the plan and the trees found
 /// inside are copied out.
 fn replay_planned(
     ctx: worktree.Context,
@@ -41,23 +48,67 @@ fn replay_planned(
     item: walk.Commit,
     mut inside: List[oid.Oid],
 ) -> mergetree.Plan ! commit.CommitErrors {
-    var failed = false
+    var raised = 0, error_payload = ""
     var plan = mergetree.Plan { files: [], stages: [], messages: [], conflicts: [], supplied: [] }
     region planning {
         var found_inside = List[oid.Oid]()
-        let found = replay_plan_kept(ctx, value, head, item, mut found_inside) else |_| {
-            failed = true
+        let found = replay_plan_kept(ctx, value, head, item, mut found_inside) else |e| {
+            match e {
+                invalid_index => { return invalid_index },
+                unmerged => { return unmerged },
+                invalid_tree => { return invalid_tree },
+                duplicate_name => { return duplicate_name },
+                invalid => { return invalid },
+                invalid_oid => { return invalid_oid },
+                unsupported_format => { return unsupported_format },
+                bad_header => { return bad_header },
+                bad_size => { return bad_size },
+                bad_oid => { return bad_oid },
+                truncated => { return truncated },
+                dictionary => { return dictionary },
+                checksum => { return checksum },
+                limit => { return limit },
+                trailing => { return trailing },
+                unsupported_level => { return unsupported_level },
+                not_found => { return not_found },
+                denied => { return denied },
+                io => { return io },
+                exists => { return exists },
+                unsupported => { return unsupported },
+                Unsupported(message) => {
+                    error_payload = copy message
+                    raised = 1
+                },
+                ambiguous => { return ambiguous },
+                cross_device => { return cross_device },
+                invalid_header => { return invalid_header },
+                Pathspec(message) => {
+                    error_payload = copy message
+                    raised = 2
+                },
+                Fatal(message) => {
+                    error_payload = copy message
+                    raised = 3
+                },
+                Failure(message) => {
+                    error_payload = copy message
+                    raised = 4
+                },
+                invalid_date => { return invalid_date },
+                invalid_timezone => { return invalid_timezone },
+                invalid_identity => { return invalid_identity },
+                invalid_cleanup => { return invalid_cleanup },
+                invalid_comment => { return invalid_comment },
+                utf8 => { return utf8 },
+            }
             mergetree.Plan { files: [], stages: [], messages: [], conflicts: [], supplied: [] }
         }
-        if !failed {
+        if raised == 0 {
             plan = copy found
             inside = copy found_inside
         }
     }
-    if failed {
-        inside = List[oid.Oid]()
-        plan = replay_plan_kept(ctx, value, head, item, mut inside)?
-    }
+    replay_failure(raised, error_payload)?
     plan
 }
 
@@ -86,20 +137,65 @@ fn replay_scan(
 fn replay_scanned(
     ctx: worktree.Context,
     mut value: index.Index,
-    mut unmerged: bool,
+    mut has_stages: bool,
     mut changed: bool,
 ) -> () ! commit.CommitErrors {
-    var failed = false
+    var raised = 0, error_payload = ""
     region scanning {
         var next = copy value
-        replay_scan(ctx, mut next, mut unmerged, mut changed) else |_| { failed = true }
-        if !failed { value = copy next }
+        replay_scan(ctx, mut next, mut has_stages, mut changed) else |e| {
+            match e {
+                invalid_index => { return invalid_index },
+                unmerged => { return unmerged },
+                invalid_tree => { return invalid_tree },
+                duplicate_name => { return duplicate_name },
+                invalid => { return invalid },
+                invalid_oid => { return invalid_oid },
+                unsupported_format => { return unsupported_format },
+                bad_header => { return bad_header },
+                bad_size => { return bad_size },
+                bad_oid => { return bad_oid },
+                truncated => { return truncated },
+                dictionary => { return dictionary },
+                checksum => { return checksum },
+                limit => { return limit },
+                trailing => { return trailing },
+                unsupported_level => { return unsupported_level },
+                not_found => { return not_found },
+                denied => { return denied },
+                io => { return io },
+                exists => { return exists },
+                unsupported => { return unsupported },
+                Unsupported(message) => {
+                    error_payload = copy message
+                    raised = 1
+                },
+                ambiguous => { return ambiguous },
+                cross_device => { return cross_device },
+                invalid_header => { return invalid_header },
+                Pathspec(message) => {
+                    error_payload = copy message
+                    raised = 2
+                },
+                Fatal(message) => {
+                    error_payload = copy message
+                    raised = 3
+                },
+                Failure(message) => {
+                    error_payload = copy message
+                    raised = 4
+                },
+                invalid_date => { return invalid_date },
+                invalid_timezone => { return invalid_timezone },
+                invalid_identity => { return invalid_identity },
+                invalid_cleanup => { return invalid_cleanup },
+                invalid_comment => { return invalid_comment },
+                utf8 => { return utf8 },
+            }
+        }
+        if raised == 0 { value = copy next }
     }
-    if failed {
-        unmerged = false
-        changed = false
-        replay_scan(ctx, mut value, mut unmerged, mut changed)?
-    }
+    replay_failure(raised, error_payload)?
 }
 
 /// Return only the merged root and release the assembly. Propagate a
@@ -187,16 +283,63 @@ fn index_root(ctx: worktree.Context) -> IndexRoot ! commit.CommitErrors {
 
 /// index_root in a region: the index read and its trees are released.
 fn index_root_released(ctx: worktree.Context) -> IndexRoot ! commit.CommitErrors {
-    var failed = false
+    var raised = 0, error_payload = ""
     var out = IndexRoot { unmerged: false, root: [] }
     region reading {
-        let found = index_root(ctx) else |_| {
-            failed = true
+        let found = index_root(ctx) else |e| {
+            match e {
+                invalid_index => { return invalid_index },
+                unmerged => { return unmerged },
+                invalid_tree => { return invalid_tree },
+                duplicate_name => { return duplicate_name },
+                invalid => { return invalid },
+                invalid_oid => { return invalid_oid },
+                unsupported_format => { return unsupported_format },
+                bad_header => { return bad_header },
+                bad_size => { return bad_size },
+                bad_oid => { return bad_oid },
+                truncated => { return truncated },
+                dictionary => { return dictionary },
+                checksum => { return checksum },
+                limit => { return limit },
+                trailing => { return trailing },
+                unsupported_level => { return unsupported_level },
+                not_found => { return not_found },
+                denied => { return denied },
+                io => { return io },
+                exists => { return exists },
+                unsupported => { return unsupported },
+                Unsupported(message) => {
+                    error_payload = copy message
+                    raised = 1
+                },
+                ambiguous => { return ambiguous },
+                cross_device => { return cross_device },
+                invalid_header => { return invalid_header },
+                Pathspec(message) => {
+                    error_payload = copy message
+                    raised = 2
+                },
+                Fatal(message) => {
+                    error_payload = copy message
+                    raised = 3
+                },
+                Failure(message) => {
+                    error_payload = copy message
+                    raised = 4
+                },
+                invalid_date => { return invalid_date },
+                invalid_timezone => { return invalid_timezone },
+                invalid_identity => { return invalid_identity },
+                invalid_cleanup => { return invalid_cleanup },
+                invalid_comment => { return invalid_comment },
+                utf8 => { return utf8 },
+            }
             IndexRoot { unmerged: false, root: [] }
         }
-        if !failed { out = copy found }
+        if raised == 0 { out = copy found }
     }
-    if failed { out = index_root(ctx)? }
+    replay_failure(raised, error_payload)?
     out
 }
 
@@ -907,14 +1050,10 @@ fn pick_command(args: List[str]) -> int ! commit.CommitErrors {
         // unsupported input before those writes. A single pick's own plan
         // already runs before the lock and before any write.
         let first = walk.read(ctx.repo, replay_target(ctx, steps[0].name)?)?
-        var refused = false
-        region preflight {
-            let _ = replay_plan(ctx, head.commits[0], first) else |_| {
-                refused = true
-                mergetree.Plan { files: [], stages: [], messages: [], conflicts: [], supplied: [] }
-            }
-        }
-        if refused { let _ = replay_plan(ctx, head.commits[0], first)? }
+        check_replay_item(first)?
+        let value = worktree.read_index(ctx)?
+        var checked = List[oid.Oid]()
+        let _ = replay_planned(ctx, value, head.commits[0], first, mut checked)?
         // The todo names every commit picked: secured as one set before the
         // sequencer's first record.
         repository.secure(ctx.repo, picked)?
