@@ -19,6 +19,7 @@ export TMPDIR="$DEN_ROOT/target/tmp"
 python3 -I tools/progress-ci-test.py
 python3 -I tools/progress-observer-test.py
 python3 -I tools/progress-retire-test.py
+python3 -I tools/progress-retire-reading-test.py
 if [ "$units_only" = 0 ]; then
     python3 -I tools/progress-capture-test.py
     # Run every requested count check before timing. A failing native control
