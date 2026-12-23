@@ -93,7 +93,13 @@ fn preview_all(
     (mut out).reserve(value.entries.len)
     var disk = 0
     for entry in value.entries {
-        if index.stage(entry) != 0 { return unmerged }
+        // Staging with -a resolves a run of higher stages to one worktree
+        // entry. Preview it only once, just as tracked_candidates_counted
+        // does. A missing path contributes nothing to the preview.
+        if index.stage(entry) != 0 {
+            if entry.flags & 0x8000 != 0 || entry.extended & 0x4000 != 0 { return unmerged }
+            if out.len > 0 && compare_path(out[out.len - 1].path, entry.path) == 0 { continue }
+        }
         if entry.flags & 0x8000 != 0 || entry.extended & 0x4000 != 0 {
             if entry.extended & 0x2000 == 0 {
                 (mut out).push(worktree.FlatEntry {
