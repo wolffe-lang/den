@@ -154,8 +154,18 @@ fn revert_replay(
     let plan = revert_planned(ctx, tx.value, ids, short, subject, mut inside)?
     let flat = flat_files(plan.files)
     var supplied = Map[str, List[byte]]()
+    // Unchanged files have no loaded body. Compare their ids with the
+    // empty blob's once-computed id; a genuine empty blob still supplies
+    // its bytes, and every nonempty body is checked independently.
+    let empty_blob = object.identify("blob", List[byte]())?
     for file in plan.files {
-        if file.mode != 0o160000 && oid.equal(file.id, object.identify("blob", file.data)?) {
+        if file.mode == 0o160000 { continue }
+        let matches = if file.data.len == 0 {
+            oid.equal(file.id, empty_blob)
+        } else {
+            oid.equal(file.id, object.identify("blob", file.data)?)
+        }
+        if matches {
             supplied[oid.hex(file.id)?] = copy file.data
         }
     }
