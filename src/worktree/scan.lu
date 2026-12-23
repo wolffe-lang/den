@@ -1686,6 +1686,7 @@ fn refresh_positions(
     mut misses: List[int],
     mut policy: bool,
     mut work: RefreshWork,
+    exact: bool,
 ) -> bool ! WorkErrors {
     if !refresh_candidate(value, written)? { return false }
     fs.access(ctx.root, 5) else |_| { return false }
@@ -1712,6 +1713,7 @@ fn refresh_positions(
                 let info = refresh_stat(directory, mut work)?
                 if info.len != 20 || info[0] != 1 || info[4] & 0o444 == 0 { return false }
                 if !absent_attributes(directory, mut work)? {
+                    if exact { return false }
                     // Even a clean subtree must reject an invalid source.
                     // Only the files actually read need a per-path policy.
                     let applies = attributes_directory(ctx, prefix, value) else |_| { return false }
@@ -1725,6 +1727,7 @@ fn refresh_positions(
             let info = refresh_stat(path, mut work)?
             if info.len != 20 || info[0] != 0 { return false }
             let mode = entry_disk_mode(info, value.entries[pos].stat[6], filemode, symlinks)
+            if exact && !replay_nanos(value.entries[pos], info) { return false }
             if !stat_clean(value.entries[pos], info, mode, written) { (mut misses).push(pos) }
         }
     }
@@ -1762,7 +1765,7 @@ fn scan_for_commit(
     var ignores = ignore.cache()
     var misses = List[int](), policy = false
     let direct = refresh_only &&
-        (refresh_positions(ctx, value, written, mut misses, mut policy, mut work) else false)
+        (refresh_positions(ctx, value, written, mut misses, mut policy, mut work, false) else false)
     let walked = if direct {
         var files = List[FileState]()
         if misses.len > 0 {
