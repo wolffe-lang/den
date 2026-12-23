@@ -19,6 +19,13 @@ def check():
     assert [r[0] for r in rows] == [1, 2, 3, 4, 5] and end == 11
     assert rows[-1][2:] == (128, 128)
     assert parse([(33.0, e) for e in events], 33.125)[1] >= 125000005
+    assert 'retirement_tails' in MODULE, 'worker and receiver tails not independently observable'
+    # The parent's clock starts at receipt of the verification event, not END.
+    for receive, finish, parent_ns in [(33.0, 33.0, 0), (33.0625, 33.125, 125000000)]:
+        lines = [(33.0, e) for e in events[:-1]] + [(receive, events[-1])]
+        assert MODULE['retirement_tails'](lines, finish) == (6, parent_ns)
+        rows, end = parse(lines, finish)
+        assert end - rows[-1][0] == max(6, parent_ns)
     for wrong in [events[:-2] + events[-1:], events[:4] + events[5:],
                   events[:5] + [b'EVENT 1005 7 127 128', events[-1]],
                   events[:5] + [b'EVENT 1005 7 129 129', events[-1]],
