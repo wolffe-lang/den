@@ -218,6 +218,7 @@ fn dispatch(
     fail: str,
     fast_revert: bool,
     replay_action: str,
+    pass: worktree.ReplayPass,
     mut refreshed_files: int,
     mut work: worktree.RefreshWork,
     mut observer: observe.Observer,
@@ -277,7 +278,14 @@ fn dispatch(
     let comment = ctx.repo.config["core.commentstring"] else (
         ctx.repo.config["core.commentchar"] else "#"
     )
-    var tx = index.begin(ctx.repo, 1000000000, worktree.index_version(ctx)?)?
+    var matched = false
+    var tx = index.begin_matching(
+        ctx.repo,
+        1000000000,
+        worktree.index_version(ctx)?,
+        pass.installed,
+        mut matched,
+    )?
     defer index.abort(mut tx)
     var warnings = List[str]()
     let ordinary = !value.all &&
@@ -330,6 +338,8 @@ fn dispatch(
         (mut second.after).pop() else { return invalid_index }
     } else if selective {
         worktree.scan_commit_refresh_counted(ctx, tx.value, written, mut work, mut warnings)?
+    } else if fast_revert && matched && (worktree.replay_current(ctx, tx.value, pass) else false) {
+        worktree.replay_commit_snapshot(ctx, tx.value)?
     } else if fast_revert {
         worktree.scan_replay_commit_at(ctx, tx.value, false, true, written, mut warnings)?
     } else {
@@ -566,7 +576,16 @@ pub fn run(args: List[str]) -> int {
 pub fn run_observed(args: List[str], mut observer: observe.Observer) -> int {
     var records = 0
     var work = worktree.refresh_work()
-    command_counted(args, "", false, "", mut records, mut work, mut observer)
+    command_counted(
+        args,
+        "",
+        false,
+        "",
+        worktree.no_replay_pass(),
+        mut records,
+        mut work,
+        mut observer,
+    )
 }
 
 /// Run the ordinary command, counting the file records passed to index
@@ -580,7 +599,16 @@ pub fn run_counted(args: List[str], mut records: int) -> int {
 /// quiet staged commit. Other forms do not use this refresh-only scan.
 pub fn run_with_walk(args: List[str], mut records: int, mut work: worktree.RefreshWork) -> int {
     var observer = observe.disabled()
-    command_counted(args, "", false, "", mut records, mut work, mut observer)
+    command_counted(
+        args,
+        "",
+        false,
+        "",
+        worktree.no_replay_pass(),
+        mut records,
+        mut work,
+        mut observer,
+    )
 }
 
 /// Complete an automatic no-editor revert, preserving COMMIT_EDITMSG on the
@@ -612,11 +640,30 @@ pub fn run_rebase_action(args: List[str], continuing: bool, action: str) -> int 
     command_run(args, "", !continuing, action)
 }
 
+/// Complete a direct cherry-pick or revert after its replay pass. A new
+/// index transaction must confirm the exact installed bytes before using
+/// those observations. Recovery and ordinary commit never inherit a pass.
+pub fn run_replay_checked(args: List[str], action: str, pass: worktree.ReplayPass) -> int {
+    var records = 0
+    var work = worktree.refresh_work()
+    var observer = observe.disabled()
+    command_counted(args, "", true, action, pass, mut records, mut work, mut observer)
+}
+
 fn command_run(args: List[str], fail: str, fast_revert: bool, replay_action: str) -> int {
     var records = 0
     var work = worktree.refresh_work()
     var observer = observe.disabled()
-    command_counted(args, fail, fast_revert, replay_action, mut records, mut work, mut observer)
+    command_counted(
+        args,
+        fail,
+        fast_revert,
+        replay_action,
+        worktree.no_replay_pass(),
+        mut records,
+        mut work,
+        mut observer,
+    )
 }
 
 fn command_counted(
@@ -624,6 +671,7 @@ fn command_counted(
     fail: str,
     fast_revert: bool,
     replay_action: str,
+    pass: worktree.ReplayPass,
     mut records: int,
     mut work: worktree.RefreshWork,
     mut observer: observe.Observer,
@@ -637,6 +685,7 @@ fn command_counted(
         fail,
         fast_revert,
         replay_action,
+        pass,
         mut records,
         mut work,
         mut observer,
