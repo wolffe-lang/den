@@ -36,6 +36,7 @@ struct IndexRoot { unmerged: bool, root: List[oid.Oid] }
 /// inside are copied out.
 fn replay_planned(
     ctx: worktree.Context,
+    value: index.Index,
     head: oid.Oid,
     item: walk.Commit,
     mut inside: List[oid.Oid],
@@ -44,7 +45,7 @@ fn replay_planned(
     var plan = mergetree.Plan { files: [], stages: [], messages: [], conflicts: [], supplied: [] }
     region planning {
         var found_inside = List[oid.Oid]()
-        let found = replay_plan_kept(ctx, head, item, mut found_inside) else |_| {
+        let found = replay_plan_kept(ctx, value, head, item, mut found_inside) else |_| {
             failed = true
             mergetree.Plan { files: [], stages: [], messages: [], conflicts: [], supplied: [] }
         }
@@ -55,7 +56,7 @@ fn replay_planned(
     }
     if failed {
         inside = List[oid.Oid]()
-        plan = replay_plan_kept(ctx, head, item, mut inside)?
+        plan = replay_plan_kept(ctx, value, head, item, mut inside)?
     }
     plan
 }
@@ -225,22 +226,7 @@ fn replay_controls(ctx: worktree.Context, command: str) -> () ! commit.CommitErr
     }
 }
 
-fn replay_plan(
-    ctx: worktree.Context,
-    head: oid.Oid,
-    item: walk.Commit,
-) -> mergetree.Plan ! commit.CommitErrors {
-    var inside = List[oid.Oid]()
-    replay_plan_kept(ctx, head, item, mut inside)?
-}
-
-/// replay_plan, keeping the trees of HEAD, the commit and its parent in inside.
-fn replay_plan_kept(
-    ctx: worktree.Context,
-    head: oid.Oid,
-    item: walk.Commit,
-    mut inside: List[oid.Oid],
-) -> mergetree.Plan ! commit.CommitErrors {
+fn check_replay_item(item: walk.Commit) -> () ! commit.CommitErrors {
     if item.parents.len > 1 { return Unsupported("cherry-pick merge mainline") }
     let _ = str_from_utf8(item.headers.message) else |_| {
         return Unsupported("replay non-UTF-8 message")
@@ -253,6 +239,27 @@ fn replay_plan_kept(
             return Unsupported("replay commit header {field.key}")
         }
     }
+}
+
+fn replay_plan(
+    ctx: worktree.Context,
+    head: oid.Oid,
+    item: walk.Commit,
+) -> mergetree.Plan ! commit.CommitErrors {
+    check_replay_item(item)?
+    let value = worktree.read_index(ctx)?
+    var inside = List[oid.Oid]()
+    replay_plan_kept(ctx, value, head, item, mut inside)?
+}
+
+/// replay_plan, keeping the trees of HEAD, the commit and its parent in inside.
+fn replay_plan_kept(
+    ctx: worktree.Context,
+    value: index.Index,
+    head: oid.Oid,
+    item: walk.Commit,
+    mut inside: List[oid.Oid],
+) -> mergetree.Plan ! commit.CommitErrors {
     let short = abbrev(ctx.repo, item.id)?,
         subject = str_from_utf8(commit.subject(item.headers.message)?)?
     // Only the bodies that differ between HEAD, the commit and its parent are
@@ -263,7 +270,6 @@ fn replay_plan_kept(
     // HEAD's index are taken from it.
     var ids = [copy head, copy item.id]
     if item.parents.len == 1 { (mut ids).push(copy item.parents[0]) }
-    let value = worktree.read_index(ctx)?
     var reads = 0
     let trees = mergetree.compared_indexed(ctx.repo, ids, value, true, mut reads, mut inside)?
     let style = ctx.repo.config["merge.conflictstyle"] else "merge"
@@ -378,14 +384,30 @@ fn pick_replay(
     rebasing: bool,
     mut out: Replayed,
 ) -> () ! commit.CommitErrors {
-    let head = worktree.head(ctx)?
+    var head = worktree.head(ctx)?
+    check_replay_item(item)?
+    var held = worktree.read_index_held(ctx)?
     var inside = List[oid.Oid]()
-    let plan = replay_planned(ctx, head.commits[0], item, mut inside)?
-    var tx = index_start(ctx) else |e| match e {
+    var plan = replay_planned(ctx, held.value, head.commits[0], item, mut inside)?
+    var parses = 0
+    var tx = index_start_from(ctx, take held, mut parses) else |e| match e {
         Fatal(text) => { eprint("error: {text}"); return Fatal("cherry-pick failed") },
         _ => { return Fatal("cherry-pick failed: {e}") },
     }
     defer index.abort(mut tx)
+    // begin_from compares every byte after locking. A missing file returns
+    // an empty index without a parse; an empty result therefore needs a
+    // fresh plan too. Never carry the earlier proof across a changed HEAD.
+    let locked = worktree.head(ctx)?
+    if locked.commits.len == 0 { return Unsupported("cherry-pick unborn HEAD") }
+    if parses != 0 ||
+        tx.value.entries.len == 0 ||
+        locked.reference != head.reference ||
+        !oid.equal(locked.commits[0], head.commits[0]) {
+        head = copy locked
+        inside = List[oid.Oid]()
+        plan = replay_planned(ctx, tx.value, head.commits[0], item, mut inside)?
+    }
     // The index as read: its valid TREE records name trees den wrote durable.
     let trusted = index.cached_trees(tx.value) else |_| List[oid.Oid]()
     var unmerged = false, changed = false
@@ -836,20 +858,20 @@ fn pick_command(args: List[str]) -> int ! commit.CommitErrors {
             subject: str_from_utf8(commit.subject(item.headers.message)?)?,
         })
     }
-    // The first step is planned once here, to refuse early what cannot be
-    // replayed, in a region of its own: its plan is not kept, so neither is
-    // anything it read (see replay_planned).
-    let first = walk.read(ctx.repo, replay_target(ctx, steps[0].name)?)?
-    var refused = false
-    region preflight {
-        let _ = replay_plan(ctx, head.commits[0], first) else |_| {
-            refused = true
-            mergetree.Plan { files: [], stages: [], messages: [], conflicts: [], supplied: [] }
-        }
-    }
-    if refused { let _ = replay_plan(ctx, head.commits[0], first)? }
     let persistent = steps.len > 1
     if persistent {
+        // Only a sequence publishes records before the first step. Refuse
+        // unsupported input before those writes. A single pick's own plan
+        // already runs before the lock and before any write.
+        let first = walk.read(ctx.repo, replay_target(ctx, steps[0].name)?)?
+        var refused = false
+        region preflight {
+            let _ = replay_plan(ctx, head.commits[0], first) else |_| {
+                refused = true
+                mergetree.Plan { files: [], stages: [], messages: [], conflicts: [], supplied: [] }
+            }
+        }
+        if refused { let _ = replay_plan(ctx, head.commits[0], first)? }
         // The todo names every commit picked: secured as one set before the
         // sequencer's first record.
         repository.secure(ctx.repo, picked)?
