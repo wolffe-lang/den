@@ -48,9 +48,9 @@ def mark(destination):
 ''' + s[a:b] + '    eprint("REPLAY-WORK lock")\n')
     enter('object/raw.lu', 'identify',
           '    if kind == "blob" && data.len == 0 { eprint("REPLAY-WORK empty") }\n')
-    line = '    if data.len > cap { return Fatal("limit: a supplied checkout blob larger than {cap} bytes") }'
-    change('worktree/target_attributes.lu', line,
-           '    if data.len == 0 { eprint("REPLAY-WORK supplied") }\n' + line)
+    line = '            supplied[oid.hex(file.id)?] = copy file.data'
+    change('refcmd/revert.lu', line,
+           '            if file.data.len == 0 { eprint("REPLAY-WORK supplied") }\n' + line)
     enter('refcmd/merge.lu', 'tree_objects', '''    eprint("REPLAY-WORK assembly")
     if (env_get("DEN_REPLAY_TEST") else "") == "before" { return io }
 ''')
@@ -89,6 +89,7 @@ def rows(git, den, root):
     original = run(seed, 'rev-parse', 'HEAD')
     os.environ['GIT_MERGE_AUTOEDIT'] = 'no'
     failures = []
+    writes = []
     seen = []
 
     def check(name, ok, detail):
@@ -145,11 +146,13 @@ def rows(git, den, root):
             check('index-' + mode, fresh and ok, detail)
         elif mode in ('before', 'after'):
             ok = status != 0 and run(repo, 'rev-parse', 'HEAD') == original and (repo / 'f0').read_bytes() == b'base 0\n'
-            check('write-' + mode, ok and marks.count('assembly') == 1 and marks.count('wrote') == int(mode == 'after'), detail)
+            writes.append((ok and marks.count('assembly') == 1 and marks.count('wrote') == int(mode == 'after'), detail))
+            if mode == 'after':
+                check('write-once', len(writes) == 2 and all(x[0] for x in writes), [x[1] for x in writes])
         else:
             check('empty-work', 0 < marks.count('empty') < 12, detail)
             check('empty-supplied', 'supplied' in marks and (repo / 'f1').read_bytes() == b'', detail)
-    assert len(seen) == 8
+    assert len(seen) == 7
     print(f'replay-phase: {len(seen)} rows, {len(failures)} failures; zero skips', flush=True)
     return int(bool(failures))
 
