@@ -52,6 +52,8 @@ def rows(git, den, root):
     for name in NAMES:
         repo = root / name
         shutil.copytree(seed, repo)
+        if name == 'scan':
+            (repo / '.gitattributes').write_text('# exercise the full scan\n')
         os.environ['DEN_FAIL_REPLAY'] = name
         args = ['revert', '--no-edit', 'HEAD'] if name == 'revert' else ['cherry-pick', 'side']
         if name == 'preflight':
