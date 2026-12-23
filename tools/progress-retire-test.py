@@ -8,30 +8,34 @@ def check():
     tool = Path(__file__).with_name('progress-retire-work.py')
     assert tool.is_file(), 'missing retirement work counter'
     measure = runpy.run_path(str(tool))['check_work']
-    pair = ['READ 20', 'MATCH new.idx', 'READ 70', 'READ 30', 'MATCH new.pack']
-    stamp = 'STAMP new'
+    pack = Path('/repo with spaces/.git/objects/pack/new.pack')
+    pair = ['READ 20', 'MATCH ' + str(pack.with_suffix('.idx')), 'READ 70', 'READ 30', 'MATCH ' + str(pack)]
+    stamp = 'STAMP ' + str(pack.with_suffix(''))
+    final = [*pair, stamp]
     retired = [stamp, stamp, 'DROP a', stamp, 'DROP b']
 
-    def run(readback, removal, final):
-        return measure(readback, removal + final, {'a', 'b'}, 'new', 20, 100)
+    def run(readback, removal, last):
+        return measure(readback, removal + last, {'a', 'b'}, str(pack.with_suffix('')), 20, 100)
 
     # A complete pack scan and extra object reads before each removal.
     repeated = ['READ 100', 'SCAN 100', 'READ 7']
     bad = [stamp, *repeated, stamp, 'DROP a', *repeated, stamp, 'DROP b']
     try:
-        run(pair, bad, pair)
+        run(pair, bad, final)
     except AssertionError as exc:
         assert 'scans=2 bytes=214' in str(exc), exc
     else:
         raise AssertionError('accepted one replacement read per old pack')
-    assert run(pair, retired, pair) == (120, 2, 120)
-    for args in [(pair, retired[1:], pair), (pair, retired[:-1], pair),
-                 (pair, retired[:-1] + ['DROP a'], pair), (pair, retired, pair + pair),
-                 (pair, retired, pair[:-1]), (pair, retired + ['READ 1'], pair),
-                 (pair, retired[:1] + ['READ 1'] + retired[1:], pair),
-                 (pair, ['STAMP other', *retired[1:]], pair), (pair, retired, []),
-                 (pair[1:], retired, pair), (pair, retired, ['READ 120', *pair[1:]]),
-                 (pair, retired, ['READ 20', 'MATCH foreign.idx', *pair[2:]])]:
+    assert run(pair, retired, final) == (120, 2, 120)
+    for args in [(pair, retired[1:], final), (pair, retired[:-1], final),
+                 (pair, retired[:-1] + ['DROP a'], final), (pair, retired, pair + final),
+                 (pair, retired, final[:-1]), (pair, retired + ['READ 1'], final),
+                 (pair, retired[:1] + ['READ 1'] + retired[1:], final),
+                 (pair, ['STAMP other', *retired[1:]], final), (pair, retired, []),
+                 (pair[1:], retired, final), (pair, retired, ['READ 120', *final[1:]]),
+                 (pair, retired, ['READ 20', 'MATCH /wrong/new.idx', *final[2:]]),
+                 (pair, retired, [*pair, 'STAMP /wrong/new']), (pair, retired, [*final, stamp]),
+                 (pair, retired, [stamp, *pair])]:
         try:
             run(*args)
         except AssertionError:
