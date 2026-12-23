@@ -1,0 +1,216 @@
+// A short-lived proof for a merge over the existing regular files. It never
+// survives the command, and a change of path set takes the ordinary walk.
+use index
+use oid
+
+/// A checked index held by one command. A nonzero count means all entries
+/// matched HEAD and the worktree. changed holds positions, never path copies.
+/// Only a direct replay commit gets installed, the exact bytes just written.
+pub struct ReplayPass {
+    count: int,
+    reference: str,
+    commits: List[oid.Oid],
+    written: List[int],
+    changed: List[int],
+    installed: List[byte],
+}
+
+/// No checked pass: the caller must use the full walk.
+pub fn no_replay_pass() -> ReplayPass {
+    ReplayPass { count: 0, reference: "", commits: [], written: [], changed: [], installed: [] }
+}
+
+fn replay_policy(ctx: Context) -> bool ! WorkErrors {
+    ensure_filters(ctx)?
+    if config_bool(ctx, "core.ignorecase", false)? || attributes_fs_casefold(ctx)? { return false }
+    var work = refresh_work()
+    absent_attributes(ctx.root, mut work)? && absent_attributes("{ctx.repo.gitdir}/info", mut work)?
+}
+
+fn replay_entries(
+    ctx: Context,
+    value: index.Index,
+    expected: Head,
+    written: List[int],
+) -> bool ! WorkErrors {
+    if expected.commits.len != 1 ||
+        value.entries.len == 0 ||
+        value.extensions.len != 1 ||
+        value.extensions[0].signature != "TREE" ||
+        !replay_policy(ctx)? {
+        return false
+    }
+    // Merely trusting the cache root would let a staged entry with stale TREE
+    // bytes pass. Rebuilding also proves that a reset to HEAD would not change
+    // even the extension bytes or order, so a true merge can omit that reset.
+    let tree = index.build_trees(value)?
+    if !oid.equal(tree.root, tree_id(ctx.repo, expected.commits[0])?) ||
+        compare(tree.cache, value.extensions[0].data) != 0 {
+        return false
+    }
+    var misses = List[int](), policy = false, work = refresh_work()
+    refresh_positions(ctx, value, written, mut misses, mut policy, mut work, true)? &&
+        misses.len == 0 &&
+        !policy
+}
+
+/// Check every parent and file once. Any unknown, dirty, racy, nonregular
+/// or policy-dependent entry leaves the full scan to decide the operation.
+pub fn replay_pass(ctx: Context, value: index.Index, expected: Head) -> ReplayPass {
+    let written = index_time(ctx)
+    var ready = false
+    region checking {
+        ready = replay_entries(ctx, value, expected, written) else false
+    }
+    if !ready { return no_replay_pass() }
+    ReplayPass {
+        count: value.entries.len,
+        reference: copy expected.reference,
+        commits: copy expected.commits,
+        written: written,
+        changed: [],
+        installed: [],
+    }
+}
+
+fn replay_head(ctx: Context, pass: ReplayPass) -> bool ! WorkErrors {
+    let current = head(ctx)?
+    pass.commits.len == 1 &&
+        current.commits.len == 1 &&
+        pass.reference == current.reference &&
+        oid.equal(pass.commits[0], current.commits[0])
+}
+
+// A changed file's parents are checked again at every mutation boundary.
+fn replay_path(
+    ctx: Context,
+    entry: index.Entry,
+    written: List[int],
+    after: bool,
+) -> bool ! WorkErrors {
+    var work = refresh_work()
+    for i in 0..entry.path.len {
+        if entry.path[i] != 47 as byte { continue }
+        let parent = absolute(ctx, entry.path[0..i])?
+        let dir = fs_lstat(parent)?
+        if dir.len != 20 || dir[0] != 1 || !absent_attributes(parent, mut work)? { return false }
+    }
+    let info = fs_lstat(absolute(ctx, entry.path)?)?
+    if info.len != 20 || info[0] != 0 { return false }
+    let filemode = config_bool(ctx, "core.filemode", true)?
+    let symlinks = config_bool(ctx, "core.symlinks", true)?
+    let mode = entry_disk_mode(info, entry.stat[6], filemode, symlinks)
+    if !stat_matches(entry, info, mode) || !replay_nanos(entry, info) { return false }
+    if !after { return stat_clean(entry, info, mode, written) }
+    // A just-written file can be racy. The stat alone never proves it.
+    let file = hash_file(ctx, entry.path, [copy entry], filemode, symlinks, false)?
+    file.mode == mode && stable(info, file.stat) && oid.equal(file.id, entry.id)
+}
+
+fn replay_nanos(entry: index.Entry, info: List[int]) -> bool {
+    entry.stat[1] == info[17] & 4294967295 && entry.stat[3] == info[15] & 4294967295
+}
+
+fn replay_target(
+    ctx: Context,
+    value: index.Index,
+    target: List[FlatEntry],
+    pass: ReplayPass,
+    mut changed: List[int],
+) -> bool ! WorkErrors {
+    if pass.count == 0 ||
+        pass.count != value.entries.len ||
+        target.len != pass.count ||
+        !replay_policy(ctx)? ||
+        !replay_head(ctx, pass)? {
+        return false
+    }
+    for i in 0..target.len {
+        if compare(value.entries[i].path, target[i].path) != 0 ||
+            target[i].mode != 0o100644 && target[i].mode != 0o100755 {
+            return false
+        }
+        if value.entries[i].stat[6] == target[i].mode &&
+            oid.equal(value.entries[i].id, target[i].id) {
+            continue
+        }
+        region checking {
+            if !(replay_path(ctx, value.entries[i], pass.written, false) else false) {
+                return false
+            }
+        }
+        (mut changed).push(i)
+    }
+    true
+}
+
+/// A safety check for the same locked index as replay_pass. Paths are
+/// compared in order, including unchanged paths. No addition, removal,
+/// obstruction or dirty target can pass. A miss invalidates the pass.
+pub fn replay_safe(
+    ctx: Context,
+    value: index.Index,
+    target: List[FlatEntry],
+    mut pass: ReplayPass,
+) -> bool {
+    var changed = List[int]()
+    if (replay_target(ctx, value, target, pass, mut changed) else false) {
+        pass.changed = changed
+        return true
+    }
+    pass = no_replay_pass()
+    false
+}
+
+/// A commit that has just locked and matched the installed bytes can use
+/// the pass only for its original HEAD, with the written files verified.
+pub fn replay_current(ctx: Context, value: index.Index, pass: ReplayPass) -> bool ! WorkErrors {
+    if pass.count == 0 ||
+        pass.count != value.entries.len ||
+        pass.installed.len == 0 ||
+        !replay_policy(ctx)? ||
+        !replay_head(ctx, pass)? {
+        return false
+    }
+    for pos in pass.changed {
+        if pos < 0 || pos >= pass.count { return false }
+        region rehash {
+            if !(replay_path(ctx, value.entries[pos], pass.written, true) else false) {
+                return false
+            }
+        }
+    }
+    true
+}
+
+fn replay_snapshot(
+    ctx: Context,
+    current: Head,
+    value: index.Index,
+    entries: List[FlatEntry],
+) -> Snapshot {
+    Snapshot {
+        context: copy ctx,
+        head: copy current,
+        index: copy value,
+        head_entries: copy entries,
+        files: [],
+        directories: [],
+        rows: [],
+        walk_lookups: no_lookups(),
+        row_lookups: no_lookups(),
+        merge_counts: no_lookups(),
+        sort_counts: no_lookups(),
+        validations: 0,
+    }
+}
+
+/// The direct commit never consumes worktree bodies. Its original HEAD
+/// and index still go to the same tree comparison, summary and diagnostics.
+/// Caller confirmed the pass at the commit lock immediately before this.
+pub fn replay_commit_snapshot(ctx: Context, value: index.Index) -> Snapshot ! WorkErrors {
+    let current = head(ctx)?
+    if current.commits.len != 1 { return Fatal("HEAD changed during commit") }
+    let entries = flatten_tree_indexed(ctx.repo, current.commits[0], value)?
+    replay_snapshot(ctx, current, value, entries)
+}
