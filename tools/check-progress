@@ -17,6 +17,7 @@ done
 mkdir -p target/tmp target/runs
 export TMPDIR="$DEN_ROOT/target/tmp"
 python3 -I tools/progress-ci-test.py
+python3 -I tools/progress-observer-test.py
 if [ "$units_only" = 0 ]; then python3 -I tools/progress-capture-test.py; fi
 for tier in $tiers; do
     mkdir -p "target/$tier"
@@ -25,6 +26,7 @@ for tier in $tiers; do
     "$WOLF" build $flag --deny-warnings src/progress_test.lu -o "target/$tier/progress-test"
     "target/$tier/progress-test"
     if [ "$units_only" = 0 ]; then
+        python3 -I tools/progress-probe.py --wolf "$WOLF" --tier "$tier"
         case_root=$(mktemp -d "$DEN_ROOT/target/runs/progress-$tier.XXXXXX")
         # mktemp -d makes it 0700; the rows' runs are evidence another user must read.
         chmod 755 "$case_root"

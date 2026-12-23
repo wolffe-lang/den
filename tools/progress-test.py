@@ -35,16 +35,15 @@ REPACK_PHASES = (b'Verifying objects', b'Counting objects', b'Compressing object
 # The forms a non-quiet repack accepts; each also has its -q form, unchanged.
 REPACK_FORMS = (['repack', '-a', '-n'], ['repack', '-a', '-d', '-n'], ['repack', '-a', '-d', '-k', '-n'])
 # Retirement after the new pack's read back: a repository in RETIRE_PACKS packs of RETIRE_FILES files each, every
-# file 32 lines of hex, so the read back is long enough to draw its own record on a fast host. Everything a
-# repack -a -d does after that record (Verifying objects N/N) must take at most RETIRE_BOUND times as long as the
+# file 32 lines of hex. Everything a repack -a -d does after the observed verification completion
+# must take at most RETIRE_BOUND times as long as the
 # read back itself, however many packs it retires.
 RETIRE_PACKS = 24
 RETIRE_FILES = 125
 RETIRE_BOUND = 8
-VERIFIED = re.compile(rb'den: \S+ Verifying objects (\d+)/\1 \(100%\)( \d+s)?')
 TIERS = ('native', 'release')
 # The compressing, counting and reuse rows hold a span of den's repack to the pinned Git's repack of a copy of the
-# same fixture: den's span (between two of its progress records) must take at most K[tier] times the least CPU, user
+# same fixture: den's span (between two unthrottled observer events) must take at most K[tier] times the least CPU, user
 # and system, of GIT_TAKES runs of Git's repack (the form named for the row), each on its own copy made before den's
 # repack, from a small parent that reports wait4's usage. Git runs with the fixture's own configuration (two pack
 # threads). Each row once divided by another phase of the same den repack (a verification or a read back), and a
@@ -77,7 +76,6 @@ COMPRESS_K = {'native': 32, 'release': 16}
 # 1.20 times; on a loaded one Git's CPU rose to 720-900 ms and both passed (7.17 and 8.97). Linux, where they read
 # 51.04 and 65.18 against 32, is their strong witness. macOS has no reading at release: that tier keeps Linux's K.
 COMPRESS_K_PLATFORM = {'darwin': {'native': 9}}
-COMPRESSED = re.compile(rb'den: \S+ Compressing objects (\d+)/\1 \(100%\)( \d+s)?')
 # Counting through many packs: MANY_PACKS fast-imports of MANY_FILES files of 32 hex lines, each kept as a pack of
 # its own. The counting span (from the record before the first Counting objects record, the existing packs'
 # verification, to the last Counting objects record) must take at most COUNT_K[tier] times Git's CPU for the whole
@@ -87,8 +85,8 @@ MANY_FILES = 64
 COUNT_GIT = ['repack', '-a', '-d', '-n', '-q']
 COUNT_K = {'native': 5, 'release': 3}
 # Reuse on one pack: the large shape (1,517 objects in one pack). The span from the last Counting objects record to
-# the Writing objects N/N record (compressing and writing: copying under 100 ms draws no Compressing record of its
-# own) must take at most REUSE_K[tier] times Git's CPU for the whole `repack -a -d -n` of the same repository, which
+# the Writing objects N/N event (compressing and writing) must take at most REUSE_K[tier] times Git's CPU
+# for the whole `repack -a -d -n` of the same repository, which
 # reuses its entries as den now copies them. One untimed verify-pack of the same pack runs first, so a newly built
 # den's start-up stays out of the reading. The tier is the den binary's directory under target/.
 REUSE_GIT = ['repack', '-a', '-d', '-n', '-q']
@@ -113,7 +111,6 @@ _, status, ru = os.wait4(pid, 0)
 peak = ru.ru_maxrss // 1024 if sys.platform == 'darwin' else ru.ru_maxrss
 print(os.waitstatus_to_exitcode(status), peak)
 """
-WRITTEN = re.compile(rb'den: \S+ Writing objects (\d+)/\1 \(100%\)( \d+s)?')
 # The repack's own pack: OWN_FILES files in one pack, then a commit of OWN_LOOSE files that fast-import leaves loose
 # (fewer objects than its default unpack limit of 100), and a loose copy of one packed blob. The read back must count
 # every object, and prune-packed must find every loose one in the pack the same repack installed.
@@ -134,6 +131,31 @@ def snapshot(path):
 LIVE_FRAME = re.compile(rb'den: \S+ Receiving objects \d')
 # How long the interrupt row waits for that frame before it names the failure.
 FRAME_BOUND = 15
+
+
+def phase_times(lines, exit_time):
+    """Worker-clock nanoseconds and numeric boundaries, even in one pipe read."""
+    assert len(lines) >= 7, ('missing repack completion event', lines[-6:])
+    first = re.fullmatch(rb'BEGIN (\d+)', lines[0][1])
+    last = re.fullmatch(rb'END (\d+)', lines[-1][1])
+    assert first and last, ('repack clock framing', lines[:1], lines[-1:])
+    start = int(first[1])
+    events = []
+    for _, data in lines[1:-1]:
+        match = re.fullmatch(rb'EVENT (\d+) (\d+) (\d+) (-?\d+)', data)
+        assert match, ('unexpected observer output', data)
+        stamp, phase, done, total = map(int, match.groups())
+        events.append((stamp - start, phase, done, total))
+    stamps = [0, *[r[0] for r in events], int(last[1]) - start]
+    assert stamps == sorted(stamps), ('non-monotonic repack events', stamps)
+    assert all(p == 7 and d > 0 and t == -1 for _, p, d, t in events[:-4]), events
+    assert [p for _, p, _, _ in events[-4:]] == [3, 4, 6, 7], ('missing repack completion event', events)
+    total = events[-1][3]
+    assert total > 0 and all(d == t == total for _, _, d, t in events[-4:]), ('inconsistent repack N/N', events)
+    # Retain the exit tail: use at least the previous receiver-to-exit
+    # interval and never lose retirement time to a coalesced final read.
+    tail = round((exit_time - lines[-2][0]) * 1e9)
+    return events, max(stamps[-1], events[-1][0] + tail)
 
 
 class Rows:
@@ -677,16 +699,16 @@ class Rows:
         return p.returncode, p.stdout, p.stderr
 
     def timed(self, argv, cwd):
-        """One run in a pipe, each stderr line stamped as it arrives; the end is the child's exit."""
+        """Time the command through its numeric observer, not terminal repaint samples."""
         self.serial += 1
-        child = subprocess.Popen([self.den] + list(map(str, argv)), cwd=cwd, env=self.env,
+        probe = pathlib.Path(self.den).with_name('repack-progress')
+        child = subprocess.Popen([probe] + list(map(str, argv)), cwd=cwd, env=self.env,
                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         selector = selectors.DefaultSelector()
         selector.register(child.stdout, selectors.EVENT_READ, 1)
         selector.register(child.stderr, selectors.EVENT_READ, 2)
         out, lines, partial = bytearray(), [], b''
         started = time.monotonic()
-        self.timed_start = started
         while selector.get_map():
             if time.monotonic() - started > 600:
                 child.kill()
@@ -714,7 +736,9 @@ class Rows:
                                                           for t, x in lines) + partial)
         prefix.with_suffix('.json').write_text(json.dumps(dict(argv=argv, exit=rc, timed=True,
             end_ms=round((end - started) * 1000, 1))) + '\n')
-        return rc, bytes(out), lines, partial, end
+        assert rc == 0 and not out and not partial, (rc, bytes(out), partial, lines[-4:])
+        events, finish = phase_times(lines, end)
+        return events, finish
 
     def git_least(self, base, argv):
         """The least CPU in seconds of GIT_TAKES runs of the pinned Git's argv, each on a fresh copy of base."""
@@ -742,23 +766,15 @@ class Rows:
         packdir = p / '.git/objects/pack'
         assert len(list(packdir.glob('*.pack'))) == RETIRE_PACKS, ('fixture packs', sorted(packdir.iterdir()))
         before = self.objects(p)
-        rc, out, lines, rest, end = self.timed(['repack', '--progress', '-a', '-d', '-n'], p)
-        assert rc == 0 and out == b'' and rest == b'', (rc, out, rest, lines[-4:])
-        verified = [i for i, (_, line) in enumerate(lines) if VERIFIED.fullmatch(line)]
-        # The read back's own span runs from the record before its own: Writing objects, or Compressing objects
-        # when writing ended inside the 100 ms refresh. Either way the span is at least the read back.
-        assert verified and verified[-1] > 0 and any(
-            x in lines[verified[-1] - 1][1] for x in (b' Writing objects ', b' Compressing objects ')), (
-            'no Verifying objects N/N record after the writing records: a read back under the 100 ms refresh '
-            'draws none, so this fixture is too small for this host', [x for _, x in lines[-6:]])
-        last = verified[-1]
-        total = int(VERIFIED.fullmatch(lines[last][1]).group(1))
+        lines, end = self.timed(['repack', '--progress', '-a', '-d', '-n'], p)
+        total = lines[-1][3]
         assert total == len(before.splitlines()), ('the record does not count every object', total)
-        span = lines[last][0] - lines[last - 1][0]
-        tail = end - lines[last][0]
+        span = (lines[-1][0] - lines[-2][0]) / 1e9
+        tail = (end - lines[-1][0]) / 1e9
+        assert span > 0, ('no measurable interval from writing to verification', lines[-2:])
         ratio = tail / span
-        print(f'READING maint-repack-retire-span packs={RETIRE_PACKS} objects={total} span_ms={span * 1000:.0f} '
-              f'tail_ms={tail * 1000:.0f} ratio={ratio:.2f} bound={RETIRE_BOUND}', flush=True)
+        print(f'READING maint-repack-retire-span packs={RETIRE_PACKS} objects={total} span_ms={span * 1000:.3f} '
+              f'tail_ms={tail * 1000:.3f} ratio={ratio:.2f} bound={RETIRE_BOUND}', flush=True)
         assert ratio <= RETIRE_BOUND, (f'retirement took {ratio:.1f} times the new pack\'s read back '
                                        f'(bound {RETIRE_BOUND}): {tail * 1000:.0f} ms after it, {span * 1000:.0f} ms')
         assert len(list(packdir.glob('*.pack'))) == 1 and self.objects(p) == before, 'objects after the repack'
@@ -773,21 +789,12 @@ class Rows:
         # verify-pack of the same pack first keeps that out of verifying_ms, which is printed as a reading.
         warm = self.call(['verify-pack', str(next(packdir.glob('*.idx')))], p)
         assert warm == (0, b'', b''), ('the untimed verify-pack', warm)
-        rc, out, lines, rest, end = self.timed(['repack', '--progress', '-a', '-d', '-n'], p)
-        assert rc == 0 and out == b'' and rest == b'', (rc, out, rest, lines[-4:])
-        assert lines and b' Verifying objects ' in lines[0][1], (
-            'the first record is not the existing pack\'s verification', [x for _, x in lines[:3]])
-        compressed = [i for i, (_, line) in enumerate(lines) if COMPRESSED.fullmatch(line)]
-        # Compressing ending inside the 100 ms refresh draws no N/N record: then the fixture is too small for
-        # this host, and the row says so rather than measuring something else.
-        assert compressed and compressed[-1] > 0 and b' Counting objects ' in lines[compressed[-1] - 1][1], (
-            'no Compressing objects N/N record right after a Counting objects record: compressing ended inside '
-            'the 100 ms refresh, so this fixture is too small for this host', [x for _, x in lines[-6:]])
-        last = compressed[-1]
-        total = int(COMPRESSED.fullmatch(lines[last][1]).group(1))
+        lines, end = self.timed(['repack', '--progress', '-a', '-d', '-n'], p)
+        total = lines[-1][3]
         assert total == len(before.splitlines()), ('the record does not count every object', total)
-        verifying = lines[0][0] - self.timed_start
-        span = lines[last][0] - lines[last - 1][0]
+        verifying = lines[0][0] / 1e9
+        span = (lines[-3][0] - lines[-4][0]) / 1e9
+        assert span > 0, ('no measurable compression interval', lines[-4:])
         ratio = span / git_cpu
         table = dict(COMPRESS_K, **COMPRESS_K_PLATFORM.get(sys.platform, {}))
         bound = table[self.args.tier]
@@ -807,21 +814,12 @@ class Rows:
         assert len(list(packdir.glob('*.pack'))) == MANY_PACKS, ('fixture packs', sorted(packdir.iterdir()))
         before = self.objects(p)
         git_cpu = self.git_least(p, COUNT_GIT)
-        rc, out, lines, rest, end = self.timed(['repack', '--progress', '-a', '-d', '-n'], p)
-        assert rc == 0 and out == b'' and rest == b'', (rc, out, rest, lines[-4:])
-        counting = [i for i, (_, line) in enumerate(lines) if b' Counting objects ' in line]
-        # Counting ending inside the 100 ms refresh draws no record: then the fixture is too small for this host.
-        assert counting and counting[0] > 0 and b' Verifying objects ' in lines[counting[0] - 1][1], (
-            'no Counting objects record right after a Verifying objects record: counting drew no record, so this '
-            'fixture is too small for this host', [x for _, x in lines[:8]])
-        verified = [i for i, (_, line) in enumerate(lines) if VERIFIED.fullmatch(line)]
-        assert verified and verified[-1] > counting[-1] + 1, (
-            'no Verifying objects N/N record after the writing records', [x for _, x in lines[-6:]])
-        last = verified[-1]
-        total = int(VERIFIED.fullmatch(lines[last][1]).group(1))
+        lines, end = self.timed(['repack', '--progress', '-a', '-d', '-n'], p)
+        total = lines[-1][3]
         assert total == len(before.splitlines()), ('the record does not count every object', total)
-        span = lines[counting[-1]][0] - lines[counting[0] - 1][0]
-        readback = lines[last][0] - lines[last - 1][0]
+        span = (lines[-4][0] - lines[-5][0]) / 1e9
+        readback = (lines[-1][0] - lines[-2][0]) / 1e9
+        assert span > 0, ('no measurable counting interval', lines[-5:])
         ratio = span / git_cpu
         bound = COUNT_K[self.args.tier]
         print(f'READING maint-repack-count-span tier={self.args.tier} packs={MANY_PACKS} objects={total} '
@@ -911,26 +909,20 @@ class Rows:
         assert warm == (0, b'', b''), ('the untimed verify-pack', warm)
         runs = []
         for run in range(REUSE_RUNS):
-            rc, out, lines, rest, end = self.timed(['repack', '--progress', '-a', '-d', '-n'], p)
-            assert rc == 0 and out == b'' and rest == b'', (run, rc, out, rest, lines[-4:])
-            counting = [i for i, (_, line) in enumerate(lines) if b' Counting objects ' in line]
-            written = [i for i, (_, line) in enumerate(lines) if WRITTEN.fullmatch(line)]
-            verified = [i for i, (_, line) in enumerate(lines) if VERIFIED.fullmatch(line)]
-            assert counting and written and verified and counting[-1] < written[-1] < verified[-1], (
-                'the Counting, Writing N/N and Verifying N/N records are not all there, in that order', run,
-                [x for _, x in lines[-8:]])
-            total = int(VERIFIED.fullmatch(lines[verified[-1]][1]).group(1))
+            lines, end = self.timed(['repack', '--progress', '-a', '-d', '-n'], p)
+            total = lines[-1][3]
             assert total == len(before.splitlines()), ('the record does not count every object', run, total)
-            span = lines[written[-1]][0] - lines[counting[-1]][0]
-            readback = lines[verified[-1]][0] - lines[written[-1]][0]
-            print(f'READING maint-repack-reuse-span-run run={run} tier={tier} span_ms={span * 1000:.0f} '
+            span = (lines[-2][0] - lines[-4][0]) / 1e9
+            readback = (lines[-1][0] - lines[-2][0]) / 1e9
+            assert span > 0, ('no measurable writing interval', lines[-4:])
+            print(f'READING maint-repack-reuse-span-run run={run} tier={tier} span_ms={span * 1000:.3f} '
                   f'git_cpu_ms={git_cpu * 1000:.1f} ratio={span / git_cpu:.2f} readback_ms={readback * 1000:.0f}',
                   flush=True)
             runs.append((span / git_cpu, span, readback))
             assert len(list(packdir.glob('*.pack'))) == 1 and self.objects(p) == before, ('objects after the repack', run)
         ratio, span, readback = min(runs)
         bound = REUSE_K[tier]
-        print(f'READING maint-repack-reuse-span tier={tier} objects={total} span_ms={span * 1000:.0f} '
+        print(f'READING maint-repack-reuse-span tier={tier} objects={total} span_ms={span * 1000:.3f} '
               f'git_cpu_ms={git_cpu * 1000:.1f} ratio={ratio:.2f} bound={bound} readback_ms={readback * 1000:.0f}',
               flush=True)
         bound = self.bound_k(REUSE_K, tier)
@@ -961,13 +953,8 @@ class Rows:
         names = b''.join(line.split(b' ')[0] + b'\n' for line in before.splitlines())
         bodies = self.g(['cat-file', '--batch'], cwd=p, data=names)
         assert len(old) == 1 and blob in loose and len(loose) == OWN_LOOSE + 4, ('fixture', old, len(loose))
-        rc, out, lines, rest, end = self.timed(['repack', '--progress', '-a', '-d', '-n'], p)
-        assert rc == 0 and out == b'' and rest == b'', (rc, out, rest, lines[-4:])
-        verified = [i for i, (_, line) in enumerate(lines) if VERIFIED.fullmatch(line)]
-        # A read back under the 100 ms refresh draws no N/N record: then the fixture is too small for this host.
-        assert verified, ('no Verifying objects N/N record: the read back drew none, so this fixture is too small '
-                          'for this host', [x for _, x in lines[-6:]])
-        total = int(VERIFIED.fullmatch(lines[verified[-1]][1]).group(1))
+        lines, end = self.timed(['repack', '--progress', '-a', '-d', '-n'], p)
+        total = lines[-1][3]
         new = sorted(packdir.glob('*.pack'))
         listed = set()
         if len(new) == 1:
