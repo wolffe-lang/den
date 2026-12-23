@@ -44,17 +44,12 @@ pub fn read(repo: repository.Repo, cap: int) -> Index ! IndexErrors {
     parse(repository.read_bytes("{repo.gitdir}/index", cap)?)?
 }
 
-fn read_or_empty(repo: repository.Repo, cap: int, version: int) -> Index ! IndexErrors {
-    var parses = 0
-    read_or_empty_counted(repo, cap, version, mut parses)?
-}
-
-/// read_or_empty, adding one to parses when it parses a file.
-fn read_or_empty_counted(
+fn read_matching(
     repo: repository.Repo,
     cap: int,
     version: int,
-    mut parses: int,
+    installed: List[byte],
+    mut matched: bool,
 ) -> Index ! IndexErrors {
     let data = repository.read_bytes("{repo.gitdir}/index", cap) else |e| match e {
         not_found => { return empty(version)? },
@@ -66,7 +61,7 @@ fn read_or_empty_counted(
         limit => { return limit },
         Unsupported(name) => { return Unsupported(name) },
     }
-    parses += 1
+    matched = installed.len > 0 && same_bytes(data, installed)
     parse(data)?
 }
 
@@ -91,6 +86,22 @@ pub fn read_held(repo: repository.Repo, cap: int, version: int) -> Held ! IndexE
 /// existing version (or starts at 2); 2/3/4 select only a MISSING index's initial
 /// version, matching index.version. Set tx.value.version explicitly to convert.
 pub fn begin(repo: repository.Repo, cap: int, version: int) -> Transaction ! IndexErrors {
+    var matched = false
+    begin_matching(repo, cap, version, [], mut matched)?
+}
+
+/// Take the ordinary lock and parse the file as begin does. A caller that
+/// just installed an index can bind a worktree observation to these exact
+/// bytes. Missing files, including an absent index after a rename, never
+/// match. No comparison substitutes for parsing or validating the data.
+pub fn begin_matching(
+    repo: repository.Repo,
+    cap: int,
+    version: int,
+    installed: List[byte],
+    mut matched: bool,
+) -> Transaction ! IndexErrors {
+    matched = false
     if cap < 0 { return invalid }
     let selected = if version == 0 then 2 else version
     check_version(selected)?
@@ -102,7 +113,7 @@ pub fn begin(repo: repository.Repo, cap: int, version: int) -> Transaction ! Ind
             fs.remove("{repo.gitdir}/index.lock") else |_| {}
         }
     }
-    let value = read_or_empty(repo, cap, selected)?
+    let value = read_matching(repo, cap, selected, installed, mut matched)?
     success = true
     Transaction {
         gitdir: repo.gitdir,
