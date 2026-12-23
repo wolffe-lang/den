@@ -127,13 +127,13 @@ fn status_command(
     // The refresh is optional: any failure leaves the index as it was. Its
     // working set ends with its region.
     if optional {
-        region refreshing { refresh_status(ctx, snapshot) else |_| {} }
+        if true { refresh_status(ctx, snapshot) else |_| {} }
     }
     // The render in a region: only the bytes are copied out. A render that fails
     // runs once more outside a region, so its error survives.
     var failed = false
     var bytes = List[byte]()
-    region rendering {
+    if true {
         let rendered = if version2 {
             render_status_v2(snapshot, options) else |_| {
                 failed = true

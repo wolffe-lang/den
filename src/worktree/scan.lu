@@ -2168,7 +2168,7 @@ pub fn status_tree(
 ) -> List[FlatEntry] ! WorkErrors {
     var failed = false
     var kept = List[FlatEntry]()
-    region flattening {
+    if true {
         var found_copied = false
         let found = head_flat(ctx, value, commit, mut found_copied) else |_| {
             failed = true
@@ -2261,7 +2261,7 @@ pub fn status_compared(
 ) -> List[StatusRow] ! WorkErrors {
     var failed = false
     var kept = List[StatusRow]()
-    region comparing {
+    if true {
         var next_ignores = copy ignores
         var next_warnings = copy warnings
         var next_lookups = copy row_lookups
