@@ -54,7 +54,7 @@ RUNS = 9
 def least_faults(argv, repo, index, warm, env, keep=()):
     """The least minor faults of RUNS runs of argv in repo, each from the warm
     index, with the descriptors keep left open in the child; the first run's
-    process output, which every run must repeat."""
+    process output, which every run must repeat; and all counts in run order."""
     counts, first = [], None
     for _ in range(RUNS):
         index.write_bytes(warm)
@@ -68,7 +68,11 @@ def least_faults(argv, repo, index, warm, env, keep=()):
         elif out != first:
             raise SystemExit('FAIL status-faults-harness: %s did not repeat its output' % argv[0])
         counts.append(c1.ru_minflt - c0.ru_minflt)
-    return min(counts), first
+    return min(counts), first, counts
+
+
+def report_counts(name, tool, counts):
+    print(f'FAULT-SAMPLES {name} {tool}=' + ','.join(map(str, counts)), flush=True)
 
 
 def main():
@@ -99,9 +103,13 @@ def main():
     with open(den, 'rb') as source, os.fdopen(os.dup(image), 'wb') as copy:
         shutil.copyfileobj(source, copy)
     in_memory = '/proc/self/fd/%d' % image
-    mine, ours = least_faults([in_memory, 'status', '--porcelain'], repo, index, warm, env, (image,))
+    mine, ours, den_counts = least_faults([in_memory, 'status', '--porcelain'], repo, index, warm, env, (image,))
     os.close(image)
-    theirs_faults, theirs = least_faults([git, 'status', '--porcelain'], repo, index, warm, env)
+    theirs_faults, theirs, git_counts = least_faults([git, 'status', '--porcelain'], repo, index, warm, env)
+    # Keep formatting and output outside both measurement loops. Do not sort
+    # the observations or discard any on a bound failure.
+    report_counts(name, 'den', den_counts)
+    report_counts(name, 'git', git_counts)
     problems = []
     if ours != theirs:
         problems.append('den status exit %d differs from Git\'s %d, or its output does' % (ours[0], theirs[0]))
