@@ -21,11 +21,16 @@ python3 -I tools/progress-observer-test.py
 python3 -I tools/progress-retire-test.py
 if [ "$units_only" = 0 ]; then
     python3 -I tools/progress-capture-test.py
-    # Untimed, counted once. The native and release timing probes stay unmarked.
-    work_root=$(mktemp -d "$DEN_ROOT/target/runs/retire-work.XXXXXX")
-    chmod 755 "$work_root"
-    tools/env python3 -I tools/progress-retire-work.py --wolf "$WOLF" \
-        --root "$work_root" --git "${DEN_GIT:-/usr/bin/git}"
+    # Run every requested count check before timing. A failing native control
+    # must not hide a missing or broken release check.
+    work_failed=0
+    for tier in $tiers; do
+        work_root=$(mktemp -d "$DEN_ROOT/target/runs/retire-work-$tier.XXXXXX")
+        chmod 755 "$work_root"
+        tools/env python3 -I tools/progress-retire-work.py --wolf "$WOLF" --tier "$tier" \
+            --root "$work_root" --git "${DEN_GIT:-/usr/bin/git}" || work_failed=1
+    done
+    if [ "$work_failed" != 0 ]; then exit 1; fi
 fi
 for tier in $tiers; do
     mkdir -p "target/$tier"

@@ -20,12 +20,13 @@ def check():
     # A complete pack scan and extra object reads before each removal.
     repeated = ['READ 100', 'SCAN 100', 'READ 7']
     bad = [stamp, *repeated, stamp, 'DROP a', *repeated, stamp, 'DROP b']
-    try:
-        run(pair, bad, final)
-    except AssertionError as exc:
-        assert 'scans=2 bytes=214' in str(exc), exc
-    else:
-        raise AssertionError('accepted one replacement read per old pack')
+    for removal, full in [(bad, 2), ([stamp, *repeated, *repeated, stamp, 'DROP a', stamp, 'DROP b'], 0)]:
+        try:
+            run(pair, removal, final)
+        except AssertionError as exc:
+            assert str(exc) == f'replacement reread scans=2 bytes=214 pack_bytes=100 full_removals={full}', exc
+        else:
+            raise AssertionError('accepted repeated replacement reads')
     assert run(pair, retired, final) == (120, 2, 120)
     for args in [(pair, retired[1:], final), (pair, retired[:-1], final),
                  (pair, retired[:-1] + ['DROP a'], final), (pair, retired, pair + final),
