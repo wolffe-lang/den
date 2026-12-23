@@ -169,6 +169,37 @@ pub fn transition_scanned_observed(
         Map[str, List[byte]](),
         false,
         scanned,
+        false,
+        mut observer,
+    )?
+}
+
+/// A previously checked regular-file merge over unchanged path names.
+/// Immediately before writing, verify the target set, HEAD, parents,
+/// attributes and the old stat of every file to be written. Fall back to
+/// the ordinary transition on a miss; never retry after it starts writing.
+pub fn replay_transition(
+    ctx: Context,
+    mut value: index.Index,
+    target: List[FlatEntry],
+    mut pass: ReplayPass,
+) -> () ! WorkErrors {
+    if !replay_safe(ctx, value, target, mut pass) {
+        transition(ctx, mut value, target, "merge")?
+        return
+    }
+    let blank = replay_snapshot(ctx, head(ctx)?, index.empty(2)?, [])
+    var observer = observe.disabled()
+    transition_staged_observed(
+        ctx,
+        mut value,
+        target,
+        "merge",
+        false,
+        Map[str, List[byte]](),
+        true,
+        [blank],
+        true,
         mut observer,
     )?
 }
@@ -285,6 +316,7 @@ fn transition_mode_observed(
         supplied,
         validated,
         List[Snapshot](),
+        false,
         mut observer,
     )?
 }
@@ -330,6 +362,7 @@ fn transition_staged(
         supplied,
         validated,
         scanned,
+        false,
         mut observer,
     )?
 }
@@ -343,6 +376,7 @@ fn transition_staged_observed(
     supplied: Map[str, List[byte]],
     validated: bool,
     scanned: List[Snapshot],
+    compact: bool,
     mut observer: observe.Observer,
 ) -> () ! WorkErrors {
     var error_payload = "", raised = 0
@@ -365,6 +399,7 @@ fn transition_staged_observed(
             validated,
             scanned,
             mut one,
+            compact,
             mut observer,
         ) else |e| match e {
             invalid_index => { return invalid_index },
@@ -471,6 +506,7 @@ fn prepare_into(
         validated,
         scanned,
         mut out,
+        false,
         mut observer,
     )?
 }
@@ -485,6 +521,7 @@ fn prepare_into_observed(
     validated: bool,
     scanned: List[Snapshot],
     mut out: List[Prepared],
+    compact: bool,
     mut observer: observe.Observer,
 ) -> () ! WorkErrors {
     if scanned.len == 1 {
@@ -496,7 +533,7 @@ fn prepare_into_observed(
             dry,
             supplied,
             scanned[0],
-            false,
+            compact,
             mut observer,
         )?
         (mut out).push(prepared)
