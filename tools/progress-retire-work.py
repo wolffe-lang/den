@@ -60,7 +60,9 @@ def check_work(readback, retired, old, stem, index_size, pack_size):
     drops = [i for i, mark in enumerate(retired) if mark.startswith('DROP ')]
     assert len(drops) == len(old) > 0 and {retired[i][5:] for i in drops} == old, ('removals', drops)
     loop = retired[:drops[-1] + 1]
-    after = check_pair(retired[drops[-1] + 1:], stem, index_size, pack_size)
+    # packed_selection checks identity once more after check_retained.
+    assert retired[-1] == 'STAMP ' + stem, ('missing final replacement identity', retired[-1])
+    after = check_pair(retired[drops[-1] + 1:-1], stem, index_size, pack_size)
     stamps = [mark for mark in loop if not mark.startswith(('READ ', 'SCAN '))]
     # One sample before journalling, then another for each old pair.
     expected = ['STAMP ' + stem]
@@ -102,10 +104,12 @@ def measure(rows, probe, module):
                 sections.append([])
     parsed, _ = module['phase_times'](events, 0)
     assert parsed[-1][3] == len(objects.splitlines()) == 3072 and len(sections) == 2
-    before, checks, after = check_work(*sections, old, pack.stem, pack.with_suffix('.idx').stat().st_size,
-                                        pack.stat().st_size)
+    # Both MATCH and STAMP include the repository's full pack directory.
+    stem = str(pack.with_suffix(''))
+    before, checks, after = check_work(*sections, old, stem, pack.with_suffix('.idx').stat().st_size,
+                                       pack.stat().st_size)
     print(f'RETIRE-WORK readback_bytes={before} initial_identity=1 removal_identities={checks} '
-          f'scans=0 bytes=0 retained_bytes={after}', flush=True)
+          f'scans=0 bytes=0 retained_bytes={after} final_identity=1', flush=True)
 
 
 def main():
