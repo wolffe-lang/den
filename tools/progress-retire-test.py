@@ -44,9 +44,29 @@ def check():
             raise AssertionError(('invalid retirement evidence accepted', args))
 
 
+def metadata():
+    counter = runpy.run_path(str(Path(__file__).with_name('progress-retire-work.py')))
+    assert 'check_metadata' in counter, 'missing sync and removal counts'
+    check_meta = counter['check_metadata']
+    writes = ['SYNC file', 'SYNC file', 'SYNC dir']
+    removals = ['MODE packs', 'UNLINK a.pack', 'UNLINK a.idx', 'UNLINK a.rev',
+                'UNLINK b.pack', 'UNLINK b.idx', 'JOURNAL']
+    assert check_meta([writes, [], removals], ['a', 'b'], {'a'}) == (3, 5)
+    for wrong in [[writes[1:], [], removals], [writes, ['SYNC dir'], removals],
+                  [writes, [], removals + ['SYNC file']], [writes, [], removals[:-1]],
+                  [writes, [], removals[:3] + removals[4:]], [writes, [], removals + ['UNLINK b.rev']],
+                  [writes, [], ['MODE ordered', *removals[1:]]], [writes, [], removals[::-1]]]:
+        try:
+            check_meta(wrong, ['a', 'b'], {'a'})
+        except AssertionError:
+            continue
+        raise AssertionError(('accepted wrong sync or removal evidence', wrong))
+
+
 if __name__ == '__main__':
     try:
         check()
+        metadata()
     except AssertionError as exc:
         print('FAIL progress-retire-counter', exc)
         raise SystemExit(1)
