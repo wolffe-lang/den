@@ -30,7 +30,7 @@ def mark(dst):
         f.write_text(s[:at] + extra + s[at:])
     enter('worktree/scan.lu', 'walk_submodules_observed', '    eprint("VISIT full")\n')
     enter('worktree/scan.lu', 'refresh_positions', '    eprint("VISIT indexed")\n')
-    enter('worktree/scan.lu', 'scan_for_commit', '    eprint("VISIT commit")\n')
+    enter('worktree/scan.lu', 'scan_replay_commit_at', '    eprint("VISIT commit")\n')
     enter('worktree/scan.lu', 'scan_index_held', '    eprint("VISIT scan")\n')
     # After the write of AUTO_MERGE and before any worktree installation.
     f = src / 'refcmd/pick.lu'
@@ -44,6 +44,7 @@ def mark(dst):
         fs_rename("pending", "d0")?
     }
     if late == "late-policy" { fs_rename("pending", "d0/.gitattributes")? }
+    if late == "late-info" { fs_rename("pending", "{ctx.repo.gitdir}/info/attributes")? }
 ''' + s[b:])
     enter('commit/command.lu', 'dispatch', '''    if (env_get("DEN_VISIT_TEST") else "") == "late-index" {
         fs_rename("pending", ".git/index")?
@@ -76,6 +77,7 @@ def rows(git, den, root):
     os.environ['GIT_MERGE_AUTOEDIT'] = 'no'
     failed = []
     names = [*COMMANDS, *GUARDS, 'late-file', 'late-directory', 'late-policy', 'late-index']
+    names.append('late-info')
     for name in names:
         args = COMMANDS.get(name, COMMANDS['pick'])
         repo = root / name
@@ -103,7 +105,7 @@ def rows(git, den, root):
             data[-20:] = hashlib.sha1(data[:-20]).digest()
             index.write_bytes(data)
         if name == 'attributes':
-            (repo / 'd0/.gitattributes').write_bytes(b'*.txt -text\n')
+            (repo / 'd7/.gitattributes').write_bytes(b'*.txt -text\n')
         if name == 'staged':
             (repo / 'd1/b').write_bytes(b'staged\n')
             os.utime(repo / 'd1/b', (1600000000, 1600000000))
@@ -121,8 +123,10 @@ def rows(git, den, root):
                 (repo / 'pending').symlink_to('other')
         if name == 'late-file':
             (repo / 'pending').write_bytes(b'keep me\n')
-        if name == 'late-policy':
-            (repo / 'pending').write_bytes(b'[attr]bad text\n')
+        if name == 'late-info':
+            (repo / '.git/info').mkdir(exist_ok=True)
+        if name in ('late-policy', 'late-info'):
+            (repo / 'pending').write_bytes(b'# new policy\n' if name == 'late-info' else b'[attr]bad text\n')
         if name == 'late-index':
             (repo / 'pending').write_bytes(index.read_bytes())
         os.environ['DEN_VISIT_TEST'] = name
@@ -148,7 +152,7 @@ def rows(git, den, root):
                 ok &= (repo / 'd0/a').read_bytes() == b'keep me\n'
             if name == 'untracked-add':
                 ok &= (repo / 'blocked').read_bytes() == b'keep me\n'
-            if name not in ('racy', 'nanoseconds', 'attributes'):
+            if name not in ('racy', 'nanoseconds', 'attributes', 'late-info'):
                 ok &= actual['status'] != 0 and run(repo, 'rev-parse', 'HEAD') == old
             else:
                 ok &= actual['status'] == 0 and (repo / 'd0/a').read_bytes() == b'incoming\n'
