@@ -590,7 +590,7 @@ pub fn repack_observed(
         stream_names(loaded, names, copying, mut file)?
         check_sources(reuse, stamps, used)?
         observe.event(mut observer, observe.compressing(), names.len, names.len, 0)
-        if reuse_census(fail) { print("compressed {names.len - reuse.plan.len}") }
+        if fail == "reuse-census" { print("compressed {names.len - reuse.plan.len}") }
         if fail == "before-publication" { return io }
         observe.event(mut observer, observe.writing(), 0, names.len, 0)
         name = pack.file_install(repo.gitdir, mut file)?
