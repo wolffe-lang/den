@@ -308,6 +308,14 @@ fn hold_between_removals() -> () ! object.StoreErrors {
     }
 }
 
+// The probe client supplies these names. Keep each in one place so the
+// packed and ordinary paths test exactly the same failure argument.
+fn hold_before_reuse(fail: str) -> bool { fail == "hold-before-reuse" }
+
+fn hold_after_retirement(fail: str) -> bool { fail == "hold-after-retirement" }
+
+fn reuse_census(fail: str) -> bool { fail == "reuse-census" }
+
 /// Resume only a fully framed retirement record. A validated replacement must
 /// contain every old identity; even a forged record cannot discard unique data.
 /// Missing/foreign temporary files are never swept by pattern.
@@ -412,9 +420,9 @@ pub fn repack_observed(
     recover_repack(repo, "")?
     // Pre-publication injection needs the split count and copy phases of
     // the general encoder. Its source-change and census probes stay there.
-    if fail != "hold-before-reuse" &&
+    if !hold_before_reuse(fail) &&
         fail != "before-publication" &&
-        fail != "reuse-census" &&
+        !reuse_census(fail) &&
         packed_selection(repo, keep, remove, fail, mut observer)? {
         return true
     }
@@ -547,7 +555,7 @@ pub fn repack_observed(
     // A seam for the recovery rows only: after every selected object is
     // counted and read, before the new pack is built, announce the hold on
     // stderr and wait for one byte (or the end) on stdin.
-    if fail == "hold-before-reuse" {
+    if hold_before_reuse(fail) {
         eprint(fail)
         hold_between_removals()?
     }
@@ -569,7 +577,7 @@ pub fn repack_observed(
         if !streaming {
             check_sources(reuse, stamps, used)?
             observe.event(mut observer, observe.compressing(), names.len, names.len, 0)
-            if fail == "reuse-census" { print("compressed {compressed}") }
+            if reuse_census(fail) { print("compressed {compressed}") }
             if fail == "before-publication" { return io }
             observe.event(mut observer, observe.writing(), 0, names.len, 0)
             name = pack.install(repo.gitdir, encoded)?
@@ -582,7 +590,7 @@ pub fn repack_observed(
         stream_names(loaded, names, copying, mut file)?
         check_sources(reuse, stamps, used)?
         observe.event(mut observer, observe.compressing(), names.len, names.len, 0)
-        if fail == "reuse-census" { print("compressed {names.len - reuse.plan.len}") }
+        if reuse_census(fail) { print("compressed {names.len - reuse.plan.len}") }
         if fail == "before-publication" { return io }
         observe.event(mut observer, observe.writing(), 0, names.len, 0)
         name = pack.file_install(repo.gitdir, mut file)?
@@ -623,7 +631,7 @@ pub fn repack_observed(
     // A seam for the recovery rows only: after retirement and prune-packed,
     // before repack returns, announce the hold on stderr and wait for one byte
     // (or the end) on stdin, so the descriptors repack still holds can be read.
-    if fail == "hold-after-retirement" {
+    if hold_after_retirement(fail) {
         eprint(fail)
         hold_between_removals()?
     }
@@ -792,6 +800,6 @@ fn packed_selection(
     if !same_stamp(stamp, replacement_stamp(stem)?) {
         return Unsupported("repack retirement replacement changed")
     }
-    if fail == "hold-after-retirement" { eprint(fail); hold_between_removals()? }
+    if hold_after_retirement(fail) { eprint(fail); hold_between_removals()? }
     true
 }
