@@ -18,7 +18,15 @@ mkdir -p target/tmp target/runs
 export TMPDIR="$DEN_ROOT/target/tmp"
 python3 -I tools/progress-ci-test.py
 python3 -I tools/progress-observer-test.py
-if [ "$units_only" = 0 ]; then python3 -I tools/progress-capture-test.py; fi
+python3 -I tools/progress-retire-test.py
+if [ "$units_only" = 0 ]; then
+    python3 -I tools/progress-capture-test.py
+    # Untimed, counted once. The native and release timing probes stay unmarked.
+    work_root=$(mktemp -d "$DEN_ROOT/target/runs/retire-work.XXXXXX")
+    chmod 755 "$work_root"
+    tools/env python3 -I tools/progress-retire-work.py --wolf "$WOLF" \
+        --root "$work_root" --git "${DEN_GIT:-/usr/bin/git}"
+fi
 for tier in $tiers; do
     mkdir -p "target/$tier"
     flag=
