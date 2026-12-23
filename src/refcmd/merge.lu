@@ -759,11 +759,18 @@ fn merge_command_with(
     // the transition takes the scan only when the lock keeps the index value it
     // was made from. Each scan listed every directory and read the status of
     // every tracked file; a merging pull made five (den#193).
+    // Pull and fast-forward keep their existing observation and cache
+    // contracts. An aligned three-way merge can prove its entire index
+    // from HEAD and a single metadata pass, without listing directories.
+    var pass = worktree.no_replay_pass()
+    if !fast && !upto && reflog == "" && label == "" {
+        pass = worktree.replay_pass(ctx, held.value, head)
+    }
     var scan_failed = false
     if !fast && !upto { work.scans += 1 }
     var dirt = copy region {
         var one = List[worktree.Snapshot]()
-        if !fast && !upto {
+        if !fast && !upto && pass.count == 0 {
             merge_scan(ctx, held.value, mut one) else |_| { scan_failed = true }
         }
         one
@@ -773,7 +780,9 @@ fn merge_command_with(
             work.scans += 1
             dirt = [worktree.transition_view(worktree.scan_index_held(ctx, held.value, true)?)]
         }
-        if locally_changed(dirt[0]) { return Unsupported("merge dirty recursive recovery") }
+        if pass.count == 0 && locally_changed(dirt[0]) {
+            return Unsupported("merge dirty recursive recovery")
+        }
         let style = ctx.repo.config["merge.conflictstyle"] else "merge"
         plan = mergetree.plan_with_policy(
             ctx,
@@ -802,7 +811,7 @@ fn merge_command_with(
     if fast && !quiet {
         print("Updating {abbrev(ctx.repo,head.commits[0])?}..{abbrev(ctx.repo,target)?}")
     }
-    if !fast {
+    if !fast && pass.count == 0 {
         let staged = staged_paths(dirt[0])?
         if staged != "" {
             eprint(
@@ -845,10 +854,14 @@ fn merge_command_with(
         return Fatal("unable to read tree ({paired[0].trees.missing})")
     }
     let flat = if paired.len == 1 then copy paired[0].trees.target else flat_files(plan.files)
-    if !fast {
+    // A changed or disappeared index invalidates the earlier pass. If
+    // the proof holds, the reset target is the current index, down to its
+    // cache bytes. No files or index entries would change in that reset.
+    if parses != 0 || tx.value.entries.len != compared_count { pass = worktree.no_replay_pass() }
+    if !fast && pass.count == 0 {
         // tx.value is as index.begin parsed it: at no parse, the value the dirt
         // check scanned, whose scan the transition takes.
-        if parses == 0 {
+        if parses == 0 && dirt.len == 1 {
             transition_released(
                 ctx,
                 mut tx.value,
@@ -877,18 +890,20 @@ fn merge_command_with(
     // (a merge writes only AUTO_MERGE, under .git), so the transition takes the
     // check's scan of the work tree.
     var refused = false, scanned = List[worktree.Snapshot]()
-    work.scans += 1
-    region safety {
-        // A fast-forward's tx.value is as index.begin parsed it (it makes no
-        // transition before this one); a merge's first transition made its own,
-        // which the scan validates.
-        let found = worktree.merge_check_scan(ctx, tx.value, flat, fast) else |_| {
-            refused = true
-            List[worktree.Snapshot]()
-        }
-        if !refused {
-            let view = [worktree.transition_view(found[0])]
-            scanned = copy view
+    if !worktree.replay_safe(ctx, tx.value, flat, mut pass) {
+        work.scans += 1
+        region safety {
+            // A fast-forward's tx.value is as index.begin parsed it (it makes no
+            // transition before this one); a merge's first transition made its own,
+            // which the scan validates.
+            let found = worktree.merge_check_scan(ctx, tx.value, flat, fast) else |_| {
+                refused = true
+                List[worktree.Snapshot]()
+            }
+            if !refused {
+                let view = [worktree.transition_view(found[0])]
+                scanned = copy view
+            }
         }
     }
     if refused {
@@ -928,7 +943,11 @@ fn merge_command_with(
     // tx.value is unchanged since the safety check: a merge's check scanned and
     // validated the first transition's index, and a fast-forward's held
     // index.begin's parse.
-    transition_released(ctx, mut tx.value, flat, scanned, true, mut work.scans)?
+    if pass.count != 0 {
+        worktree.replay_transition(ctx, mut tx.value, flat, mut pass)?
+    } else {
+        transition_released(ctx, mut tx.value, flat, scanned, true, mut work.scans)?
+    }
     if paired.len == 1 &&
         (paired[0].trees.absent.len > 0 || paired[0].trees.preserved.values.len > 0) {
         tx.value = index.finish_pull_cache(
