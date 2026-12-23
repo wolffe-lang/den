@@ -26,6 +26,7 @@ for tier in native release; do
     tools/env python3 -I tools/ancestry-reads-test.py --tier "$tier" --probe "target/$tier/ancestry-reads-client"
     tools/env python3 -I tools/merge-file-test.py --tier "$tier"
     tools/env python3 -I tools/merge-test.py --tier "$tier"
+    tools/env python3 -I tools/merge-topology-test.py --tier "$tier"
     # Revert's bound on merge input counts only the bodies it compares.
     tools/env python3 -I tools/revert-limit-test.py --tier "$tier"
     # The merge planner's path lookups over a merge of a pull's size: their
