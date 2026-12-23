@@ -18,7 +18,8 @@ fn record(state: List[int], phase: int, done: int, total: int, bytes: int) -> (
     int,
 ) {
     let _ = bytes
-    if phase == observe.verifying() && total < 0 || total > 0 && done == total {
+    if phase == observe.verifying() && total < 0 ||
+        total > 0 && done == total && phase != observe.verifying() {
         let stamp = os_clock_ns()
         eprint("EVENT {stamp} {phase} {done} {total}")
     }
