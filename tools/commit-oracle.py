@@ -21,6 +21,15 @@ p=seed('dirty');(p/'a.txt').write_bytes(b'worktree\n');(p/'b.txt').unlink();(p/'
 p=seed('rename');git(p,'mv','a.txt','renamed.txt')
 p=seed('amend-orig');(p/'.git/ORIG_HEAD').write_bytes(b'1'*40+b'\n')
 seed('merge','merge')
+# Git creates the conflict in the seed. The two commits then see the same
+# higher stages and the same worktree bytes, including the markers.
+p=seeds/'unmerged';p.mkdir();git(p,'init','-q','-b','main','--template=')
+for i in range(8): (p/f'f{i}').write_text(f'base {i}\n')
+git(p,'add','.');git(p,'commit','-qm','base');git(p,'checkout','-qb','side')
+(p/'f0').write_bytes(b'incoming\n');git(p,'commit','-qam','side');git(p,'checkout','-q','main')
+(p/'f0').write_bytes(b'local\n');git(p,'commit','-qam','local')
+conflict=subprocess.run([G,'merge','--no-ff','--no-edit','-m','joined','side'],cwd=p,capture_output=True)
+assert conflict.returncode==1 and [line.split()[2] for line in git(p,'ls-files','-u').splitlines()]==[b'1',b'2',b'3']
 p=seeds/'root';p.mkdir();git(p,'init','-q');(p/'a').write_bytes(b'alpha\n');(p/'b').write_bytes(b'beta\n');git(p,'add','.')
 p=seeds/'empty';p.mkdir();git(p,'init','-q')
 # A clone Git makes with its default template: .git/hooks holds only Git's
@@ -49,6 +58,7 @@ case('root-allow-empty',['--allow-empty','-m','empty'],'empty')
 case('allow-empty-message',['--allow-empty-message','-m',''])
 case('empty-message-refused',['-m',''])
 case('all',['-a','-m','tracked'],'dirty')
+case('all-unmerged',['-am','resolve'],'unmerged')
 case('paragraphs',['-m','one','-m','two'])
 case('empty-paragraph',['-m','one','-m','','-m','two','--cleanup=verbatim'])
 for mode in ('strip','whitespace','verbatim','scissors','default'):
