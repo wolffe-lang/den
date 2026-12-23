@@ -4,6 +4,7 @@ DEN_ROOT=$(cd "$(dirname "$0")/.." && pwd)
 export DEN_ROOT
 cd "$DEN_ROOT"
 . tools/lib-toolchain.sh
+python3 -I tools/status-fault-samples-test.py
 for tier in native release; do
     flag=
     if [ "$tier" = release ]; then flag=--release; fi
