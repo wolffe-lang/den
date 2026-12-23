@@ -230,7 +230,9 @@ fn render_operation_progress(state: List[int], phase: int, done: int, total: int
         return context(state, state[3], state[5], 0, failed)
     }
     let now = time.monotonic_ns()
-    if !tick_due(state[2], state[3], state[4], now) || mode == 2 && now - state[3] < 1000000000 {
+    if !(phase == observe.verifying() && done == total && total > 0) &&
+        !tick_due(state[2], state[3], state[4], now) ||
+        mode == 2 && now - state[3] < 1000000000 {
         return context(state, state[3], state[5], state[6], state[7])
     }
     let width_limit = if mode == 0 then 0 else columns()
