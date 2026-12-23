@@ -133,7 +133,15 @@ LIVE_FRAME = re.compile(rb'den: \S+ Receiving objects \d')
 FRAME_BOUND = 15
 
 
-def phase_times(lines, exit_time):
+def retirement_tails(lines, exit_time):
+    """Return worker and receiver nanoseconds separately after phase validation."""
+    worker = int(lines[-1][1].split()[1]) - int(lines[-2][1].split()[1])
+    parent = round((exit_time - lines[-2][0]) * 1e9)
+    assert worker >= 0 and parent >= 0, ('negative retirement interval', worker, parent)
+    return worker, parent
+
+
+def phase_times(lines, exit_time, tails=None):
     """Worker-clock nanoseconds and numeric boundaries, even in one pipe read."""
     assert len(lines) >= 7, ('missing repack completion event', lines[-6:])
     first = re.fullmatch(rb'BEGIN (\d+)', lines[0][1])
@@ -154,8 +162,10 @@ def phase_times(lines, exit_time):
     assert total > 0 and all(d == t == total for _, _, d, t in events[-4:]), ('inconsistent repack N/N', events)
     # Retain the exit tail: use at least the previous receiver-to-exit
     # interval and never lose retirement time to a coalesced final read.
-    tail = round((exit_time - lines[-2][0]) * 1e9)
-    return events, max(stamps[-1], events[-1][0] + tail)
+    worker, parent = retirement_tails(lines, exit_time)
+    if tails is not None:
+        tails.update(worker=worker, parent=parent)
+    return events, events[-1][0] + max(worker, parent)
 
 
 class Rows:
@@ -698,7 +708,7 @@ class Rows:
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
         return p.returncode, p.stdout, p.stderr
 
-    def timed(self, argv, cwd):
+    def timed(self, argv, cwd, tails=None):
         """Time the command through its numeric observer, not terminal repaint samples."""
         self.serial += 1
         probe = pathlib.Path(self.den).with_name('repack-progress')
@@ -737,7 +747,7 @@ class Rows:
         prefix.with_suffix('.json').write_text(json.dumps(dict(argv=argv, exit=rc, timed=True,
             end_ms=round((end - started) * 1000, 1))) + '\n')
         assert rc == 0 and not out and not partial, (rc, bytes(out), partial, lines[-4:])
-        events, finish = phase_times(lines, end)
+        events, finish = phase_times(lines, end, tails)
         return events, finish
 
     def git_least(self, base, argv):
@@ -766,13 +776,16 @@ class Rows:
         packdir = p / '.git/objects/pack'
         assert len(list(packdir.glob('*.pack'))) == RETIRE_PACKS, ('fixture packs', sorted(packdir.iterdir()))
         before = self.objects(p)
-        lines, end = self.timed(['repack', '--progress', '-a', '-d', '-n'], p)
+        tails = {}
+        lines, end = self.timed(['repack', '--progress', '-a', '-d', '-n'], p, tails)
         total = lines[-1][3]
         assert total == len(before.splitlines()), ('the record does not count every object', total)
         span = (lines[-1][0] - lines[-2][0]) / 1e9
         tail = (end - lines[-1][0]) / 1e9
         assert span > 0, ('no measurable interval from writing to verification', lines[-2:])
         ratio = tail / span
+        print(f"RETIRE-TAIL tier={self.args.tier} worker_ms={tails['worker'] / 1e6:.3f} "
+              f"parent_ms={tails['parent'] / 1e6:.3f} selected=max", flush=True)
         print(f'READING maint-repack-retire-span packs={RETIRE_PACKS} objects={total} span_ms={span * 1000:.3f} '
               f'tail_ms={tail * 1000:.3f} ratio={ratio:.2f} bound={RETIRE_BOUND}', flush=True)
         assert ratio <= RETIRE_BOUND, (f'retirement took {ratio:.1f} times the new pack\'s read back '
