@@ -647,8 +647,15 @@ reflogs, packed refs, locks, index stages and the inherited per-file stat proof.
 The file API follows `git merge-file`'s Myers default. The tree merger does not
 silently substitute Myers for `ort`'s histogram policy: when both sides change a
 file, repeated base-line hashes and multiple edit hunks on either side are named
-refusals. Recursive virtual bases for criss-cross histories, rename topology,
-modify/delete and binary conflicts, nonregular tree entries, unborn merges,
+refusals. In a regular-file modify/delete conflict, merge, cherry-pick and revert
+leave the modified file in the worktree. The index holds the base and the
+surviving side, without an entry for the deletion. These commands also accept
+one exact regular-file rename on one side when the other side modifies only
+unrelated paths. The move must preserve both the blob and its mode. Rebase
+and stash retain their narrower rules.
+
+Recursive virtual bases for criss-cross histories, competing or edited
+renames, binary conflicts, nonregular tree entries, unborn merges,
 annotated-tag messages and dirty/staged true-merge recovery are also refused.
 Fast-forward dirty/untracked safety remains measured. Merge, checkout, switch,
 reset and the replay commands compare tracked files by their index stat or a
@@ -663,7 +670,7 @@ are retained. `revert -m`, sequences,
 `--continue`/`--skip` and revert abort are not implemented. Merge editor execution
 and the previously named history limits remain open.
 
-The replay gate compares **96 exact complete-state scenarios** and **20 named
+The replay gate compares **98 exact complete-state scenarios** and **18 named
 scope captures** on each native/release tier, including multi-process resolution
 and recovery sequences. An independent importing client checks 136 records per
 tier; a bounded actual-checked program covers records, empty policy and the
