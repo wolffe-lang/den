@@ -341,7 +341,7 @@ fn unsupported_move(
     let incoming = diff.changes(base, theirs, diff.defaults())?
     for change in incoming {
         if change.status == "R" {
-            return !topology || !independent_move(incoming, local, ours)
+            return true
         }
     }
     false
