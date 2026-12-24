@@ -784,7 +784,7 @@ fn merge_command_with(
             return Unsupported("merge dirty recursive recovery")
         }
         let style = ctx.repo.config["merge.conflictstyle"] else "merge"
-        plan = mergetree.plan_with_policy(
+        plan = mergetree.plan_operation(
             ctx,
             held.value,
             inputs[2],
@@ -794,6 +794,7 @@ fn merge_command_with(
             abbrev(ctx.repo, bases[0])?,
             display_name,
             style,
+            reflog == "" && label == "",
         )?
     }
     merge_orig(ctx, head.commits)?

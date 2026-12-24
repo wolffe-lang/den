@@ -463,6 +463,7 @@ pub fn plan_counted(
         base_label,
         theirs_label,
         style,
+        false,
         mut compares,
     )?
 }
@@ -480,6 +481,34 @@ pub fn plan_with_policy(
     theirs_label: str,
     style: str,
 ) -> Plan ! worktree.WorkErrors {
+    plan_operation(
+        ctx,
+        value,
+        base,
+        ours,
+        theirs,
+        ours_label,
+        base_label,
+        theirs_label,
+        style,
+        false,
+    )?
+}
+
+/// Direct merge and replay may admit regular-file topology changes. Other
+/// consumers retain their own policy, including preflight before rebase.
+pub fn plan_operation(
+    ctx: worktree.Context,
+    value: index.Index,
+    base: List[diff.File],
+    ours: List[diff.File],
+    theirs: List[diff.File],
+    ours_label: str,
+    base_label: str,
+    theirs_label: str,
+    style: str,
+    topology: bool,
+) -> Plan ! worktree.WorkErrors {
     var compares = 0
     plan_inner(
         [ctx],
@@ -491,8 +520,43 @@ pub fn plan_with_policy(
         base_label,
         theirs_label,
         style,
+        topology,
         mut compares,
     )?
+}
+
+// A missing regular file may have become a directory, or one of its
+// ancestors may itself be a file. Neither is an ordinary deletion.
+fn path_obstructed(files: List[diff.File], path: List[byte]) -> bool {
+    for file in files {
+        let n = if path.len < file.path.len then path.len else file.path.len
+        if path.len == file.path.len { continue }
+        if path.len > n && path[n] != 47 as byte { continue }
+        if file.path.len > n && file.path[n] != 47 as byte { continue }
+        var i = 0
+        while i < n && path[i] == file.path[i] { i += 1 }
+        if i == n { return true }
+    }
+    false
+}
+
+fn modify_delete(
+    mut result: Plan,
+    base: diff.File,
+    survivor: diff.File,
+    stage: int,
+    deleted: str,
+    modified: str,
+) -> () ! worktree.WorkErrors {
+    let name = str_from_utf8(base.path)?
+    (mut result.stages).push(index.conflict_entry(base.path, base.mode, base.id, 1)?)
+    (mut result.stages).push(index.conflict_entry(base.path, survivor.mode, survivor.id, stage)?)
+    (mut result.files).push(copy survivor)
+    (mut result.supplied).push(false)
+    (mut result.conflicts).push(name)
+    (mut result.messages).push(
+        "CONFLICT (modify/delete): {name} deleted in {deleted} and modified in {modified}.  Version {modified} of {name} left in tree.",
+    )
 }
 
 fn plan_inner(
@@ -505,6 +569,7 @@ fn plan_inner(
     base_label: str,
     theirs_label: str,
     style: str,
+    topology: bool,
     mut compares: int,
 ) -> Plan ! worktree.WorkErrors {
     // The rename check's pairing copies every changed body into its changes
@@ -574,7 +639,23 @@ fn plan_inner(
             b >= 0 && base[b].mode == 0o120000 {
             return Unsupported("merge of a symbolic link changed on both sides")
         }
-        if o < 0 || t < 0 { return Unsupported("merge modify/delete conflict") }
+        if o < 0 || t < 0 {
+            // The unchanged-survivor and both-deleted cases already returned
+            // above. Retain the changed endpoint unmodified, with no markers.
+            if !topology || b < 0 { return Unsupported("merge modify/delete conflict") }
+            if t < 0 {
+                if path_obstructed(theirs, path) {
+                    return Unsupported("merge modify/delete conflict")
+                }
+                modify_delete(mut result, base[b], ours[o], 2, theirs_label, ours_label)?
+            } else {
+                if path_obstructed(ours, path) {
+                    return Unsupported("merge modify/delete conflict")
+                }
+                modify_delete(mut result, base[b], theirs[t], 3, ours_label, theirs_label)?
+            }
+            continue
+        }
         if ours[o].mode != theirs[t].mode &&
             (b < 0 || base[b].mode != ours[o].mode && base[b].mode != theirs[t].mode) {
             return Unsupported("merge mode conflict")

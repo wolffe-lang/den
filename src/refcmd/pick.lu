@@ -46,13 +46,14 @@ fn replay_planned(
     value: index.Index,
     head: oid.Oid,
     item: walk.Commit,
+    topology: bool,
     mut inside: List[oid.Oid],
 ) -> mergetree.Plan ! commit.CommitErrors {
     var raised = 0, error_payload = ""
     var plan = mergetree.Plan { files: [], stages: [], messages: [], conflicts: [], supplied: [] }
     region planning {
         var found_inside = List[oid.Oid]()
-        let found = replay_plan_kept(ctx, value, head, item, mut found_inside) else |e| {
+        let found = replay_plan_kept(ctx, value, head, item, topology, mut found_inside) else |e| {
             match e {
                 invalid_index => { return invalid_index },
                 unmerged => { return unmerged },
@@ -435,7 +436,7 @@ fn replay_plan(
     check_replay_item(item)?
     let value = worktree.read_index(ctx)?
     var inside = List[oid.Oid]()
-    replay_plan_kept(ctx, value, head, item, mut inside)?
+    replay_plan_kept(ctx, value, head, item, false, mut inside)?
 }
 
 /// replay_plan, keeping the trees of HEAD, the commit and its parent in inside.
@@ -444,6 +445,7 @@ fn replay_plan_kept(
     value: index.Index,
     head: oid.Oid,
     item: walk.Commit,
+    topology: bool,
     mut inside: List[oid.Oid],
 ) -> mergetree.Plan ! commit.CommitErrors {
     let short = abbrev(ctx.repo, item.id)?,
@@ -460,7 +462,7 @@ fn replay_plan_kept(
     let trees = mergetree.compared_indexed(ctx.repo, ids, value, true, mut reads, mut inside)?
     let style = ctx.repo.config["merge.conflictstyle"] else "merge"
     if trees.len == 3 {
-        return mergetree.plan_with_policy(
+        return mergetree.plan_operation(
             ctx,
             value,
             trees[2],
@@ -470,6 +472,7 @@ fn replay_plan_kept(
             "parent of {short} ({subject})",
             "{short} ({subject})",
             style,
+            topology,
         )?
     }
     mergetree.plan_with_policy(
@@ -576,7 +579,7 @@ fn pick_replay(
     check_replay_item(item)?
     var held = worktree.read_index_held(ctx)?
     var inside = List[oid.Oid]()
-    var plan = replay_planned(ctx, held.value, head.commits[0], item, mut inside)?
+    var plan = replay_planned(ctx, held.value, head.commits[0], item, !rebasing, mut inside)?
     var parses = 0
     var tx = index_start_from(ctx, take held, mut parses) else |e| match e {
         Fatal(text) => { eprint("error: {text}"); return Fatal("cherry-pick failed") },
@@ -594,7 +597,7 @@ fn pick_replay(
         !oid.equal(locked.commits[0], head.commits[0]) {
         head = copy locked
         inside = List[oid.Oid]()
-        plan = replay_planned(ctx, tx.value, head.commits[0], item, mut inside)?
+        plan = replay_planned(ctx, tx.value, head.commits[0], item, !rebasing, mut inside)?
     }
     // The index as read: its valid TREE records name trees den wrote durable.
     let trusted = index.cached_trees(tx.value) else |_| List[oid.Oid]()
@@ -1073,7 +1076,7 @@ fn pick_command(args: List[str]) -> int ! commit.CommitErrors {
         check_replay_item(first)?
         let value = worktree.read_index(ctx)?
         var checked = List[oid.Oid]()
-        let _ = replay_planned(ctx, value, head.commits[0], first, mut checked)?
+        let _ = replay_planned(ctx, value, head.commits[0], first, true, mut checked)?
         // The todo names every commit picked: secured as one set before the
         // sequencer's first record.
         repository.secure(ctx.repo, picked)?
