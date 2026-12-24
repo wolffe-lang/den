@@ -675,7 +675,7 @@ fn plan_inner(
         if o < 0 || t < 0 {
             // The unchanged-survivor and both-deleted cases already returned
             // above. Retain the changed endpoint unmodified, with no markers.
-            if !topology || b < 0 { return Unsupported("merge modify/delete conflict") }
+            if !topology || b < 0 || o < 0 { return Unsupported("merge modify/delete conflict") }
             if t < 0 {
                 if path_obstructed(theirs, path) {
                     return Unsupported("merge modify/delete conflict")
