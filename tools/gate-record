@@ -17,6 +17,7 @@ mode=run
 part=all
 case "${1:-}" in
     --ci-runtime) part=runtime; shift ;;
+    --ci-integration) part=integration; shift ;;
     --ci-distribution) part=distribution; shift ;;
 esac
 if [ "$part" != all ]; then
@@ -61,12 +62,18 @@ oracle_negative() {
 
 leaf() {
     local name=$1 started=$SECONDS rc log replay=0
-    # A distribution runner has its own checkout, compiler, oracle and corpus.
-    # Only those prerequisites may also run on the runtime runner.
+    # A single partition for execution, --list and --plan. Each runtime
+    # builds its own programs and checks its own upload tree. New test
+    # leaves stay on the main runner unless explicitly assigned here.
     case "$part:$name" in
-        runtime:newest-wolf|runtime:static) return 0 ;;
-        distribution:fetch-toolchain|distribution:fetch-oracle|distribution:corpus|distribution:newest-wolf|distribution:static) ;;
-        distribution:*) return 0 ;;
+        all:*) ;;
+        *:fetch-toolchain|*:fetch-oracle) ;;
+        distribution:corpus|distribution:newest-wolf|distribution:static) ;;
+        distribution:*|*:newest-wolf|*:static) return 0 ;;
+        *:build|*:evidence-modes) ;;
+        *:progress|*:wire|*:http|*:housekeeping|*:submodule)
+            if [ "$part" != integration ]; then return 0; fi ;;
+        integration:*) return 0 ;;
     esac
     shift
     local inputs=
@@ -105,9 +112,14 @@ case "${1:-}" in
 --list) mode=list;;
 --plan) mode=plan;;
 '') ;;
-*) echo 'usage: tools/gate-record [--ci-runtime|--ci-distribution] [--list | --plan | --leaf NAME COMMAND ARGS...]' >&2; exit 2;;
+*) echo 'usage: tools/gate-record [--ci-runtime|--ci-integration|--ci-distribution] [--list | --plan | --leaf NAME COMMAND ARGS...]' >&2; exit 2;;
 esac
 
+# Preserve tools/gate's failure evidence when a previous runtime leaf
+# stopped the recorder before it reached collect-evidence.
+if [ "$part:$mode" = runtime:run ] && [ -z "${DEN_GATE_LEAF_RUNNER:-}" ]; then
+    trap 'rc=$?; python3 -I tools/collect-diff-evidence.py || echo "vc04 evidence collection failed" >&2; exit "$rc"' EXIT
+fi
 leaf prune-preflight python3 -I tools/gate-prune.py --preflight
 leaf prune-test python3 -I tools/gate-prune-test.py
 leaf runner-test python3 -I tools/gate-record-test.py
@@ -177,9 +189,10 @@ leaf static --input target/corpus -- tools/mkden target/dist
 # with either missing the leaf is not run, and stderr says so.
 if [ -n "${DEN_SSH_HOST:-}" ] && [ -n "${DEN_SSH_PEER_ROOT:-}" ]; then
     leaf ssh-interop tools/check-ssh --host "$DEN_SSH_HOST" --peer-root "$DEN_SSH_PEER_ROOT"
-elif [ "$part" != distribution ]; then
+elif [ "$part" = all ] || [ "$part" = runtime ]; then
     host_given=${DEN_SSH_HOST:+set} root_given=${DEN_SSH_PEER_ROOT:+set}
     echo "NOT-RUN ssh-interop: needs both DEN_SSH_HOST (${host_given:-unset}) and DEN_SSH_PEER_ROOT (${root_given:-unset})" >&2
 fi
+if [ "$part" = runtime ]; then trap - EXIT; fi
 leaf collect-evidence --input 'target/**/*.json' --input 'target/**/*.record' --input 'target/**/*.log' --input target/diffbinary-native --input target/diffbinary-release --input target/runs -- python3 -I tools/collect-diff-evidence.py
 leaf evidence-modes --input 'target/runs/**' -- python3 -I tools/evidence-modes.py

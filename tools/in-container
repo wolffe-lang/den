@@ -12,7 +12,9 @@ engine=${DEN_ENGINE:-podman}
 if [ -n "${DEN_CI_GATE_PART:-}" ]; then
     case "${GITHUB_ACTIONS:-}:$#:${1:-}:$DEN_CI_GATE_PART" in
         true:1:tools/gate:runtime|true:1:tools/gate-record:runtime)
-            set -- "$1" --ci-runtime ;;
+            set -- tools/gate-record --ci-runtime ;;
+        true:1:tools/gate:integration|true:1:tools/gate-record:integration)
+            set -- tools/gate-record --ci-integration ;;
         true:1:tools/gate:distribution|true:1:tools/gate-record:distribution)
             set -- tools/gate-record --ci-distribution ;;
         *) echo 'in-container: invalid CI gate selection' >&2; exit 2 ;;
