@@ -1,8 +1,10 @@
 """Keep ambiguous moves and directory conflicts out of ordinary file resolution."""
 import argparse
 import contextlib
+import gzip
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import runpy
@@ -71,7 +73,7 @@ def seed(git, repo, kind):
         (repo / '.git/index.lock').write_bytes(b'foreign\n')
 
 
-def check(git, den, work, kind):
+def check(git, den, work, kind, evidence):
     original = work / 'seed'
     seed(git, original, kind)
     repo = work / 'case'
@@ -85,6 +87,8 @@ def check(git, den, work, kind):
         row = [result]
         if kind == 'survivors' and result['status'] == 1:
             row.append(O['capture']([tool, 'merge', '--abort'], repo, index_proof=True))
+        evidence.write(json.dumps(dict(kind=kind, arm='git' if tool == git else 'den',
+                                       before=before, results=row), separators=(',', ':')) + '\n')
         if kind in REFUSED and tool == den:
             reason = 'modify/delete conflict' if kind == 'directory' else 'rename topology'
             assert result['status'] == 2 and not result['stdout']
@@ -115,15 +119,18 @@ def main():
     assert hashlib.sha256(Path(git).read_bytes()).hexdigest() == 'c4848492938c4ebfffbefe1fbbaa68b9af90c86d1f6a20e76816c5ff37fcfa60'
     den = ROOT / 'target' / tier / 'den'
     failed = []
-    for kind in (*REFUSED, 'untracked', 'symlink', 'locked', 'survivors'):
-        with tempfile.TemporaryDirectory(dir=ROOT / 'target/tmp') as td:
-            try:
-                check(git, den, Path(td), kind)
-            except AssertionError as exc:
-                failed.append(kind)
-                print('FAIL topo-' + kind, exc, flush=True)
-            else:
-                print('PASS topo-' + kind, flush=True)
+    out = ROOT / 'target/runs/vc07-evidence'
+    out.mkdir(parents=True, exist_ok=True)
+    with gzip.open(out / f'boundary-{tier}.jsonl.gz', 'wt', compresslevel=1) as evidence:
+        for kind in (*REFUSED, 'untracked', 'symlink', 'locked', 'survivors'):
+            with tempfile.TemporaryDirectory(dir=ROOT / 'target/tmp') as td:
+                try:
+                    check(git, den, Path(td), kind, evidence)
+                except AssertionError as exc:
+                    failed.append(kind)
+                    print('FAIL topo-' + kind, exc, flush=True)
+                else:
+                    print('PASS topo-' + kind, flush=True)
     print('topology boundary:', 12, 'rows,', len(failed), 'failures; zero skips')
     return int(bool(failed))
 
