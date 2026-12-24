@@ -20,6 +20,7 @@ mkdir -p "$out"
 digest() { sha256sum "$1" | cut -d' ' -f1; }
 tools/build --static
 cp target/static/den "$out/den.first"
+printf X >> "$out/den.first"
 tools/build --static
 bin="$out/den"
 cp target/static/den "$bin"
