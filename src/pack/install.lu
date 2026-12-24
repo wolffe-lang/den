@@ -50,7 +50,7 @@ fn validate_scan(fd: int, end: int, index: Index) -> () ! PackErrors {
                 reserved_n = 0,
                 window_n = 0,
                 span_n = 0
-            let _ = unpack(
+            let _ = unpack_from_index(
                 fd,
                 end,
                 index,
