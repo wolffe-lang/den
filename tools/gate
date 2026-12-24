@@ -2,6 +2,11 @@
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
+case "$#:${1:-}" in
+    0:) part=all ;;
+    1:--ci-runtime) part=runtime ;;
+    *) echo 'usage: tools/gate [--ci-runtime]' >&2; exit 2 ;;
+esac
 trap 'status=$?; python3 -I tools/collect-diff-evidence.py || echo "vc04 evidence collection failed" >&2; exit "$status"' EXIT
 ulimit -c 0
 export TMPDIR="$root/target/tmp"
@@ -27,7 +32,9 @@ tools/check-fmt
 python3 -I tools/check-sync
 tools/build --all
 tools/check-progress
-tools/check-newest-wolf
+if [ "$part" = all ]; then
+    tools/check-newest-wolf
+fi
 tools/check-wire
 tools/check-http
 tools/check-housekeeping
@@ -94,6 +101,8 @@ else
     [ "$rc" = 1 ] || exit "$rc"
     echo "gate: empty selection rejected as intended"
 fi
-tools/mkden target/dist
+if [ "$part" = all ]; then
+    tools/mkden target/dist
+fi
 # CI uploads target/runs as the runner user: every collected file readable, no keys.
 python3 -I tools/evidence-modes.py

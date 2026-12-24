@@ -88,8 +88,12 @@ class Distribution(unittest.TestCase):
             driver = Path(tmp) / 'fixture'
             driver.write_text('#!/bin/sh\nif [ "$1" = tools/mkden ]; then exit 37; fi\nexit 0\n')
             driver.chmod(0o700)
-            proc = subprocess.run([RECORDER, '--ci-distribution'], capture_output=True, text=True,
-                                  env=dict(os.environ, DEN_GATE_LEAF_RUNNER=str(driver)), cwd=ROOT)
+            # Keep the deliberately failing static log out of real job evidence.
+            tools = Path(tmp) / 'tools'
+            tools.mkdir()
+            shutil.copy2(RECORDER, tools)
+            proc = subprocess.run([tools / 'gate-record', '--ci-distribution'], capture_output=True, text=True,
+                                  env=dict(os.environ, DEN_GATE_LEAF_RUNNER=str(driver)), cwd=tmp)
             self.assertEqual(proc.returncode, 37, proc.stdout + proc.stderr)
             self.assertRegex(proc.stdout, r'(?m)^END newest-wolf exit=0 secs=\d+$')
             self.assertRegex(proc.stdout, r'(?m)^END static exit=37 secs=\d+$')

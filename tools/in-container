@@ -7,6 +7,17 @@
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 engine=${DEN_ENGINE:-podman}
+# The release adapter replaces the literal tools/gate command with the
+# recorder. Route either form explicitly; a normal local invocation is whole.
+if [ -n "${DEN_CI_GATE_PART:-}" ]; then
+    case "${GITHUB_ACTIONS:-}:$#:${1:-}:$DEN_CI_GATE_PART" in
+        true:1:tools/gate:runtime|true:1:tools/gate-record:runtime)
+            set -- "$1" --ci-runtime ;;
+        true:1:tools/gate:distribution|true:1:tools/gate-record:distribution)
+            set -- tools/gate-record --ci-distribution ;;
+        *) echo 'in-container: invalid CI gate selection' >&2; exit 2 ;;
+    esac
+fi
 image=$(python3 -I "$root/tools/oracle-image" --tag)
 python3 -I "$root/tools/oracle-image"
 exec "$engine" run --rm --cpuset-cpus "${DEN_CPUS:-12-15}" --ulimit core=0:0 -e DEN_IN_CONTAINER=1 -e LC_ALL=C -v "$root:/work/den:Z" -w /work/den "$image" "$@"

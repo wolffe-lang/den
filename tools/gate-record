@@ -14,6 +14,17 @@ logs=$(mktemp -d "$root/target/runs/gate-record.XXXXXX")
 # mktemp -d makes it 0700; leaf logs are evidence another user must read.
 chmod 755 "$logs"
 mode=run
+part=all
+case "${1:-}" in
+    --ci-runtime) part=runtime; shift ;;
+    --ci-distribution) part=distribution; shift ;;
+esac
+if [ "$part" != all ]; then
+    case "$#:${1:-}" in
+        0:|1:--list|1:--plan) ;;
+        *) echo 'invalid CI gate arguments' >&2; exit 2 ;;
+    esac
+fi
 
 binary_strict() {
     local tier=$1 rc
@@ -50,6 +61,13 @@ oracle_negative() {
 
 leaf() {
     local name=$1 started=$SECONDS rc log replay=0
+    # A distribution runner has its own checkout, compiler, oracle and corpus.
+    # Only those prerequisites may also run on the runtime runner.
+    case "$part:$name" in
+        runtime:newest-wolf|runtime:static) return 0 ;;
+        distribution:fetch-toolchain|distribution:fetch-oracle|distribution:corpus|distribution:newest-wolf|distribution:static) ;;
+        distribution:*) return 0 ;;
+    esac
     shift
     local inputs=
     while [ "${1:-}" = --input ]; do
@@ -87,7 +105,7 @@ case "${1:-}" in
 --list) mode=list;;
 --plan) mode=plan;;
 '') ;;
-*) echo 'usage: tools/gate-record [--list | --plan | --leaf NAME COMMAND ARGS...]' >&2; exit 2;;
+*) echo 'usage: tools/gate-record [--ci-runtime|--ci-distribution] [--list | --plan | --leaf NAME COMMAND ARGS...]' >&2; exit 2;;
 esac
 
 leaf prune-preflight python3 -I tools/gate-prune.py --preflight
@@ -159,7 +177,7 @@ leaf static --input target/corpus -- tools/mkden target/dist
 # with either missing the leaf is not run, and stderr says so.
 if [ -n "${DEN_SSH_HOST:-}" ] && [ -n "${DEN_SSH_PEER_ROOT:-}" ]; then
     leaf ssh-interop tools/check-ssh --host "$DEN_SSH_HOST" --peer-root "$DEN_SSH_PEER_ROOT"
-else
+elif [ "$part" != distribution ]; then
     host_given=${DEN_SSH_HOST:+set} root_given=${DEN_SSH_PEER_ROOT:+set}
     echo "NOT-RUN ssh-interop: needs both DEN_SSH_HOST (${host_given:-unset}) and DEN_SSH_PEER_ROOT (${root_given:-unset})" >&2
 fi
