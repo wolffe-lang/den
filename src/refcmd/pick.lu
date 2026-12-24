@@ -574,7 +574,9 @@ fn pick_replay(
     check_replay_item(item)?
     var held = worktree.read_index_held(ctx)?
     var inside = List[oid.Oid]()
-    var plan = replay_planned(ctx, held.value, head.commits[0], item, mut inside)?
+    var plan = replay_planned(ctx, held.value, head.commits[0], item, mut inside) else |_| {
+        replay_planned(ctx, held.value, head.commits[0], item, mut inside)?
+    }
     var parses = 0
     var tx = index_start_from(ctx, take held, mut parses) else |e| match e {
         Fatal(text) => { eprint("error: {text}"); return Fatal("cherry-pick failed") },
