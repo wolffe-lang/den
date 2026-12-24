@@ -17,14 +17,14 @@ jobs and paths; the house rule for every repository.
 THE TIERS. A job is a job of .github/workflows/ci.yml other than `plan`,
 `tier` and `nightly-red` (which runs after the verdict, on a red nightly).
 
-  full     every job: the Linux runtime and distribution checks (the oracle in a
+  full     every job: the Linux runtime, integration and distribution checks (the oracle in a
            container), macOS arm64 (git from Homebrew), the planner's own
            test. A push to trunk, the nightly
            `schedule`, a `workflow_dispatch` with no `jobs` input, a pull
            request carrying the `full-matrix` label; and a pull request
            with a changed path no rule below names, or whose changed paths
            cannot be read.
-  pr       any other pull-request run: PR_JOBS, the Linux runtime and distribution checks
+  pr       any other pull-request run: PR_JOBS, the Linux runtime, integration and distribution checks
            (every gate) and the planner's test.
   noop     nothing but the plan and the verdict: a pull request whose
            changed paths are ALL prose, and a `labeled` event for a label
@@ -58,7 +58,7 @@ NOT_SELECTABLE = ("plan", "tier", "nightly-red")
 INFORMATION = ("macos",)
 # The jobs of a pull-request run. A job the workflow gains is the full
 # tier's alone until it is named here.
-PR_JOBS = ("plan-test", "linux", "distribution")
+PR_JOBS = ("plan-test", "linux", "integration", "distribution")
 TIERS = ("full", "pr", "noop", "partial")
 
 PROSE, PR, FULL = "prose", "pr", "full"
