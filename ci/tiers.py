@@ -239,6 +239,13 @@ def verdict(needs):
     except (ValueError, AssertionError):
         print("tier: the plan's list of jobs cannot be read (%r)" % out.get("jobs"))
         return 1
+    # Never infer the mandatory jobs only from the received needs: losing a
+    # job in both the plan and its verdict must not silently lower coverage.
+    if tier in ("full", "pr"):
+        missing = [j for j in PR_JOBS if j not in needs]
+        if missing:
+            print("tier: missing required checks: " + " ".join(missing))
+            return 1
     every = [j for j in needs if j != "plan"]
     planned = every + [j for j in INFORMATION if j not in every]
     bad = 0
