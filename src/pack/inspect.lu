@@ -149,6 +149,7 @@ fn inspect_pair(
         mut index,
         true,
         compact,
+        compact,
         project,
         mut graph,
         mut capture,
@@ -232,7 +233,7 @@ fn entry_link(fd: int, end: int, index: Index, offset: int, next: int) -> (int, 
 fn verify_walk(fd: int, end: int, mut index: Index, strict: bool) -> Inspection ! PackErrors {
     var ignored = members()
     var capture = capture_none()
-    project_walk(fd, end, mut index, strict, false, discard_body, mut ignored, mut capture)?
+    project_walk(fd, end, mut index, strict, false, false, discard_body, mut ignored, mut capture)?
 }
 
 // A whole-object writer can retain verified results of this same walk.
@@ -255,6 +256,7 @@ fn project_walk(
     mut index: Index,
     strict: bool,
     compact: bool,
+    scoped: bool,
     project: fn(str, Body) -> Projection,
     mut graph: Members,
     mut capture: Capture,
@@ -262,6 +264,14 @@ fn project_walk(
     order(mut index)?
     let slots = if compact then member_order(index, mut graph)? else List[int]()
     let count = index.by_offset.len
+    // member_order already interned the exact twenty bytes at each index
+    // slot. Keep only the adjacent CRC column, at most 256 KiB, for this
+    // descriptor's verified walk. Larger indexes retain the bounded reader.
+    let crcs = if scoped && compact && count > 0 && count <= 65536 {
+        index_span(index, 1032 + 20 * count, 4 * count)?
+    } else {
+        List[byte]()
+    }
     var parent = List[int](), done = List[bool](), objects = List[PackedEntry]()
     (mut parent).reserve(count)
     (mut done).reserve(count)
@@ -273,7 +283,7 @@ fn project_walk(
     // Headers in blocks of 4,096 entries, each block's header bytes freed with
     // its region; sizes kept for the rows.
     var sizes = List[int]()
-    if strict { (mut sizes).reserve(count) }
+    if strict && !compact { (mut sizes).reserve(count) }
     var block = 0
     while block < count {
         let last = if block + 4096 < count then block + 4096 else count
@@ -289,18 +299,18 @@ fn project_walk(
                     next_offset(index, offset, end),
                 )
                 parent[slot] = base
-                if strict { (mut sizes).push(size) }
+                if strict && !compact { (mut sizes).push(size) }
             }
         }
         block = last
     }
-    var k = 0
-    for slot in index.by_offset {
-        let offset = index.offsets[slot]
-        let next = next_offset(index, offset, end)
-        let size = if strict then sizes[k] else 0
-        k += 1
-        if strict && !compact {
+    if strict && !compact {
+        var k = 0
+        for slot in index.by_offset {
+            let offset = index.offsets[slot]
+            let next = next_offset(index, offset, end)
+            let size = sizes[k]
+            k += 1
             (mut objects).push(PackedEntry {
                 name: name_hex(index, slot)?,
                 kind: "",
@@ -352,6 +362,14 @@ fn project_walk(
                 var read_n = 0, reserved_n = 0, window_n = 0, held = false
                 region object_check {
                     var seen = Map[int, bool](), total = 0, span_n = 0
+                    var checked_at = -1, checked_crc = 0
+                    if crcs.len != 0 {
+                        // A negative mapping denotes a physical copy. Its
+                        // canonical name is still that of the first owner.
+                        let owner = slots[node]
+                        checked_at = 20 * (if owner < 0 then -1 - owner else owner)
+                        checked_crc = be32(crcs, node * 4)
+                    }
                     let body = unpack(
                         fd,
                         end,
@@ -368,6 +386,9 @@ fn project_walk(
                         mut windows,
                         0,
                         0,
+                        graph.raw,
+                        checked_at,
+                        checked_crc,
                     ) else |e| match e {
                         Unsupported(message) => {
                             error_payload = copy message
@@ -499,7 +520,7 @@ fn inspect_scan(fd: int, end: int, index: Index) -> () ! PackErrors {
                 read_n = 0,
                 reserved_n = 0,
                 window_n = 0
-            let _ = unpack(
+            let _ = unpack_from_index(
                 fd,
                 end,
                 index,

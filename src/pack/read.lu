@@ -239,6 +239,49 @@ fn crc_part(crc: int, data: List[byte], from: int, to: int) -> int {
     c ^ 4294967295
 }
 
+fn unpack_from_index(
+    fd: int,
+    end: int,
+    index: Index,
+    slot: int,
+    mut seen: Map[int, bool],
+    mut total: int,
+    mut read_bytes: int,
+    mut reserved: int,
+    mut window: int,
+    mut span: int,
+    depth: int,
+    mut cache: Cache,
+    mut windows: IndexWindows,
+    pack_no: int,
+    at: int,
+) -> Body ! PackErrors {
+    // A negative position selects the ordinary on-demand index reads. This
+    // includes any recursive base: the caller's slot never names its base.
+    unpack(
+        fd,
+        end,
+        index,
+        slot,
+        mut seen,
+        mut total,
+        mut read_bytes,
+        mut reserved,
+        mut window,
+        mut span,
+        depth,
+        mut cache,
+        mut windows,
+        pack_no,
+        at,
+        index.head,
+        -1,
+        0,
+    )?
+}
+
+// Only a scoped compact inspection can lend the exact slot name and CRC.
+// Neither column is retained in the reader or in its delta cache.
 fn unpack(
     fd: int,
     end: int,
@@ -255,6 +298,9 @@ fn unpack(
     mut windows: IndexWindows,
     pack_no: int,
     at: int,
+    checked_names: List[byte],
+    checked_at: int,
+    checked_crc: int,
 ) -> Body ! PackErrors {
     if depth > 64 { return Unsupported("limit: a delta chain deeper than 64") }
     // slot is the entry's, or -1 for an offset delta's base found by its
@@ -428,7 +474,10 @@ fn unpack(
     let used = pos + consumed
     span = used
     charge(mut total, used)?
-    if slot >= 0 && crc != slot_crc(index, slot)? { return Unsupported("pack entry CRC") }
+    if slot >= 0 {
+        let expected_crc = if checked_at >= 0 then checked_crc else slot_crc(index, slot)?
+        if crc != expected_crc { return Unsupported("pack entry CRC") }
+    }
     var result = Body { kind: "", data: List[byte]() }
     let hit = if has_base then cache_find(cache, pack_no, base_at) else -1
     if hit >= 0 {
@@ -451,7 +500,7 @@ fn unpack(
         result = Body { kind: kind_label(cache.kinds[hit]), data: data }
     } else if has_base {
         var base_span: int = 0
-        let base = unpack(
+        let base = unpack_from_index(
             fd,
             end,
             index,
@@ -517,7 +566,12 @@ fn unpack(
         named = slot_named_cached(index, id.bytes, mut windows)?
         check_base_words(index, named, offset, crc, mut windows)?
     }
-    if name_cmp(index, named, id.bytes)? != 0 { return Unsupported("pack object identity") }
+    let cmp = if checked_at >= 0 {
+        compare_window_name(checked_names, checked_at, id.bytes)
+    } else {
+        name_cmp(index, named, id.bytes)?
+    }
+    if cmp != 0 { return Unsupported("pack object identity") }
     cache_keep(mut cache, pack_no, offset, result)
     if depth == 0 {
         // A fixed-size hint for the entry just verified. Inspection need not
@@ -551,7 +605,7 @@ fn unpack_ordered(
     mut resolved: int,
 ) -> Body ! PackErrors {
     var again = false, span: int = 0
-    let first = unpack(
+    let first = unpack_from_index(
         fd,
         end,
         index,
@@ -584,7 +638,7 @@ fn unpack_ordered(
     resolved += index.resolved - resolved_before
     seen = Map[int, bool]()
     total = 0
-    unpack(
+    unpack_from_index(
         fd,
         end,
         index,
@@ -1225,7 +1279,7 @@ pub fn session_peek(s: Session, name: str, cap: int) -> Body ! PackErrors {
                 reserved_n: int = 0,
                 window_n: int = 0,
                 span_n: int = 0
-            let value = unpack(
+            let value = unpack_from_index(
                 fd,
                 end,
                 s.indexes[i],
@@ -1493,7 +1547,7 @@ fn read_slot(s: Session, i: int, slot: int) -> Body ! PackErrors {
             reserved_n: int = 0,
             window_n: int = 0,
             span_n: int = 0
-        let value = unpack(
+        let value = unpack_from_index(
             fd,
             end,
             s.indexes[i],
