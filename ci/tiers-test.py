@@ -200,6 +200,9 @@ for kind, chosen in [('full', ALL), ('pr', PR)]:
             'T6 %s requires distribution success, not %s' % (kind, status))
     say(verdict(needs_for(kind, [j for j in chosen if j != 'distribution'])) == 1,
         'T6 %s may not omit distribution' % kind)
+    incomplete = needs_for(kind, [j for j in chosen if j != 'distribution'])
+    del incomplete['distribution']
+    say(verdict(incomplete) == 1, 'T6 %s fails if both the plan and the needs drop distribution' % kind)
 say(verdict(needs_for("partial", ["linux"], {"plan-test": "success"})) == 1, "T6 a job that ran unasked")
 say(verdict(needs_for("full", PR)) == 1, "T6 a full that chose less")
 n = needs_for("pr", PR)
