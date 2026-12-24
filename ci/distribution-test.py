@@ -79,6 +79,23 @@ class Distribution(unittest.TestCase):
         for name in MOVED | INTEGRATION:
             self.assertEqual(direct.splitlines().count(' '.join(complete[name])), 1)
 
+    def test_timed_execution_matches_selection(self):
+        # Exercise the real dispatch loop without running a compiler or a peer.
+        for role in ('--ci-runtime', '--ci-integration', '--ci-distribution'):
+            with self.subTest(role), tempfile.TemporaryDirectory() as tmp:
+                tools = Path(tmp) / 'tools'
+                tools.mkdir()
+                shutil.copy2(RECORDER, tools)
+                driver = tools / 'fixture'
+                driver.write_text('#!/bin/sh\nexit 0\n')
+                driver.chmod(0o700)
+                proc = subprocess.run([tools / 'gate-record', role], cwd=tmp, capture_output=True,
+                                      text=True, env=dict(os.environ, DEN_GATE_LEAF_RUNNER=str(driver)))
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                expected = list(listing(role))
+                self.assertEqual(re.findall(r'(?m)^START (.+)$', proc.stdout), expected)
+                self.assertEqual(re.findall(r'(?m)^END (\S+) exit=0 secs=\d+$', proc.stdout), expected)
+
     def test_timed_runtime_failure(self):
         for part, command, name in [('runtime', 'tools/check-merge', 'merge'),
                                     ('integration', 'tools/check-http', 'http')]:

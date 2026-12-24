@@ -178,7 +178,7 @@ say(re.search(r"^    timeout-minutes: 240$", linux_block, re.M) is not None,
 jobs = re.findall(r"^  ([a-z-]+):\s*$", WF.split("\njobs:\n", 1)[1], re.M)
 say(jobs == ["plan", "plan-test", "linux", "integration", "distribution", "macos-progress", "macos", "tier", "nightly-red"], "T4 the jobs, in order: %s" % jobs)
 for j in ALL:
-    blk = WF.split("\n  %s:\n" % j, 1)[1].split("\n  ", 1)[0] + WF.split("\n  %s:\n" % j, 1)[1].split("\n\n  ", 1)[0]
+    blk = WF.partition("\n  %s:\n" % j)[2].split("\n\n  ", 1)[0]
     say("needs: plan" in blk and "contains(fromJSON(needs.plan.outputs.jobs || '[]'), '%s')" % j in blk,
         "T4 %s needs the plan and runs only when it is named" % j)
 tblk = WF.split("\n  tier:\n", 1)[1]
