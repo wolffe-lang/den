@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""The two Linux jobs together must still cover the original gate."""
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+RECORDER = ROOT / 'tools/gate-record'
+SHARED = {'fetch-toolchain', 'fetch-oracle', 'corpus'}
+MOVED = {'newest-wolf', 'static'}
+
+
+def listing(*args):
+    proc = subprocess.run([RECORDER, *args, '--list'], cwd=ROOT, check=True, capture_output=True, text=True)
+    rows = [line.split('\t', 1) for line in proc.stdout.splitlines()]
+    assert len(rows) == len(dict(rows))
+    return {name: shlex.split(argv) for name, argv in rows}
+
+
+class Distribution(unittest.TestCase):
+    def test_workflows(self):
+        for workflow, command in [('ci.yml', 'tools/gate'), ('release-gate.yml', 'tools/gate-record')]:
+            text = (ROOT / '.github/workflows' / workflow).read_text().split('\njobs:\n', 1)[1]
+            jobs = dict(re.findall(r'^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)', text, re.M | re.S))
+            for job, part in [('linux', 'runtime'), ('distribution', 'distribution')]:
+                self.assertIn(job, jobs)
+                self.assertIn(f'      - {job}\n', jobs['tier'])
+                body = jobs[job]
+                self.assertIn('    needs: plan\n', body)
+                self.assertNotIn('continue-on-error:', body)
+                self.assertEqual(body.count('DEN_CI_GATE_PART:'), 1)
+                self.assertIn(f'DEN_CI_GATE_PART: {part}\n        run: tools/in-container {command}\n', body)
+                self.assertIn('tools/oracle-image --cache', body)
+                self.assertIn('name: ' + job + '-evidence', body)
+            self.assertIn('    name: linux x86-64 (distribution)\n', jobs['distribution'])
+            self.assertIn('target/dist/sums.txt', jobs['distribution'])
+            self.assertNotIn('target/dist/sums.txt', jobs['linux'])
+
+    def test_exact_leaf_union(self):
+        complete = listing()
+        runtime = listing('--ci-runtime')
+        builds = listing('--ci-distribution')
+        self.assertEqual(set(builds), SHARED | MOVED)
+        self.assertEqual(set(runtime), set(complete) - MOVED)
+        self.assertEqual(set(runtime) & set(builds), SHARED)
+        for part in (runtime, builds):
+            self.assertEqual(list(part.items()), [(k, v) for k, v in complete.items() if k in part])
+        self.assertEqual(builds['newest-wolf'], ['tools/check-newest-wolf'])
+        self.assertEqual(builds['static'], ['tools/mkden', 'target/dist'])
+        self.assertEqual((ROOT / 'tools/mkden').read_text().splitlines().count('tools/build --static'), 2)
+        self.assertIn('--release --no-cache --deny-warnings', (ROOT / 'tools/build').read_text())
+        direct = (ROOT / 'tools/gate').read_text()
+        for name in MOVED:
+            command = ' '.join(builds[name])
+            self.assertEqual(direct.count(command), 1)
+            self.assertIn('if [ "$part" = all ]; then\n    ' + command + '\nfi', direct)
+
+    def test_container_routes(self):
+        # Exercise the wrapper's real argv forwarding without a container or network.
+        with tempfile.TemporaryDirectory() as tmp:
+            tools = Path(tmp) / 'tools'
+            tools.mkdir()
+            shutil.copy2(ROOT / 'tools/in-container', tools)
+            (tools / 'oracle-image').write_text('print("test-image")\n')
+            engine = tools / 'engine'
+            engine.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+            engine.chmod(0o700)
+            for cmd in ('tools/gate', 'tools/gate-record'):
+                for part in ('', 'runtime', 'distribution', 'invalid'):
+                    env = dict(os.environ, DEN_ENGINE=str(engine), DEN_CI_GATE_PART=part, GITHUB_ACTIONS='true')
+                    proc = subprocess.run([tools / 'in-container', cmd], env=env, capture_output=True, text=True)
+                    if part == 'invalid':
+                        self.assertNotEqual(proc.returncode, 0)
+                        continue
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    expected = ['tools/gate-record' if part == 'distribution' else cmd]
+                    if part:
+                        expected.append('--ci-' + part)
+                    self.assertEqual(proc.stdout.splitlines()[-len(expected):], expected)
+
+    def test_static_failure_reaches_job(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            driver = Path(tmp) / 'fixture'
+            driver.write_text('#!/bin/sh\nif [ "$1" = tools/mkden ]; then exit 37; fi\nexit 0\n')
+            driver.chmod(0o700)
+            proc = subprocess.run([RECORDER, '--ci-distribution'], capture_output=True, text=True,
+                                  env=dict(os.environ, DEN_GATE_LEAF_RUNNER=str(driver)), cwd=ROOT)
+            self.assertEqual(proc.returncode, 37, proc.stdout + proc.stderr)
+            self.assertRegex(proc.stdout, r'(?m)^END newest-wolf exit=0 secs=\d+$')
+            self.assertRegex(proc.stdout, r'(?m)^END static exit=37 secs=\d+$')
+            self.assertNotIn('START wire', proc.stdout)
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

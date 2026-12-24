@@ -110,6 +110,9 @@ class Gate(unittest.TestCase):
     def main(self):
         return (ROOT / ".github/workflows/ci.yml").read_text()
 
+    def test_linux_split(self):
+        subprocess.run([sys.executable, "-I", str(ROOT / "ci/distribution-test.py")], cwd=ROOT, check=True)
+
     def test_unlabelled_is_cheap_only(self):
         text = self.main()
         b = blocks(text)

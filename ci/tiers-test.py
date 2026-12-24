@@ -6,7 +6,7 @@ as lope cut it, cut again to den's workflow). python3 only.
       jobs and the `full-matrix` label are full; another label's
       `labeled` event is a noop; a dispatch naming jobs is partial, and
       refuses a job the workflow does not have.
-  T2  the pull-request tiers by path: code is pr (linux, plan-test);
+  T2  the pull-request tiers by path: code is pr (linux, distribution, plan-test);
       prose alone is noop; prose beside code is pr.
   T3  full wins: a path no rule names; changed paths that cannot be read.
   T4  the wiring of .github/workflows/ci.yml: every job but `plan` needs
@@ -56,10 +56,10 @@ PLAN = os.path.join(ROOT, "ci", "tiers.py")
 WF = open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8").read()
 KEYS = ("EVENT", "ACTION", "LABEL", "LABELS", "HEAD_SHA", "IN_JOBS", "NEEDS")
 fails = 0
-ALL = ["plan-test", "linux", "macos-progress", "macos"]
+ALL = ["plan-test", "linux", "distribution", "macos-progress", "macos"]
 # The jobs `tier` needs and the verdict judges: ALL less the information-only field leg (T22).
-JUDGED = ["plan-test", "linux", "macos-progress"]
-PR = ["plan-test", "linux"]
+JUDGED = ["plan-test", "linux", "distribution", "macos-progress"]
+PR = ["plan-test", "linux", "distribution"]
 
 
 def say(ok, what):
@@ -149,7 +149,7 @@ say("tools/check-merge" in gate, "T2 merge integration gate is mandatory")
 say("tools/check-everyday" in gate.splitlines(), "T2 everyday exact-row gate is mandatory")
 say("tools/check-submodule" in gate.splitlines(), "T2 submodule exact-row gate is mandatory")
 say("tools/check-status-speed" in gate.splitlines(), "T2 status ratio row is mandatory")
-say("tools/check-newest-wolf" in gate.splitlines(), "T2 the newest wolf release builds den too")
+say("tools/check-newest-wolf" in [line.strip() for line in gate.splitlines()], "T2 the newest wolf release builds den too")
 say("tools/check-replay" in gate, "T2 replay integration gate is mandatory")
 say("tools/check-pack-write" in gate, "T2 pack writer R4c gate is mandatory")
 say("tools/check-pack" in gate, "T2 packed storage and packed regression gate is mandatory")
@@ -176,7 +176,7 @@ linux_block = WF.split("\n  linux:\n", 1)[1].split("\n  macos:\n", 1)[0]
 say(re.search(r"^    timeout-minutes: 240$", linux_block, re.M) is not None,
     "T4-linux-budget the Linux full gauntlet has a 240-minute budget")
 jobs = re.findall(r"^  ([a-z-]+):\s*$", WF.split("\njobs:\n", 1)[1], re.M)
-say(jobs == ["plan", "plan-test", "linux", "macos-progress", "macos", "tier", "nightly-red"], "T4 the jobs, in order: %s" % jobs)
+say(jobs == ["plan", "plan-test", "linux", "distribution", "macos-progress", "macos", "tier", "nightly-red"], "T4 the jobs, in order: %s" % jobs)
 for j in ALL:
     blk = WF.split("\n  %s:\n" % j, 1)[1].split("\n  ", 1)[0] + WF.split("\n  %s:\n" % j, 1)[1].split("\n\n  ", 1)[0]
     say("needs: plan" in blk and "contains(fromJSON(needs.plan.outputs.jobs || '[]'), '%s')" % j in blk,
@@ -194,6 +194,12 @@ say(verdict(needs_for("noop", [])) == 0, "T6 a green noop")
 say(verdict(needs_for("partial", ["linux"])) == 0, "T6 a green partial")
 say(verdict(needs_for("pr", PR, {"linux": "failure"})) == 1, "T6 a chosen job failed")
 say(verdict(needs_for("pr", PR, {"linux": "skipped"})) == 1, "T6 a chosen job skipped")
+for kind, chosen in [('full', ALL), ('pr', PR)]:
+    for status in ('failure', 'skipped', 'cancelled'):
+        say(verdict(needs_for(kind, chosen, {'distribution': status})) == 1,
+            'T6 %s requires distribution success, not %s' % (kind, status))
+    say(verdict(needs_for(kind, [j for j in chosen if j != 'distribution'])) == 1,
+        'T6 %s may not omit distribution' % kind)
 say(verdict(needs_for("partial", ["linux"], {"plan-test": "success"})) == 1, "T6 a job that ran unasked")
 say(verdict(needs_for("full", PR)) == 1, "T6 a full that chose less")
 n = needs_for("pr", PR)
@@ -316,7 +322,7 @@ T13_IDS = {"macOS Homebrew git field leg (nonblocking)": "macos", "macOS native 
 # names it; T13_IDS, each one's job id; T13_LINUX, other jobs a run has; and
 # the names the rows below read, from this file's own.
 T13_WHOLE = list(T13_MAC)
-T13_LINUX = ["linux", "plan-test"]
+T13_LINUX = ["linux", "distribution", "plan-test"]
 ENV_KEYS = KEYS
 WORKFLOW_FILE = "ci.yml"
 wf = WF
