@@ -35,6 +35,7 @@ python3 -I -c 'import json; rows=[json.loads(x) for x in open("target/housekeepi
 [ "$slots_rc" = 0 ] || exit "$slots_rc"
 if [ "$(uname -s)" = Linux ]; then
     tools/env python3 -I tools/fsck-pack-work.py --wolf "$WOLF"
+    tools/env python3 -I tools/fsck-index-work.py --wolf "$WOLF"
     graph_rc=0
     tools/env python3 -I tools/fsck-commit-graph-limits.py || graph_rc=$?
     tools/env python3 -I tools/fsck-graph-limits.py
