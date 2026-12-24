@@ -1811,10 +1811,15 @@ needs a content merge: `-merge`, `binary` and the built-in `binary` driver keep
 ours with stages recorded, `conflict-marker-size` sets the width (over 1,024
 refuses only when markers are needed), and a configured driver or the built-in
 `union` refuses by name. Unconfigured names and `text` are the default merge. It uses the existing
-`diff.changes`/rename scorer to detect rename topology, which currently refuses.
+`diff.changes`/rename scorer to detect moves. `plan_operation` lets merge,
+cherry-pick and revert accept a single regular-file move with unchanged mode
+and object ID if the opposite side only edits unrelated paths. A modified
+file deleted by the other side retains the survivor and stages 1 and 2 or
+1 and 3, not a text merge. The planner refuses directory replacements. Rebase,
+stash and the standalone planner keep the narrower policy.
 Repeated base-line hashes and multiple edits per changed side also refuse:
 `ort` defaults to histogram, not the file API's Myers algorithm. Other named
-limits are modify/delete and binary conflicts, nonregular entries, annotated-tag
+limits are competing moves, binary conflicts, nonregular entries, annotated-tag
 messages, unborn merge and dirty/staged true-merge recovery. Fast-forward safety
 and clean regular-file merges remain supported, not approximated fallbacks.
 
@@ -1885,8 +1890,8 @@ CHERRY_PICK_HEAD and preserves author provenance. Rebase skip/abort restores
 hard, unlike cherry-pick's merge-style reset. HEAD-lock failures can leave the
 new index/worktree visible; initial and recovery failure phases are compared.
 
-`tools/check-replay` is mandatory. Per native/release tier it measures 96 exact
-complete-state scenarios, 20 separately named scope captures, and 136 independent
+`tools/check-replay` is mandatory. Per native/release tier it measures 98 exact
+complete-state scenarios, 18 separately named scope captures, and 136 independent
 importing-client checks. One bounded actual-checked program covers records,
 empty policy and the conservative checksum. Each intermediate process result is
 compared in multi-step scenarios; no repository file or index is excluded.
@@ -1896,9 +1901,9 @@ commit the resolution first, then continue), dirty cherry-pick recovery and
 AUTO_MERGE-lock transient stat history, possible upstream equivalence, foreign
 or changed operation state, non-default replay configuration, apply/interactive
 backends, real merge replay, branch/upstream inference and a separate branch
-operand. The inherited repeated-line/multi-hunk, rename, nonregular, binary and
-modify/delete boundaries remain; recursive true-merge bases and dirty true-merge
-recovery are not closed by this lane. Replay uses the shared single-object
+operand. Rebase retains the rename and modify/delete limits. Repeated-line and
+multi-hunk alignment limits, nonregular entries, binary conflicts, recursive
+true-merge bases and dirty true-merge recovery remain outside this scope. Replay uses the shared single-object
 revision evaluator; replay range selection remains a named refusal.
 M2 editor/combined-show/history limits and all diff exceptions remain open.
 

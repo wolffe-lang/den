@@ -247,7 +247,7 @@ fn revert_plan(
     let trees = mergetree.compared_indexed(ctx.repo, ids, value, true, mut reads, mut inside)?
     var theirs = List[diff.File]()
     if ids.len == 3 { theirs = copy trees[2] }
-    mergetree.plan_with_policy(
+    mergetree.plan_operation(
         ctx,
         value,
         trees[1],
@@ -257,6 +257,7 @@ fn revert_plan(
         "{short} ({subject})",
         "parent of {short} ({subject})",
         ctx.repo.config["merge.conflictstyle"] else "merge",
+        true,
     )?
 }
 
