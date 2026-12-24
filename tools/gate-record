@@ -71,6 +71,7 @@ leaf() {
         distribution:corpus|distribution:newest-wolf|distribution:static) ;;
         distribution:*|*:newest-wolf|*:static) return 0 ;;
         *:build|*:evidence-modes) ;;
+        integration:submodule) return 0 ;;
         *:progress|*:wire|*:http|*:housekeeping|*:submodule)
             if [ "$part" != integration ]; then return 0; fi ;;
         integration:*) return 0 ;;
