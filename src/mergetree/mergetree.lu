@@ -298,18 +298,51 @@ pub fn compared_leaves(
     result
 }
 
-/// Whether either side's changes from base hold a rename (the pairing a
-/// diff gives with its defaults).
-fn renamed_side(
+// A single exact move is two ordinary one-sided decisions in the path
+// union below: remove its source, then take its destination. Require the
+// other side to have kept both positions intact. Only modifications of
+// unrelated paths qualify; never guess a pairing for competing adds or
+// deletes. A rounded 100 percent score is not proof of the blob identity.
+fn independent_move(
+    moved: List[diff.Change],
+    other: List[diff.Change],
+    opposite: List[diff.File],
+) -> bool {
+    if moved.len != 1 { return false }
+    let old = moved[0].before[0].mode
+    if old != 0o100644 && old != 0o100755 { return false }
+    if old != moved[0].after[0].mode || !oid.equal(moved[0].before[0].id, moved[0].after[0].id) {
+        return false
+    }
+    for edit in other {
+        if edit.status != "M" { return false }
+        if compare(edit.before[0].path, moved[0].before[0].path) == 0 ||
+            compare(edit.before[0].path, moved[0].after[0].path) == 0 {
+            return false
+        }
+    }
+    !path_obstructed(opposite, moved[0].after[0].path)
+}
+
+fn unsupported_move(
     base: List[diff.File],
     ours: List[diff.File],
     theirs: List[diff.File],
+    topology: bool,
 ) -> bool ! worktree.WorkErrors {
-    for change in diff.changes(base, ours, diff.defaults())? {
-        if change.status == "R" { return true }
+    let local = diff.changes(base, ours, diff.defaults())?
+    for change in local {
+        if change.status == "R" {
+            if !topology { return true }
+            let edits = diff.changes(base, theirs, diff.defaults())?
+            return !independent_move(local, edits, theirs)
+        }
     }
-    for change in diff.changes(base, theirs, diff.defaults())? {
-        if change.status == "R" { return true }
+    let incoming = diff.changes(base, theirs, diff.defaults())?
+    for change in incoming {
+        if change.status == "R" {
+            return !topology || !independent_move(incoming, local, ours)
+        }
     }
     false
 }
@@ -425,8 +458,8 @@ fn same(a: List[diff.File], ai: int, b: List[diff.File], bi: int) -> bool {
     a[ai].mode == b[bi].mode && oid.equal(a[ai].id, b[bi].id)
 }
 
-/// Three-way regular-file merge. Renames are detected by the existing shared
-/// scorer and refused by name until rename conflict topology has oracle rows.
+/// Conservative three-way regular-file merge. Command-specific topology
+/// handling is enabled explicitly by callers of plan_operation.
 pub fn plan(
     base: List[diff.File],
     ours: List[diff.File],
@@ -576,15 +609,15 @@ fn plan_inner(
     // and candidates: it runs in a region, and only its answer is kept
     // (den#145). A check that fails runs again outside, where its message
     // can leave.
-    var renamed = false, rename_failed = false
+    var blocked_move = false, rename_failed = false
     region renames {
-        renamed = renamed_side(base, ours, theirs) else |_| {
+        blocked_move = unsupported_move(base, ours, theirs, topology) else |_| {
             rename_failed = true
             false
         }
     }
-    if rename_failed { renamed = renamed_side(base, ours, theirs)? }
-    if renamed { return Unsupported("merge rename topology") }
+    if rename_failed { blocked_move = unsupported_move(base, ours, theirs, topology)? }
+    if blocked_move { return Unsupported("merge rename topology") }
     let in_base = ordered(base), in_ours = ordered(ours), in_theirs = ordered(theirs)
     var paths = List[List[byte]]()
     for entry in base { (mut paths).push(copy entry.path) }
