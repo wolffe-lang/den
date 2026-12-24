@@ -764,7 +764,7 @@ fn merge_command_with(
     // from HEAD and a single metadata pass, without listing directories.
     var pass = worktree.no_replay_pass()
     if !fast && !upto && reflog == "" && label == "" {
-        pass = worktree.replay_pass(ctx, held.value, head)
+        pass = worktree.no_replay_pass()
     }
     var scan_failed = false
     if !fast && !upto { work.scans += 1 }
