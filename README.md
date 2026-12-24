@@ -145,13 +145,21 @@ tiers must agree on their E1010 count, since that agreement is why the test
 programs build on native alone. `tools/mkden OUTDIR` checks ET_EXEC/no PT_INTERP
 and prints full/stripped binary digests. No host-specific glibc is substituted.
 
-On GitHub, two Linux jobs share the work. `linux x86-64 (distribution)`
-checks the newest compiler and builds the static executable twice from scratch.
-Its `distribution-evidence` artifact contains the build logs and static checksum.
-`linux x86-64 (every gate)` keeps its existing check name and runs the runtime
-suites. Both jobs must pass on a full run. For a manual dispatch of both Linux
-jobs, select `linux distribution`. Local `tools/gate` and `tools/gate-record`
-without arguments still run the complete gate in the original order.
+GitHub runs three required Linux checks, each in its own checkout:
+
+- `linux x86-64 (integration)` runs progress, wire (including porcelain), HTTP,
+  housekeeping and submodule tests. It uploads `integration-evidence`.
+- `linux x86-64 (every gate)` keeps its existing name and runs the remaining
+  runtime tests, including pack, worktree and merge. It uploads `linux-evidence`.
+- `linux x86-64 (distribution)` checks the newest compiler and builds the
+  static executable twice from scratch. `distribution-evidence` contains
+  the build logs and static checksum.
+
+Both runtime jobs build native and release executables and check their own
+upload paths. The recorder prints each command's exit status and elapsed
+seconds. To dispatch all three Linux jobs, select `linux integration distribution`.
+Local `tools/gate` and `tools/gate-record` without arguments still run the
+complete gate in the original order.
 
 ### Measurement floor child
 
