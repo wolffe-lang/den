@@ -6,7 +6,7 @@ as lope cut it, cut again to den's workflow). python3 only.
       jobs and the `full-matrix` label are full; another label's
       `labeled` event is a noop; a dispatch naming jobs is partial, and
       refuses a job the workflow does not have.
-  T2  the pull-request tiers by path: code is pr (linux, distribution, plan-test);
+  T2  the pull-request tiers by path: code is pr (linux, integration, distribution, plan-test);
       prose alone is noop; prose beside code is pr.
   T3  full wins: a path no rule names; changed paths that cannot be read.
   T4  the wiring of .github/workflows/ci.yml: every job but `plan` needs
@@ -56,10 +56,10 @@ PLAN = os.path.join(ROOT, "ci", "tiers.py")
 WF = open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8").read()
 KEYS = ("EVENT", "ACTION", "LABEL", "LABELS", "HEAD_SHA", "IN_JOBS", "NEEDS")
 fails = 0
-ALL = ["plan-test", "linux", "distribution", "macos-progress", "macos"]
+ALL = ["plan-test", "linux", "integration", "distribution", "macos-progress", "macos"]
 # The jobs `tier` needs and the verdict judges: ALL less the information-only field leg (T22).
-JUDGED = ["plan-test", "linux", "distribution", "macos-progress"]
-PR = ["plan-test", "linux", "distribution"]
+JUDGED = ["plan-test", "linux", "integration", "distribution", "macos-progress"]
+PR = ["plan-test", "linux", "integration", "distribution"]
 
 
 def say(ok, what):
@@ -176,7 +176,7 @@ linux_block = WF.split("\n  linux:\n", 1)[1].split("\n  macos:\n", 1)[0]
 say(re.search(r"^    timeout-minutes: 240$", linux_block, re.M) is not None,
     "T4-linux-budget the Linux full gauntlet has a 240-minute budget")
 jobs = re.findall(r"^  ([a-z-]+):\s*$", WF.split("\njobs:\n", 1)[1], re.M)
-say(jobs == ["plan", "plan-test", "linux", "distribution", "macos-progress", "macos", "tier", "nightly-red"], "T4 the jobs, in order: %s" % jobs)
+say(jobs == ["plan", "plan-test", "linux", "integration", "distribution", "macos-progress", "macos", "tier", "nightly-red"], "T4 the jobs, in order: %s" % jobs)
 for j in ALL:
     blk = WF.split("\n  %s:\n" % j, 1)[1].split("\n  ", 1)[0] + WF.split("\n  %s:\n" % j, 1)[1].split("\n\n  ", 1)[0]
     say("needs: plan" in blk and "contains(fromJSON(needs.plan.outputs.jobs || '[]'), '%s')" % j in blk,
@@ -195,14 +195,17 @@ say(verdict(needs_for("partial", ["linux"])) == 0, "T6 a green partial")
 say(verdict(needs_for("pr", PR, {"linux": "failure"})) == 1, "T6 a chosen job failed")
 say(verdict(needs_for("pr", PR, {"linux": "skipped"})) == 1, "T6 a chosen job skipped")
 for kind, chosen in [('full', ALL), ('pr', PR)]:
-    for status in ('failure', 'skipped', 'cancelled'):
-        say(verdict(needs_for(kind, chosen, {'distribution': status})) == 1,
-            'T6 %s requires distribution success, not %s' % (kind, status))
-    say(verdict(needs_for(kind, [j for j in chosen if j != 'distribution'])) == 1,
-        'T6 %s may not omit distribution' % kind)
-    incomplete = needs_for(kind, [j for j in chosen if j != 'distribution'])
-    del incomplete['distribution']
-    say(verdict(incomplete) == 1, 'T6 %s fails if both the plan and the needs drop distribution' % kind)
+    for job in ('linux', 'integration', 'distribution'):
+        for status in ('failure', 'skipped', 'cancelled'):
+            say(verdict(needs_for(kind, chosen, {job: status})) == 1,
+                'T6 %s requires %s success, not %s' % (kind, job, status))
+        omitted = [j for j in chosen if j != job]
+        say(verdict(needs_for(kind, omitted)) == 1, 'T6 %s may not omit %s' % (kind, job))
+        for jobs_in_plan in (chosen, omitted):
+            incomplete = needs_for(kind, jobs_in_plan)
+            del incomplete[job]
+            say(verdict(incomplete) == 1, 'T6 %s rejects missing %s in needs (planned=%s)' %
+                (kind, job, job in jobs_in_plan))
 say(verdict(needs_for("partial", ["linux"], {"plan-test": "success"})) == 1, "T6 a job that ran unasked")
 say(verdict(needs_for("full", PR)) == 1, "T6 a full that chose less")
 n = needs_for("pr", PR)
@@ -325,7 +328,7 @@ T13_IDS = {"macOS Homebrew git field leg (nonblocking)": "macos", "macOS native 
 # names it; T13_IDS, each one's job id; T13_LINUX, other jobs a run has; and
 # the names the rows below read, from this file's own.
 T13_WHOLE = list(T13_MAC)
-T13_LINUX = ["linux", "distribution", "plan-test"]
+T13_LINUX = ["linux", "integration", "distribution", "plan-test"]
 ENV_KEYS = KEYS
 WORKFLOW_FILE = "ci.yml"
 wf = WF
