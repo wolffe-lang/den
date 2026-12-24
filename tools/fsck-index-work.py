@@ -18,13 +18,14 @@ def mark(dest):
     PACK['mark'](dest / 'src')
     path = dest / 'src/pack/index.lu'
     text = path.read_text()
-    for anchor, extra in (
-        ('    let bytes = index_span(index, 1032 + 20 * slot, 20)?', '    eprint("ACCESS name")'),
-        ('    let bytes = index_span(index, 1032 + 20 * index.count + 4 * slot, 4)?', '    eprint("ACCESS crc")'),
-        ('    if count == 0 { return List[byte]() }',
+    # Both name_cmp_work and name_hex_work can read a single 20-byte name.
+    for expected, anchor, extra in (
+        (2, '    let bytes = index_span(index, 1032 + 20 * slot, 20)?', '    eprint("ACCESS name")'),
+        (1, '    let bytes = index_span(index, 1032 + 20 * index.count + 4 * slot, 4)?', '    eprint("ACCESS crc")'),
+        (1, '    if count == 0 { return List[byte]() }',
          '    if count == 4 * index.count && start == 1032 + 20 * index.count { eprint("ACCESS column {count}") }'),
     ):
-        require(text.count(anchor) == 1, ('index counter', anchor, text.count(anchor)))
+        require(text.count(anchor) == expected, ('index counter', anchor, text.count(anchor)))
         text = text.replace(anchor, anchor + '\n' + extra)
     path.write_text(text)
 
