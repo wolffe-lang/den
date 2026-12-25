@@ -945,6 +945,15 @@ fn prepare_observed(
             }
             continue
         }
+        // The index, HEAD, the target and the disk list the same paths, in one order.
+        if aligned &&
+            (
+                same_flat(snapshot.head_entries, position, target, position) ||
+                    same_flat(indexed, position, target, position)
+            ) {
+            keep[text(path)?] = true
+            continue
+        }
         // paths starts with the index's own, in its order; none after them is in it.
         let at = if position < indexed.len then position else -1
         // Entries assumed to be HEAD's are the index's, at the same positions.
