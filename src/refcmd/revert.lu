@@ -166,6 +166,16 @@ fn revert_replay(
         subject = str_from_utf8(commit.subject(item.headers.message)?)?
     let plan = revert_planned(ctx, tx.value, ids, short, subject, mut inside)?
     let flat = flat_files(plan.files)
+    // As a cherry-pick: nothing staged that the scan could not show may reach
+    // the commit.
+    if pass.count == 0 && !worktree.staged_shown(ctx, tx.value, flat)? {
+        index.drop_tree(mut tx.value)
+        index.commit(mut tx)?
+        eprint(
+            "error: the index holds staged changes that its cache tree hid; revert would have committed or overwritten them.\nhint: The cache tree was wrong and den has dropped it, so status now lists those changes.\nhint: Commit or stash them, then run the revert again.",
+        )
+        return Fatal("revert failed")
+    }
     var supplied = Map[str, List[byte]]()
     // Unchanged files have no loaded body. Compare their ids with the
     // empty blob's once-computed id; a genuine empty blob still supplies

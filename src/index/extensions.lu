@@ -550,6 +550,16 @@ pub fn invalidate_tree_counted(
     result
 }
 
+/// Drop value's TREE extension, for a caller that has found it false. The next
+/// reader then compares the entries with HEAD's tree.
+pub fn drop_tree(mut value: Index) {
+    var kept = List[Extension]()
+    for extension in value.extensions {
+        if extension.signature != "TREE" { (mut kept).push(copy extension) }
+    }
+    value.extensions = kept
+}
+
 fn with_cache(value: Index, data: List[byte]) -> Index {
     var result = copy value
     for i in 0..result.extensions.len {

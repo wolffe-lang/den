@@ -605,6 +605,19 @@ fn pick_replay(
         replay_scanned(ctx, mut tx.value, mut unmerged, mut changed)?
     }
     if unmerged { return Unsupported("cherry-pick unmerged index") }
+    let flat = flat_files(plan.files)
+    // The commit is made from the index: a change staged under a cache tree that
+    // names HEAD's would go into it unseen. Refuse, and drop the extension, so
+    // that status shows what is staged. Git goes on when the change is in another
+    // file (tests/review/hidden-edit.json).
+    if !changed && pass.count == 0 && !worktree.staged_shown(ctx, tx.value, flat)? {
+        index.drop_tree(mut tx.value)
+        index.commit(mut tx)?
+        eprint(
+            "error: the index holds staged changes that its cache tree hid; cherry-pick would have committed or overwritten them.\nhint: The cache tree was wrong and den has dropped it, so status now lists those changes.\nhint: Commit or stash them, then run the cherry-pick again.",
+        )
+        return Fatal("cherry-pick failed")
+    }
     if changed {
         index.commit(mut tx)?
         eprint(
@@ -612,7 +625,6 @@ fn pick_replay(
         )
         return Fatal("cherry-pick failed")
     }
-    let flat = flat_files(plan.files)
     // The picked commit was named on the command line (a rebase's comes from
     // its own todo, durable already): secured before any object or record
     // takes entries from it, or the pseudo-ref names it.
