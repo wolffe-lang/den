@@ -236,14 +236,18 @@ fn replay_snapshot(
 /// The direct commit never consumes worktree bodies. Its original HEAD
 /// and index still go to the same tree comparison, summary and diagnostics.
 /// Caller confirmed the pass at the commit lock immediately before this.
-pub fn replay_commit_snapshot(ctx: Context, value: index.Index) -> Snapshot ! WorkErrors {
+pub fn replay_commit_snapshot(
+    ctx: Context,
+    value: index.Index,
+    recorded: bool,
+) -> Snapshot ! WorkErrors {
     let current = head(ctx)?
     if current.commits.len != 1 { return Fatal("HEAD changed during commit") }
     // The comparison's proof builds tree objects as scratch. Do not keep
     // them beside the fresh commit's own tree assembly.
     var entries = List[FlatEntry](), raised = 0, error_payload = ""
     region compare_head {
-        let found = flatten_tree_indexed(ctx.repo, current.commits[0], value) else |e| {
+        let found = flatten_tree_indexed(ctx.repo, current.commits[0], value, recorded) else |e| {
             match e {
                 invalid_index => { return invalid_index },
                 unmerged => { return unmerged },

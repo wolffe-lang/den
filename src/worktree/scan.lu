@@ -1794,7 +1794,7 @@ fn scan_for_commit(
             // A replay's commit: HEAD's directories that the index is proven to
             // hold as HEAD has them are taken from it unread
             // (flatten_tree_indexed), as the replay's own merge took them.
-            entries = flatten_tree_indexed(ctx.repo, current_head.commits[0], value)?
+            entries = flatten_tree_indexed(ctx.repo, current_head.commits[0], value, false)?
         } else {
             entries = flatten_tree(ctx.repo, current_head.commits[0])?
         }
