@@ -1812,7 +1812,10 @@ reads only the bodies that differ between its trees, as merge, cherry-pick and
 rebase take them. `mergetree.compared_leaves` finds those by following the lists
 side by side when each is in strictly increasing path order, and by a binary
 search of each list otherwise; `compared_leaves_counted` also counts both kinds
-of work (`LeafWork`). `mergetree.plan` returns files, higher stages,
+of work (`LeafWork`). `mergetree.compared_indexed` also reports whether the
+index's TREE record is what its entries build (`worktree.index_trees_proven`);
+`worktree.ReplayPass` carries that to the transition, the pick's own check and
+the commit. `mergetree.plan` returns files, higher stages,
 ordered diagnostics and conflict paths without publication; `Plan.supplied`
 marks the files whose bytes the content merge made, the only blobs a merge,
 cherry-pick, revert or stash apply writes.

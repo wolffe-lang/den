@@ -326,6 +326,16 @@ for each entry, about 43 comparisons for three trees of 10,500 files.
 `tools/mergetree-leaves-test.py` bounds that work and pins the result for lists
 that are out of order or repeat a path, which are still searched.
 
+An index names the tree of each of its directories, and a merge, cherry-pick or
+revert needs those names for two indexes: the one it reads and the one it
+writes. It now builds each index's trees from the entries once; a clean
+cherry-pick used to build them seven times. Later steps take the names from the
+index's own record, only after the build has shown that the record is right for
+those entries or the file holds exactly the bytes just written.
+`tools/replay-trees-test.py` counts the builds, and checks that a wrong record,
+an index changed by someone else between two steps and a tree that has gone
+missing are all still noticed.
+
 When comparing two trees for a fast-forward, den reads an unchanged top-level
 subtree once. It reuses the first walk's entries only if the directory has the
 same name and object id. `tools/pull-ff-tree-test.py` checks a 12,000-file
