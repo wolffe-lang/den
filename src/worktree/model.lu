@@ -748,8 +748,12 @@ fn holds_below(
     reads += 1
     let stored = object.read_loaded(reader, id, 1000000000)?
     if stored.kind != "tree" { return invalid_tree }
-    let children = object.parse_tree(stored.data, "sha1")?
-    var at = first, child = 0
+    // The tree's bytes are walked as they are stored: a list of its entries costs
+    // more to build than the whole answer, and most entries are only passed.
+    let size = stored.data.len
+    var child = TreeChild { mode: 0, name: 0, end: 0 }, pos = 0
+    if size > 0 { child = tree_child(stored.data, 0)? }
+    var at = first
     while at < last {
         var end = start
         while end < wanted[at].path.len && wanted[at].path[end] != 47 as byte { end += 1 }
@@ -761,20 +765,20 @@ fn holds_below(
             }
         }
         var order = -1
-        while child < children.len {
-            order = child_order(children[child], wanted[at].path, start, end, below)
+        while pos < size {
+            order = child_order(stored.data, child, wanted[at].path, start, end, below)
             if order >= 0 { break }
-            child += 1
+            pos = child.end + 21
+            if pos < size { child = tree_child(stored.data, pos)? }
         }
-        let found = child < children.len && order == 0
+        let found = pos < size && order == 0
         if below && found {
-            if !holds_below(reader, children[child].id, wanted, at, stop, end + 1, mut reads)? {
-                return false
-            }
+            let next = oid.from_bytes("sha1", stored.data[child.end + 1..child.end + 21])?
+            if !holds_below(reader, next, wanted, at, stop, end + 1, mut reads)? { return false }
         } else if found {
-            if wanted[at].mode != children[child].mode ||
-                !oid.equal(wanted[at].id, children[child].id) {
-                return false
+            if wanted[at].mode != child.mode || wanted[at].id.bytes.len != 20 { return false }
+            for i in 0..20 {
+                if wanted[at].id.bytes[i] != stored.data[child.end + 1 + i] { return false }
             }
         } else {
             for i in at..stop { if wanted[i].mode != 0 { return false } }
@@ -782,6 +786,27 @@ fn holds_below(
         at = stop
     }
     true
+}
+
+// An entry of a stored tree: its mode, and where its name starts and ends. A NUL
+// and the twenty bytes of its id follow.
+struct TreeChild { mode: int, name: int, end: int }
+
+fn tree_child(data: List[byte], start: int) -> TreeChild ! WorkErrors {
+    var pos = start, mode = 0
+    while pos < data.len && data[pos] != 32 as byte {
+        let digit = data[pos] as int - 48
+        if digit < 0 || digit > 7 || pos - start > 5 || pos == start && digit == 0 {
+            return invalid_tree
+        }
+        mode = mode * 8 + digit
+        pos += 1
+    }
+    let name = pos + 1
+    pos = name
+    while pos < data.len && data[pos] != 0 as byte { pos += 1 }
+    if name - 1 == start || pos == name || data.len - pos < 21 { return invalid_tree }
+    TreeChild { mode: mode, name: name, end: pos }
 }
 
 // Whether two paths hold the same bytes from start to end.
@@ -795,21 +820,22 @@ fn shares(left: List[byte], right: List[byte], start: int, end: int) -> bool {
 // negative when the entry comes first. A directory's name counts as ending in
 // '/', any other's as ending in NUL.
 fn child_order(
-    child: object.TreeEntry,
+    data: List[byte],
+    child: TreeChild,
     path: List[byte],
     start: int,
     end: int,
     below: bool,
 ) -> int {
-    let size = end - start
+    let held = child.end - child.name, size = end - start
     var i = 0
-    while i < child.name.len && i < size {
-        let order = child.name[i] as int - path[start + i] as int
+    while i < held && i < size {
+        let order = data[child.name + i] as int - path[start + i] as int
         if order != 0 { return order }
         i += 1
     }
-    let left = if i < child.name.len {
-        child.name[i] as int
+    let left = if i < held {
+        data[child.name + i] as int
     } else if child.mode == 0o40000 {
         47
     } else {
@@ -817,7 +843,7 @@ fn child_order(
     }
     let right = if i < size { path[start + i] as int } else if below { 47 } else { 0 }
     if left != right { return left - right }
-    child.name.len - size
+    held - size
 }
 
 fn flatten_tree_walk(
