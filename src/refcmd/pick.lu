@@ -24,6 +24,10 @@ struct Replayed { done: bool, result: int, keep: bool, pass: worktree.ReplayPass
 /// it has none) the root of the tree it holds.
 struct IndexRoot { unmerged: bool, root: List[oid.Oid] }
 
+/// The trees a replay wrote: their root, and the TREE record of an index that
+/// holds their files. The trees' bodies stay behind (assembled_root).
+struct WrittenRoot { root: oid.Oid, record: List[byte] }
+
 // den frees memory only when a region ends. Each phase of a replay below runs
 // in a region of its own and copies out only its answer, as merge's phases do,
 // so a phase's working set is released when the phase ends rather than kept,
@@ -214,9 +218,9 @@ fn assembled_root(
     supplied: List[bool],
     trusted: List[oid.Oid],
     inside: List[oid.Oid],
-) -> oid.Oid ! commit.CommitErrors {
+) -> WrittenRoot ! commit.CommitErrors {
     var error_payload = "", raised = 0
-    var root = List[oid.Oid]()
+    var out = List[WrittenRoot]()
     region assembling {
         let found = tree_list(ctx, files, supplied, trusted, inside) else |e| {
             match e {
@@ -269,13 +273,16 @@ fn assembled_root(
             }
             List[index.TreeAssembly]()
         }
-        if raised == 0 { let only = [copy found[0].root]; root = copy only }
+        if raised == 0 {
+            let only = [WrittenRoot { root: copy found[0].root, record: copy found[0].cache }]
+            out = copy only
+        }
     }
     if raised == 1 { return Unsupported(error_payload) }
     if raised == 2 { return Pathspec(error_payload) }
     if raised == 3 { return Fatal(error_payload) }
     if raised == 4 { return Failure(error_payload) }
-    copy root[0]
+    (mut out).pop() else |_| { return invalid_index }
 }
 
 /// The index a replay's commit reads: whether it has unmerged entries (found,
@@ -652,7 +659,7 @@ fn pick_replay(
     // takes entries from it, or the pseudo-ref names it.
     if !rebasing { repository.secure(ctx.repo, [copy item.id])? }
     // Merge objects are observable even when dirty/untracked safety then fails.
-    let root = assembled_root(ctx, plan.files, plan.supplied, trusted, inside)?
+    let assembled = assembled_root(ctx, plan.files, plan.supplied, trusted, inside)?
     if !worktree.replay_safe(ctx, tx.value, flat, mut pass) {
         worktree.merge_check(ctx, tx.value, flat) else |e| match e {
             Failure(text) => {
@@ -663,7 +670,7 @@ fn pick_replay(
             _ => { return Unsupported("cherry-pick safety: {e}") },
         }
     }
-    replay_write(ctx, "AUTO_MERGE", "{oid.hex(root)?}\n".bytes()) else |e| match e {
+    replay_write(ctx, "AUTO_MERGE", "{oid.hex(assembled.root)?}\n".bytes()) else |e| match e {
         exists => {
             index.commit(mut tx)?
             eprint(
@@ -673,7 +680,7 @@ fn pick_replay(
         },
         _ => { return Fatal("AUTO_MERGE: {e}") },
     }
-    worktree.replay_transition(ctx, mut tx.value, flat, mut pass)?
+    worktree.replay_transition(ctx, mut tx.value, flat, mut pass, assembled.record)?
     conflict_index(mut tx.value, plan.stages)?
     index.commit(mut tx)?
     if pass.count > 0 && plan.stages.len == 0 {
@@ -717,7 +724,7 @@ fn pick_replay(
     if item.parents.len == 1 {
         originally_empty = oid.equal(item.tree, walk.read(ctx.repo, item.parents[0])?.tree)
     }
-    let empty = oid.equal(root, walk.read(ctx.repo, head.commits[0])?.tree)
+    let empty = oid.equal(assembled.root, walk.read(ctx.repo, head.commits[0])?.tree)
     let action = sequencer.empty_action(originally_empty, options.allow_empty, options.empty)?
     if empty && action == "drop" {
         eprint("dropping {oid.hex(item.id)?} {subject} -- patch contents already upstream")

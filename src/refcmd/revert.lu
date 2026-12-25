@@ -208,9 +208,9 @@ fn revert_replay(
     // The reverted commit was named on the command line: secured before any
     // object or record takes entries from it, or the pseudo-ref names it.
     repository.secure(ctx.repo, [copy target])?
-    let root = assembled_root(ctx, plan.files, plan.supplied, trusted, inside)?
-    state_file(ctx, "AUTO_MERGE", "{oid.hex(root)?}\n".bytes())?
-    worktree.replay_transition(ctx, mut tx.value, flat, mut pass)?
+    let assembled = assembled_root(ctx, plan.files, plan.supplied, trusted, inside)?
+    state_file(ctx, "AUTO_MERGE", "{oid.hex(assembled.root)?}\n".bytes())?
+    worktree.replay_transition(ctx, mut tx.value, flat, mut pass, assembled.record)?
     conflict_index(mut tx.value, plan.stages)?
     index.commit(mut tx)?
     if pass.count > 0 && plan.stages.len == 0 {
