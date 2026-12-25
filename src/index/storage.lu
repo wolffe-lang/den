@@ -206,6 +206,18 @@ fn same_bytes(a: List[byte], b: List[byte]) -> bool {
     true
 }
 
+/// Whether the index file holds exactly these bytes now. Nothing is parsed; a
+/// file that is missing or cannot be read holds nothing.
+pub fn file_holds(repo: repository.Repo, cap: int, bytes: List[byte]) -> bool {
+    if bytes.len == 0 { return false }
+    var same = false
+    region reading {
+        let data = repository.read_bytes("{repo.gitdir}/index", cap) else |_| { return false }
+        same = same_bytes(data, bytes)
+    }
+    same
+}
+
 /// What a finished transaction wrote, held for a later begin_from in the same
 /// command: its value, in the form a parse of the bytes it wrote gives, and
 /// those bytes. Before a successful commit there is nothing written, and the
