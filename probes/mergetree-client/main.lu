@@ -4,6 +4,7 @@ use diff
 use mergetree
 use object
 use oid
+use repository
 use worktree
 
 fn padded(n: int, width: int) -> str {
@@ -95,9 +96,67 @@ fn endpoints(left: str, right: str) -> () ! worktree.WorkErrors {
     eprint("reads={reads}")
 }
 
+fn nibble(b: byte) -> int {
+    let n = b as int
+    if n >= 48 && n <= 57 { return n - 48 }
+    if n >= 97 && n <= 102 { return n - 87 }
+    -1
+}
+
+// leaves FILE: compare the lists FILE gives, reading the bodies that differ from
+// the repository here. A line "tree" starts a list; "MODE ID HEXPATH" adds an
+// entry, in the order written, sorted or not. Prints each list as "MODE ID SIZE"
+// and the path, NUL-terminated; the work goes to stderr.
+fn leaves(file: str) -> () ! worktree.WorkErrors {
+    let ctx = worktree.discover(".")?
+    let text = str_from_utf8(repository.read_bytes(file, 67108864)?)?
+    var trees = List[List[worktree.FlatEntry]](), entries = 0
+    for line in text.lines() {
+        if line == "tree" {
+            (mut trees).push(List[worktree.FlatEntry]())
+            continue
+        }
+        let parts = line.split(" ")
+        if parts.len != 3 || trees.len == 0 { return Unsupported("leaves line") }
+        let mode = parts[0].to_int() else |_| { return Unsupported("leaves mode") }
+        let digits = parts[2].bytes()
+        var path = List[byte](), i = 0
+        while i + 1 < digits.len {
+            let high = nibble(digits[i]), low = nibble(digits[i + 1])
+            if high < 0 || low < 0 { return Unsupported("leaves path") }
+            (mut path).push((high * 16 + low) as byte)
+            i += 2
+        }
+        let last = trees.len - 1
+        (mut trees[last]).push(worktree.FlatEntry {
+            path: path,
+            mode: mode,
+            id: oid.parse("sha1", parts[1])?,
+        })
+        entries += 1
+    }
+    var work = mergetree.LeafWork { searches: 0, compares: 0 }
+    let sides = mergetree.compared_leaves_counted(ctx.repo, trees, true, mut work)?
+    let out = fs.stdout()
+    for side in sides {
+        for entry in side {
+            let header = "{entry.mode} {oid.hex(entry.id)?} {entry.data.len} "
+            fs_write_chunk(out.fd, header.bytes())?
+            fs_write_chunk(out.fd, entry.path)?
+            fs_write_chunk(out.fd, [0 as byte])?
+        }
+        fs_write_chunk(out.fd, [0 as byte])?
+    }
+    eprint("leaves entries={entries} searches={work.searches} compares={work.compares}")
+}
+
 fn work(args: List[str]) -> int ! worktree.WorkErrors {
     if args.len == 3 && args[0] == "endpoints" {
         endpoints(args[1], args[2])?
+        return 0
+    }
+    if args.len == 2 && args[0] == "leaves" {
+        leaves(args[1])?
         return 0
     }
     if args.len == 2 && args[0] == "at-compares" {
@@ -105,7 +164,7 @@ fn work(args: List[str]) -> int ! worktree.WorkErrors {
         at_compares(files)?
         return 0
     }
-    eprint("usage: mergetree-client at-compares FILES")
+    eprint("usage: mergetree-client at-compares FILES | leaves FILE | endpoints LEFT RIGHT")
     2
 }
 
