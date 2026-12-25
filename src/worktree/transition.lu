@@ -227,6 +227,7 @@ pub fn transition_scanned_observed(
         false,
         scanned,
         false,
+        List[byte](),
         mut observer,
     )?
 }
@@ -235,11 +236,14 @@ pub fn transition_scanned_observed(
 /// Immediately before writing, verify the target set, HEAD, parents,
 /// attributes and the old stat of every file to be written. Fall back to
 /// the ordinary transition on a miss; never retry after it starts writing.
+/// record is the TREE record index.build_trees gave for target's entries: the
+/// new index takes it, not built again, when it holds exactly those.
 pub fn replay_transition(
     ctx: Context,
     mut value: index.Index,
     target: List[FlatEntry],
     mut pass: ReplayPass,
+    record: List[byte],
 ) -> () ! WorkErrors {
     if !replay_safe(ctx, value, target, mut pass) {
         transition(ctx, mut value, target, "merge")?
@@ -257,8 +261,10 @@ pub fn replay_transition(
         true,
         [blank],
         true,
+        record,
         mut observer,
     )?
+    pass.recorded = index.holds_record(value, record)
 }
 
 /// Validate merge safety before publishing newly synthesized blob bodies. Map
@@ -374,6 +380,7 @@ fn transition_mode_observed(
         validated,
         List[Snapshot](),
         false,
+        List[byte](),
         mut observer,
     )?
 }
@@ -422,8 +429,25 @@ fn transition_staged(
         validated,
         scanned,
         false,
+        List[byte](),
         mut observer,
     )?
+}
+
+// Whether value's entries are exactly target's, in order, each merged and
+// staged: the two then build the same trees.
+fn holds_target(value: index.Index, target: List[FlatEntry]) -> bool {
+    if value.entries.len != target.len { return false }
+    for i in 0..target.len {
+        if index.stage(value.entries[i]) != 0 ||
+            value.entries[i].extended & 0x2000 != 0 ||
+            value.entries[i].stat[6] != target[i].mode ||
+            !oid.equal(value.entries[i].id, target[i].id) ||
+            compare(value.entries[i].path, target[i].path) != 0 {
+            return false
+        }
+    }
+    true
 }
 
 fn transition_staged_observed(
@@ -436,6 +460,7 @@ fn transition_staged_observed(
     validated: bool,
     scanned: List[Snapshot],
     compact: bool,
+    record: List[byte],
     mut observer: observe.Observer,
 ) -> () ! WorkErrors {
     var error_payload = "", raised = 0
@@ -520,6 +545,11 @@ fn transition_staged_observed(
     // it: the build's assembly (every tree's bytes, its directories and
     // entries) stayed in the caller's arena until the command exited. A
     // failure inside runs again outside, where its error's message can leave.
+    // The caller may have built target's trees already.
+    if record.len > 0 && stale.len == 0 && holds_target(value, target) {
+        value.extensions = [index.Extension { signature: "TREE", data: copy record }]
+        return
+    }
     var cache = List[List[byte]]()
     region tree { cache = copy built_cache(value) }
     if cache.len != 1 {

@@ -949,7 +949,7 @@ fn merge_command_with(
     // validated the first transition's index, and a fast-forward's held
     // index.begin's parse.
     if pass.count != 0 {
-        worktree.replay_transition(ctx, mut tx.value, flat, mut pass)?
+        worktree.replay_transition(ctx, mut tx.value, flat, mut pass, assembled[0].cache)?
     } else {
         transition_released(ctx, mut tx.value, flat, scanned, true, mut work.scans)?
     }
