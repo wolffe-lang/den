@@ -121,14 +121,24 @@ fn compare(a: List[byte], b: List[byte]) -> int {
     a.len - b.len
 }
 
-fn flat_find(entries: List[worktree.FlatEntry], path: List[byte]) -> int {
+/// The work of telling which endpoint leaves differ: binary searches and path
+/// comparisons. probes/mergetree-client leaves reports both.
+pub struct LeafWork { searches: int, compares: int }
+
+fn flat_find(entries: List[worktree.FlatEntry], path: List[byte], mut work: LeafWork) -> int {
+    work.searches += 1
     var low = 0, high = entries.len
     while low < high {
         let mid = low + (high - low) / 2
+        work.compares += 1
         let order = compare(entries[mid].path, path)
         if order < 0 { low = mid + 1 } else { high = mid }
     }
-    if low < entries.len && compare(entries[low].path, path) == 0 then low else -1
+    if low < entries.len {
+        work.compares += 1
+        if compare(entries[low].path, path) == 0 { return low }
+    }
+    -1
 }
 
 /// Merge endpoints retain every path/mode/id, but unchanged paths need no
@@ -213,6 +223,17 @@ pub fn compared_leaves(
     trees: List[List[worktree.FlatEntry]],
     bodies: bool,
 ) -> List[List[diff.File]] ! worktree.WorkErrors {
+    var work = LeafWork { searches: 0, compares: 0 }
+    compared_leaves_counted(repo, trees, bodies, mut work)?
+}
+
+/// compared_leaves, its searches and path comparisons added to work.
+pub fn compared_leaves_counted(
+    repo: repository.Repo,
+    trees: List[List[worktree.FlatEntry]],
+    bodies: bool,
+    mut work: LeafWork,
+) -> List[List[diff.File]] ! worktree.WorkErrors {
     var reader = object.reader_batch(repo)
     defer object.release(mut reader)
     var result = List[List[diff.File]]()
@@ -225,7 +246,7 @@ pub fn compared_leaves(
         for entry in tree {
             var changed = false
             for other in trees {
-                let at = flat_find(other, entry.path)
+                let at = flat_find(other, entry.path, mut work)
                 if at < 0 || other[at].mode != entry.mode || !oid.equal(other[at].id, entry.id) {
                     changed = true
                     break
