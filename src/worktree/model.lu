@@ -92,6 +92,10 @@ pub struct Snapshot {
     head: Head,
     index: index.Index,
     head_entries: List[FlatEntry],
+    /// head_entries are the index's own entries, taken for HEAD's because the
+    /// index's TREE extension names HEAD's tree. The extension may be wrong, so
+    /// nothing is written over on its word alone (tree_holds).
+    assumed: bool,
     files: List[FileState],
     directories: List[List[byte]],
     rows: List[StatusRow],

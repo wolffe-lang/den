@@ -99,6 +99,7 @@ pub fn transition_view(snapshot: Snapshot) -> Snapshot {
             extensions: List[index.Extension](),
         },
         head_entries: copy snapshot.head_entries,
+        assumed: snapshot.assumed,
         files: copy snapshot.files,
         directories: List[List[byte]](),
         rows: copy snapshot.rows,
@@ -325,7 +326,9 @@ fn transition_mode_observed(
 // checks only); 1: mixed, next whole, its previous cache tree invalidated
 // where the entries changed; 2: switch, merge or hard, next's entries in path
 // order, its cache tree built after the region, and stale the kept staged
-// paths whose trees that build leaves invalid.
+// paths whose trees that build leaves invalid; 3: nothing was written, because
+// the scan took the index's entries for HEAD's and one of them is not
+// (prepare_read decides again from HEAD's tree).
 struct Prepared {
     kind: int,
     next: index.Index,
@@ -536,6 +539,12 @@ fn prepare_into_observed(
             compact,
             mut observer,
         )?
+        if prepared.kind == 3 {
+            (mut out).push(
+                prepare_read(ctx, value, target, mode, dry, supplied, validated, mut observer)?,
+            )
+            return
+        }
         (mut out).push(prepared)
         return
     }
@@ -564,6 +573,12 @@ fn prepare_into_observed(
             false,
             mut observer,
         )?
+        if prepared.kind == 3 {
+            (mut out).push(
+                prepare_read(ctx, value, target, mode, dry, supplied, validated, mut observer)?,
+            )
+            return
+        }
         (mut out).push(prepared)
         return
     }
@@ -578,7 +593,113 @@ fn prepare_into_observed(
         from_index,
         mut observer,
     )?
+    if prepared.kind == 3 {
+        (mut out).push(
+            prepare_read(ctx, value, target, mode, dry, supplied, validated, mut observer)?,
+        )
+        return
+    }
     (mut out).push(prepared)
+}
+
+// A preparation for an index whose TREE extension is false: a new scan, with
+// HEAD's entries read from its tree. The extension names HEAD's tree over an
+// entry HEAD does not have, so another program wrote it.
+fn prepare_read(
+    ctx: Context,
+    value: index.Index,
+    target: List[FlatEntry],
+    mode: str,
+    dry: bool,
+    supplied: Map[str, List[byte]],
+    validated: bool,
+    mut observer: observe.Observer,
+) -> Prepared ! WorkErrors {
+    var snapshot = scan_index_held(ctx, value, validated)?
+    if snapshot.head.commits.len != 1 { return Fatal("HEAD changed during the command") }
+    snapshot.head_entries = flatten_tree(ctx.repo, snapshot.head.commits[0])?
+    snapshot.assumed = false
+    prepare_observed(ctx, value, target, mode, dry, supplied, snapshot, false, mut observer)?
+}
+
+// Whether HEAD's tree, the root value's TREE extension names, holds the entries
+// the scan took from the index at these positions, and nothing at the target's
+// positions absent. Both lists are in path order. A tree that cannot be read
+// answers false: the reading that follows reports it.
+fn base_holds(
+    reader: object.Reader,
+    value: index.Index,
+    indexed: List[FlatEntry],
+    present: List[int],
+    target: List[FlatEntry],
+    absent: List[int],
+) -> bool ! WorkErrors {
+    if present.len == 0 && absent.len == 0 { return true }
+    let root = index.parsed_root(value)?
+    if root.len != 1 { return false }
+    var holds = false
+    region reading {
+        var wanted = List[FlatEntry](), added = List[FlatEntry](), reads = 0
+        for i in present { (mut wanted).push(copy indexed[i]) }
+        for i in absent { (mut added).push(nothing_at(target[i].path)) }
+        holds = tree_holds(reader, root[0], wanted, mut reads) else false
+        if holds { holds = tree_holds(reader, root[0], added, mut reads) else false }
+    }
+    holds
+}
+
+// tree_holds' question for a path that should have no entry.
+fn nothing_at(path: List[byte]) -> FlatEntry {
+    FlatEntry { path: copy path, mode: 0, id: oid.Oid { algorithm: "", bytes: List[byte]() } }
+}
+
+/// Whether HEAD's tree holds what target would replace in value. false only
+/// when value's TREE extension names HEAD's tree and an entry that target
+/// changes, adds or removes is not as HEAD has it: something is staged that a
+/// scan of value does not show. A cherry-pick or a revert asks before it
+/// writes, since its commit is made from the index.
+pub fn staged_shown(
+    ctx: Context,
+    value: index.Index,
+    target: List[FlatEntry],
+) -> bool ! WorkErrors {
+    let current = head(ctx)?
+    if current.commits.len != 1 { return true }
+    let root = index.parsed_root(value)?
+    if root.len != 1 || !oid.equal(root[0], tree_id(ctx.repo, current.commits[0])?) { return true }
+    var reader = object.reader_batch(ctx.repo)
+    defer object.release(mut reader)
+    var holds = false
+    region reading {
+        var wanted = List[FlatEntry](), at = 0, next = 0, reads = 0
+        while at < value.entries.len || next < target.len {
+            let order = if at == value.entries.len {
+                1
+            } else if next == target.len {
+                -1
+            } else {
+                compare(value.entries[at].path, target[next].path)
+            }
+            if order > 0 {
+                (mut wanted).push(nothing_at(target[next].path))
+                next += 1
+                continue
+            }
+            if order < 0 ||
+                value.entries[at].stat[6] != target[next].mode ||
+                !oid.equal(value.entries[at].id, target[next].id) {
+                (mut wanted).push(FlatEntry {
+                    path: copy value.entries[at].path,
+                    mode: value.entries[at].stat[6],
+                    id: copy value.entries[at].id,
+                })
+            }
+            at += 1
+            if order == 0 { next += 1 }
+        }
+        holds = tree_holds(reader, root[0], wanted, mut reads) else false
+    }
+    holds
 }
 
 // Only this preparation can use the proof, never a later pass. The scan
@@ -728,13 +849,20 @@ fn prepare_observed(
     // path decided once.
     var lost = List[List[byte]](), expendable = List[List[byte]]()
     var seen = Map[str, bool]()
+    // Where a write rests on the scan's word that the index's entries are
+    // HEAD's: positions in indexed, and in target for a path HEAD should lack.
+    var present = List[int](), absent = List[int]()
     var position = -1
     for path in paths {
         position += 1
         if from_index {
             // No new or missing paths, obstructions or local edits. Both
             // keep predicates below reduce to the same comparison.
-            if same_flat(indexed, position, target, position) { keep[text(path)?] = true }
+            if same_flat(indexed, position, target, position) {
+                keep[text(path)?] = true
+            } else if snapshot.assumed {
+                (mut present).push(position)
+            }
             continue
         }
         let old = if aligned then position else flat_at(snapshot.head_entries, path)
@@ -779,6 +907,9 @@ fn prepare_observed(
                 same_flat(indexed, at, target, next) {
                 keep[text(path)?] = true
                 continue
+            }
+            if snapshot.assumed {
+                if at >= 0 { (mut present).push(at) } else { (mut absent).push(next) }
             }
             // A tracked path the target writes, with something else where it
             // or a directory it needs was: a local change, as Git lists it.
@@ -885,6 +1016,17 @@ fn prepare_observed(
             if !same_flat(indexed, at, snapshot.head_entries, old) || !clean {
                 (mut dirty).push(copy path)
             }
+        }
+    }
+    if !base_holds(reader, value, indexed, present, target, absent)? {
+        return Prepared {
+            kind: 3,
+            next: index.Index {
+                version: value.version,
+                entries: List[index.Entry](),
+                extensions: List[index.Extension](),
+            },
+            stale: List[List[byte]](),
         }
     }
     if dirty.len > 0 || untracked.len > 0 || lost.len > 0 {

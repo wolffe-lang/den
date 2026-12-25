@@ -340,7 +340,9 @@ pub fn head_tree(
 /// HEAD's flattened tree for status (value straight from read_index). When the index's valid cache-tree root
 /// names HEAD's own tree, HEAD holds exactly the index's entries, so no tree
 /// object is read; otherwise the full walk. copied says which: true when the
-/// answer is the index's entries, copied in order.
+/// answer is the index's entries, copied in order. The root is taken on trust:
+/// a caller that writes over a file because its entry is HEAD's checks that
+/// entry first (Snapshot's assumed, tree_holds).
 pub fn head_flat(
     ctx: Context,
     value: index.Index,
@@ -1579,6 +1581,7 @@ pub fn scan_index_held(ctx: Context, value: index.Index, validated: bool) -> Sna
         head: current_head,
         index: copy value,
         head_entries: entries,
+        assumed: copied,
         files: walked.files,
         directories: walked.directories,
         rows: rows,
@@ -1839,6 +1842,7 @@ fn scan_for_commit(
         head: current_head,
         index: copy value,
         head_entries: entries,
+        assumed: false,
         files: walked.files,
         directories: walked.directories,
         rows: rows,
@@ -2001,6 +2005,7 @@ fn scan_commit_mode(
                     head: copy found[0].head,
                     index: copy found[0].index,
                     head_entries: copy found[0].head_entries,
+                    assumed: found[0].assumed,
                     files: files,
                     directories: copy found[0].directories,
                     rows: copy found[0].rows,
@@ -2143,6 +2148,7 @@ pub fn scan_status_ignoring_observed(
         head: current_head,
         index: value,
         head_entries: entries,
+        assumed: same,
         files: walked.files,
         directories: walked.directories,
         rows: rows,
