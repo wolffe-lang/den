@@ -319,6 +319,13 @@ scan the side (276 million for this merge). `index-trees-root` and
 `mergetree-at-plan` check that the faster search builds the same trees and the
 same plan.
 
+Before it plans, a merge, cherry-pick or revert finds which files differ between
+the trees it compares. Those lists are in path order, so den follows them side
+by side, at about three path comparisons an entry; it used to search each list
+for each entry, about 43 comparisons for three trees of 10,500 files.
+`tools/mergetree-leaves-test.py` bounds that work and pins the result for lists
+that are out of order or repeat a path, which are still searched.
+
 When comparing two trees for a fast-forward, den reads an unchanged top-level
 subtree once. It reuses the first walk's entries only if the directory has the
 same name and object id. `tools/pull-ff-tree-test.py` checks a 12,000-file

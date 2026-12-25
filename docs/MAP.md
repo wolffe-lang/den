@@ -1809,7 +1809,10 @@ immutability. Three actual-checked programs cover graph, text and REUC.
 `mergetree.files` collects owned regular-file endpoints, capped at
 1,000,000,000 bytes per blob and 128 MiB per endpoint; `mergetree.compared`
 reads only the bodies that differ between its trees, as merge, cherry-pick and
-rebase take them. `mergetree.plan` returns files, higher stages,
+rebase take them. `mergetree.compared_leaves` finds those by following the lists
+side by side when each is in strictly increasing path order, and by a binary
+search of each list otherwise; `compared_leaves_counted` also counts both kinds
+of work (`LeafWork`). `mergetree.plan` returns files, higher stages,
 ordered diagnostics and conflict paths without publication; `Plan.supplied`
 marks the files whose bytes the content merge made, the only blobs a merge,
 cherry-pick, revert or stash apply writes.
