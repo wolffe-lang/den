@@ -867,7 +867,8 @@ fn prepare_observed(
         }
         let old = if aligned then position else flat_at(snapshot.head_entries, path)
         let next = if aligned then position else flat_at(target, path)
-        let at = if aligned then position else flat_at(indexed, path)
+        // paths starts with the index's own, in its order; none after them is in it.
+        let at = if position < indexed.len then position else -1
         let disk = if aligned then position else file_at(snapshot.files, path)
         if mode == "hard" && at < 0 && next >= 0 {
             let led = leading_way(
@@ -1189,7 +1190,7 @@ fn prepare_observed(
     observe.event(mut observer, observe.checkout(), 0, paths.len, 0)
     for path in paths {
         observe.event(mut observer, observe.checkout(), completed, paths.len, 0)
-        let at = if aligned then completed else index_at(previous.entries, path)
+        let at = if completed < previous.entries.len then completed else -1
         let next = if aligned then completed else flat_at(target, path)
         completed += 1
         if keep[text(path)?] else false {
@@ -1323,7 +1324,7 @@ fn prepare_observed(
     for path in paths {
         position += 1
         if !(keep[text(path)?] else false) { continue }
-        let at = if aligned then position else flat_at(indexed, path)
+        let at = if position < indexed.len then position else -1
         let next = if aligned then position else flat_at(target, path)
         if !same_flat(indexed, at, target, next) { (mut stale).push(copy path) }
     }
