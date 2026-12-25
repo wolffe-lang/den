@@ -658,13 +658,12 @@ fn prepare_read(
 }
 
 // Whether HEAD's tree, the root value's TREE extension names, holds the entries
-// the scan took from the index at these positions, and nothing at the target's
-// positions absent. Both lists are in path order. A tree that cannot be read
-// answers false: the reading that follows reports it.
+// the scan took from the index at the positions present, and nothing at the
+// target's positions absent. Both lists are in path order. A tree that cannot be
+// read answers false: the reading that follows reports it.
 fn base_holds(
     reader: object.Reader,
     value: index.Index,
-    indexed: List[FlatEntry],
     present: List[int],
     target: List[FlatEntry],
     absent: List[int],
@@ -674,13 +673,47 @@ fn base_holds(
     if root.len != 1 { return false }
     var holds = false
     region reading {
-        var wanted = List[FlatEntry](), added = List[FlatEntry](), reads = 0
-        for i in present { (mut wanted).push(copy indexed[i]) }
-        for i in absent { (mut added).push(nothing_at(target[i].path)) }
-        holds = tree_holds(reader, root[0], wanted, mut reads) else false
-        if holds { holds = tree_holds(reader, root[0], added, mut reads) else false }
+        var lacking = List[List[byte]](), hashes = 0, reads = 0
+        for i in absent { (mut lacking).push(copy target[i].path) }
+        holds = index_holds(
+            reader,
+            value,
+            root[0],
+            present,
+            lacking,
+            mut hashes,
+            mut reads,
+        ) else false
     }
     holds
+}
+
+/// Whether the tree named root holds value's entries at the positions present,
+/// and nothing at the paths absent, each list in path order. The cache tree is
+/// asked first (index.record_proves): that reads no object and can only prove a
+/// yes. What it does not prove, tree_holds answers from the tree itself. hashes
+/// counts the trees hashed for the first, reads those read for the second.
+pub fn index_holds(
+    reader: object.Reader,
+    value: index.Index,
+    root: oid.Oid,
+    present: List[int],
+    absent: List[List[byte]],
+    mut hashes: int,
+    mut reads: int,
+) -> bool ! WorkErrors {
+    if index.record_proves(value, root.bytes, present, absent, mut hashes) { return true }
+    var wanted = List[FlatEntry](), lacking = List[FlatEntry]()
+    for i in present {
+        (mut wanted).push(FlatEntry {
+            path: copy value.entries[i].path,
+            mode: value.entries[i].stat[6],
+            id: copy value.entries[i].id,
+        })
+    }
+    for path in absent { (mut lacking).push(nothing_at(path)) }
+    if !tree_holds(reader, root, wanted, mut reads)? { return false }
+    tree_holds(reader, root, lacking, mut reads)?
 }
 
 // tree_holds' question for a path that should have no entry.
@@ -1071,7 +1104,7 @@ fn prepare_observed(
             }
         }
     }
-    if !base_holds(reader, value, indexed, present, target, absent)? {
+    if !base_holds(reader, value, present, target, absent)? {
         return Prepared {
             kind: 3,
             next: index.Index {
