@@ -21,6 +21,17 @@ fn commit_trees(value: index.Index) -> index.TreeAssembly ! CommitErrors {
     (mut result).pop() else { index.build_trees(value)? }
 }
 
+/// commit_trees for an index whose TREE record is known to be what its entries
+/// build: the ids alone, without the bodies a missing tree would need.
+fn recorded_commit_trees(value: index.Index) -> index.TreeAssembly ! CommitErrors {
+    var result = List[index.TreeAssembly]()
+    region reading {
+        let found = index.recorded_trees(value) else |_| { return invalid_index }
+        (mut result).push(copy found)
+    }
+    (mut result).pop() else { return invalid_index }
+}
+
 // Both walks use the same validation as a full commit scan. The first
 // needs only the two flat sides; the second needs the file observations
 // for refresh and the locked index for possible diagnostics. No file

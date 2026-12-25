@@ -143,6 +143,7 @@ fn prepare_commit_index(
     install_now: bool,
     original: index.Index,
     racy: List[int],
+    recorded: bool,
 ) -> () ! CommitErrors {
     // Each staged object is only checked to exist, as Git checks it (contract
     // 23): its body is not read, so neither its bytes nor its type are judged
@@ -167,6 +168,15 @@ fn prepare_commit_index(
     for tree in trees.objects { (mut ids).push(copy tree.id) }
     let trusted = index.cached_trees(tx.value) else |_| List[oid.Oid]()
     let stored = object.stored_secured(mut reader, ids, trusted)?
+    if recorded {
+        // Ids from a record cannot write a tree that has gone: build them all.
+        for found in stored {
+            if found { continue }
+            let built = commit_trees(tx.value)?
+            prepare_commit_index(ctx, mut tx, built, fail, install_now, original, racy, false)?
+            return
+        }
+    }
     for i in 0..trees.objects.len {
         if stored[i] { continue }
         let data = owned(trees.objects[i].data)
