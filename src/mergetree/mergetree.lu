@@ -141,6 +141,50 @@ fn flat_find(entries: List[worktree.FlatEntry], path: List[byte], mut work: Leaf
     -1
 }
 
+// Whether every list is in strictly increasing path order, so that a path has
+// at most one position in each.
+fn leaves_ordered(trees: List[List[worktree.FlatEntry]], mut work: LeafWork) -> bool {
+    for tree in trees {
+        for i in 1..tree.len {
+            work.compares += 1
+            if compare(tree[i - 1].path, tree[i].path) >= 0 { return false }
+        }
+    }
+    true
+}
+
+// Whether some other list lacks entry, which is the next one of list own, or
+// holds its path with another mode or id. next is each list's first position not
+// before the entries asked so far: ordered lists are followed once, not searched.
+fn leaf_differs(
+    trees: List[List[worktree.FlatEntry]],
+    own: int,
+    entry: worktree.FlatEntry,
+    mut next: List[int],
+    mut work: LeafWork,
+) -> bool {
+    for j in 0..trees.len {
+        if j == own { continue }
+        var at = next[j], found = false
+        while at < trees[j].len {
+            work.compares += 1
+            let order = compare(trees[j][at].path, entry.path)
+            if order > 0 { break }
+            at += 1
+            if order == 0 {
+                found = true
+                break
+            }
+        }
+        next[j] = at
+        if !found { return true }
+        if trees[j][at - 1].mode != entry.mode || !oid.equal(trees[j][at - 1].id, entry.id) {
+            return true
+        }
+    }
+    false
+}
+
 /// Merge endpoints retain every path/mode/id, but unchanged paths need no
 /// body. The planner compares ids before bytes; rename candidates and changed
 /// paths have their full bodies. A single reader serves every endpoint.
@@ -241,15 +285,26 @@ pub fn compared_leaves_counted(
     // 1 Unsupported, 2 Pathspec, 3 Fatal, 4 Failure) and raised once the region
     // is freed.
     var error_payload = "", raised = 0
+    // A list out of order, or with a path twice, keeps the search and its answer.
+    let follow = leaves_ordered(trees, mut work)
+    var own = 0
     for tree in trees {
         var files = List[diff.File](), total = 0
+        var next = List[int]()
+        for i in 0..trees.len { (mut next).push(0) }
         for entry in tree {
             var changed = false
-            for other in trees {
-                let at = flat_find(other, entry.path, mut work)
-                if at < 0 || other[at].mode != entry.mode || !oid.equal(other[at].id, entry.id) {
-                    changed = true
-                    break
+            if follow {
+                changed = leaf_differs(trees, own, entry, mut next, mut work)
+            } else {
+                for other in trees {
+                    let at = flat_find(other, entry.path, mut work)
+                    if at < 0 ||
+                        other[at].mode != entry.mode ||
+                        !oid.equal(other[at].id, entry.id) {
+                        changed = true
+                        break
+                    }
                 }
             }
             if !blob_mode(entry.mode) && entry.mode != 0o160000 {
@@ -315,6 +370,7 @@ pub fn compared_leaves_counted(
         }
         if raised == 1 { return Unsupported(error_payload) }
         (mut result).push(files)
+        own += 1
     }
     result
 }
