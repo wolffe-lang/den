@@ -1,0 +1,78 @@
+{
+  "name": "hidden-staged-edit",
+  "issue": "den#465",
+  "reason": "An index whose cache tree names HEAD's trees over an entry with a staged change. No den or Git command is known to write one. den's cherry-pick and revert make their commit from the index, which would take the hidden change with it, so both refuse wherever the change is; Git completes them when it is in a file they do not touch, and keeps it staged. A merge that must refuse keeps the change; Git's loses it. Merge and switch are otherwise as Git's.",
+  "reproducer": "tools/env python3 -I tools/hidden-edit-test.py --make DIR   (makes DIR, a repository in this state with d1/b staged; then run cherry-pick side, or revert --no-edit HEAD, in it)",
+  "rows": {
+    "hidden-pick-elsewhere": {
+      "git": {
+        "status": 0,
+        "stderr": "",
+        "moved": true,
+        "edit": "kept"
+      },
+      "den": {
+        "status": 128,
+        "stderr": "error: the index holds staged changes that its cache tree hid; cherry-pick would have committed or overwritten them.\nhint: The cache tree was wrong and den has dropped it, so status now lists those changes.\nhint: Commit or stash them, then run the cherry-pick again.\nfatal: cherry-pick failed\n",
+        "moved": false,
+        "edit": "kept"
+      }
+    },
+    "hidden-pick-same-file": {
+      "git": {
+        "status": 128,
+        "stderr": "error: Your local changes to the following files would be overwritten by merge:\n\td0/a\nPlease commit your changes or stash them before you merge.\nAborting\nfatal: cherry-pick failed\n",
+        "moved": false,
+        "edit": "kept"
+      },
+      "den": {
+        "status": 128,
+        "stderr": "error: the index holds staged changes that its cache tree hid; cherry-pick would have committed or overwritten them.\nhint: The cache tree was wrong and den has dropped it, so status now lists those changes.\nhint: Commit or stash them, then run the cherry-pick again.\nfatal: cherry-pick failed\n",
+        "moved": false,
+        "edit": "kept"
+      }
+    },
+    "hidden-revert-elsewhere": {
+      "git": {
+        "status": 0,
+        "stderr": "",
+        "moved": true,
+        "edit": "kept"
+      },
+      "den": {
+        "status": 128,
+        "stderr": "error: the index holds staged changes that its cache tree hid; revert would have committed or overwritten them.\nhint: The cache tree was wrong and den has dropped it, so status now lists those changes.\nhint: Commit or stash them, then run the revert again.\nfatal: revert failed\n",
+        "moved": false,
+        "edit": "kept"
+      }
+    },
+    "hidden-revert-same-file": {
+      "git": {
+        "status": 128,
+        "stderr": "error: Your local changes to the following files would be overwritten by merge:\n\td2/s2/f2\nPlease commit your changes or stash them before you merge.\nAborting\nfatal: revert failed\n",
+        "moved": false,
+        "edit": "kept"
+      },
+      "den": {
+        "status": 128,
+        "stderr": "error: the index holds staged changes that its cache tree hid; revert would have committed or overwritten them.\nhint: The cache tree was wrong and den has dropped it, so status now lists those changes.\nhint: Commit or stash them, then run the revert again.\nfatal: revert failed\n",
+        "moved": false,
+        "edit": "kept"
+      }
+    },
+    "hidden-merge-same-file": {
+      "git": {
+        "status": 2,
+        "stderr": "error: Your local changes to the following files would be overwritten by merge:\n\td0/a\nPlease commit your changes or stash them before you merge.\nAborting\nMerge with strategy ort failed.\n",
+        "moved": false,
+        "edit": "lost"
+      },
+      "den": {
+        "status": 2,
+        "stderr": "error: Your local changes to the following files would be overwritten by merge:\n\td0/a\nPlease commit your changes or stash them before you merge.\nAborting\nMerge with strategy ort failed.\n",
+        "moved": false,
+        "edit": "kept"
+      }
+    }
+  }
+}
