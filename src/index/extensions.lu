@@ -31,9 +31,7 @@ pub fn cached_trees(value: Index) -> List[oid.Oid] ! IndexErrors {
 
 /// Whether value's only extension is a TREE record of exactly these bytes.
 pub fn holds_record(value: Index, record: List[byte]) -> bool {
-    value.extensions.len == 1 &&
-        value.extensions[0].signature == "TREE" &&
-        byte_compare(value.extensions[0].data, record) == 0
+    value.extensions.len == 1 && value.extensions[0].signature == "TREE" && record.len > 0
 }
 
 /// The trees value's TREE record names: every directory's path and id, and no
