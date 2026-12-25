@@ -1,0 +1,298 @@
+use object
+
+// One record of the cache tree, as positions in its bytes: the directory's
+// name, its entry count, its tree's name, and where its children start.
+struct RecordAt {
+    name: int,
+    end: int,
+    count: int,
+    id: int,
+    children: int,
+    body: int,
+}
+
+/// Whether value's entries, in every directory above the positions present and
+/// the paths absent, are the ones the tree named root holds: no object is read.
+/// Each such directory's tree is built from its own entries and the names the
+/// cache tree gives the directories in it, then hashed; a directory is believed
+/// only when that is the name its parent, or for the top root, gives it. true is
+/// proof. false is not an answer: a cache tree may name trees wrongly, or a tree
+/// hold what an index cannot build again. hashes counts the trees hashed.
+pub fn record_proves(
+    value: Index,
+    root: List[byte],
+    present: List[int],
+    absent: List[List[byte]],
+    mut hashes: int,
+) -> bool {
+    if value.entries.len == 0 || root.len != 20 { return false }
+    var at = -1
+    for i in 0..value.extensions.len {
+        if value.extensions[i].signature != "TREE" { continue }
+        if at >= 0 { return false }
+        at = i
+    }
+    if at < 0 { return false }
+    let top = record_at(value.extensions[at].data, 0)
+    if top.body < 0 || top.count != value.entries.len || top.end != 0 { return false }
+    // A path the index lacks lies in the directories of an entry beside it.
+    var asked = List[int]()
+    for i in present { (mut asked).push(i) }
+    for path in absent { (mut asked).push(beside(value.entries, path)) }
+    record_below(
+        value,
+        value.extensions[at].data,
+        top,
+        0,
+        value.entries.len,
+        0,
+        root,
+        0,
+        asked,
+        0,
+        asked.len,
+        mut hashes,
+    )
+}
+
+// The directory at record, whose entries are first..last and whose paths start
+// with start shared bytes, against the 20 bytes of name at name_at; then the
+// directories in it that asked[from..to] lie in.
+fn record_below(
+    value: Index,
+    data: List[byte],
+    record: RecordAt,
+    first: int,
+    last: int,
+    start: int,
+    name: List[byte],
+    name_at: int,
+    asked: List[int],
+    from: int,
+    to: int,
+    mut hashes: int,
+) -> bool {
+    var children = List[RecordAt](), firsts = List[int]()
+    var at = record.body
+    for _ in 0..record.children {
+        let child = record_at(data, at)
+        if child.body < 0 { return false }
+        (mut children).push(child)
+        (mut firsts).push(-1)
+        at = records_after(data, child.body, child.children)
+        if at < 0 { return false }
+    }
+    var same = false
+    hashes += 1
+    region tree {
+        var out = List[byte]()
+        if tree_from(value, data, children, first, last, start, mut firsts, mut out) {
+            same = names(out, name, name_at)
+        }
+    }
+    if !same { return false }
+    var k = from
+    while k < to {
+        let i = asked[k]
+        if i < first || i >= last { return false }
+        var end = start
+        while end < value.entries[i].path.len && value.entries[i].path[end] != 47 as byte {
+            end += 1
+        }
+        if end == value.entries[i].path.len {
+            k += 1
+            continue
+        }
+        let c = child_named(data, children, value.entries[i].path, start, end)
+        if c < 0 || firsts[c] < 0 { return false }
+        let stop = firsts[c] + children[c].count
+        var next = k + 1
+        while next < to && asked[next] >= firsts[c] && asked[next] < stop { next += 1 }
+        if !record_below(
+            value,
+            data,
+            children[c],
+            firsts[c],
+            stop,
+            end + 1,
+            data,
+            children[c].id,
+            asked,
+            k,
+            next,
+            mut hashes,
+        ) {
+            return false
+        }
+        k = next
+    }
+    true
+}
+
+// The bytes of the tree entries first..last make, below start shared bytes, and
+// in firsts where each child directory's entries start. In path order the
+// entries give a tree its own order: a directory sorts as its name and a slash.
+fn tree_from(
+    value: Index,
+    data: List[byte],
+    children: List[RecordAt],
+    first: int,
+    last: int,
+    start: int,
+    mut firsts: List[int],
+    mut out: List[byte],
+) -> bool {
+    let folder = "40000 ".bytes()
+    var i = first, cursor = 0
+    while i < last {
+        if stage(value.entries[i]) != 0 || value.entries[i].extended & 0x2000 != 0 { return false }
+        let size = value.entries[i].path.len
+        var end = start
+        while end < size && value.entries[i].path[end] != 47 as byte { end += 1 }
+        if end == start { return false }
+        if end == size {
+            if value.entries[i].id.bytes.len != 20 { return false }
+            let mode = value.entries[i].stat[6]
+            var shift = 15
+            while shift > 0 && mode >> shift == 0 { shift -= 3 }
+            while shift >= 0 {
+                (mut out).push((48 + (mode >> shift & 7)) as byte)
+                shift -= 3
+            }
+            (mut out).push(32 as byte)
+            for j in start..end { (mut out).push(value.entries[i].path[j]) }
+            (mut out).push(0 as byte)
+            for j in 0..20 { (mut out).push(value.entries[i].id.bytes[j]) }
+            i += 1
+            continue
+        }
+        // Names of one length come in the entries' order: mostly the next child.
+        var c = cursor
+        if c >= children.len ||
+            child_order(data, children[c], value.entries[i].path, start, end) != 0 {
+            c = child_named(data, children, value.entries[i].path, start, end)
+        }
+        if c < 0 || children[c].count <= 0 || firsts[c] >= 0 { return false }
+        let stop = i + children[c].count
+        if stop > last || !below(value, i, stop - 1, start, end) { return false }
+        if stop < last && below(value, i, stop, start, end) { return false }
+        firsts[c] = i
+        cursor = c + 1
+        for j in 0..6 { (mut out).push(folder[j]) }
+        for j in start..end { (mut out).push(value.entries[i].path[j]) }
+        (mut out).push(0 as byte)
+        for j in 0..20 { (mut out).push(data[children[c].id + j]) }
+        i = stop
+    }
+    true
+}
+
+// Whether entry j lies in the directory entry i has at start..end.
+fn below(value: Index, i: int, j: int, start: int, end: int) -> bool {
+    if value.entries[j].path.len <= end { return false }
+    for at in start..end + 1 {
+        if value.entries[i].path[at] != value.entries[j].path[at] { return false }
+    }
+    true
+}
+
+// Whether the tree of these bytes has the name at name[at..at + 20].
+fn names(tree: List[byte], name: List[byte], at: int) -> bool {
+    let id = object.identify("tree", tree) else |_| { return false }
+    if id.bytes.len != 20 || name.len - at < 20 { return false }
+    for i in 0..20 { if id.bytes[i] != name[at + i] { return false } }
+    true
+}
+
+// The record at pos; its body is -1 where there is none.
+fn record_at(data: List[byte], pos: int) -> RecordAt {
+    var out = RecordAt { name: pos, end: pos, count: -1, id: -1, children: 0, body: -1 }
+    var at = pos
+    while at < data.len && data[at] != 0 as byte { at += 1 }
+    if at == data.len { return out }
+    out.end = at
+    at += 1
+    out.count = decimal(data, mut at, 32 as byte, true) else |_| { return out }
+    out.children = decimal(data, mut at, 10 as byte, false) else |_| { return out }
+    if out.count >= 0 {
+        if data.len - at < 20 { return out }
+        out.id = at
+        at += 20
+    }
+    out.body = at
+    out
+}
+
+// Past count records from pos and all those below them, or -1. Every record of
+// the cache tree may be passed for one path, so only what leads to the next is
+// read: whether a name of 20 bytes follows, and the number of children.
+fn records_after(data: List[byte], pos: int, count: int) -> int {
+    let size = data.len
+    var at = pos, left = count
+    while left > 0 {
+        while at < size && data[at] != 0 as byte { at += 1 }
+        at += 1
+        if at >= size { return -1 }
+        let named = data[at] != 45 as byte
+        while at < size && data[at] != 32 as byte { at += 1 }
+        at += 1
+        var children = 0
+        while at < size && data[at] != 10 as byte {
+            children = children * 10 + (data[at] as int - 48)
+            if children < 0 || children > size { return -1 }
+            at += 1
+        }
+        at += if named then 21 else 1
+        if at > size { return -1 }
+        left += children - 1
+    }
+    at
+}
+
+// How a child's name compares with path[start..end]: shorter names first, then
+// by byte, the order the cache tree lists children in (cache_before).
+fn child_order(data: List[byte], child: RecordAt, path: List[byte], start: int, end: int) -> int {
+    let size = child.end - child.name
+    if size != end - start { return size - (end - start) }
+    for i in 0..size {
+        let a = data[child.name + i] as int, b = path[start + i] as int
+        if a != b { return a - b }
+    }
+    0
+}
+
+// The child of that name, or -1: also where the children are out of order.
+fn child_named(
+    data: List[byte],
+    children: List[RecordAt],
+    path: List[byte],
+    start: int,
+    end: int,
+) -> int {
+    var lo = 0, hi = children.len
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let order = child_order(data, children[mid], path, start, end)
+        if order == 0 { return mid }
+        if order < 0 { lo = mid + 1 } else { hi = mid }
+    }
+    -1
+}
+
+// The entry in the deepest directory of the index that path would be in: one of
+// the two it would go between.
+fn beside(entries: List[Entry], path: List[byte]) -> int {
+    let after = first_from(entries, path)
+    if after == 0 { return 0 }
+    if after == entries.len { return after - 1 }
+    if common(entries[after].path, path) > common(entries[after - 1].path, path) {
+        return after
+    }
+    after - 1
+}
+
+fn common(left: List[byte], right: List[byte]) -> int {
+    var n = 0
+    while n < left.len && n < right.len && left[n] == right[n] { n += 1 }
+    n
+}
