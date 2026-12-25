@@ -157,6 +157,27 @@ pub fn merge_check_scan(
     validated: bool,
 ) -> List[Snapshot] ! WorkErrors {
     let scanned = [scan_index_held(ctx, value, validated)?]
+    // A dry run leaves value alone, so it is checked where it is. A check that
+    // fails is made again on a copy, outside, where its error can leave.
+    var held = true
+    region checking {
+        var none = List[Prepared]()
+        let supplied = Map[str, List[byte]]()
+        prepare_into(
+            ctx,
+            value,
+            target,
+            "merge",
+            true,
+            supplied,
+            false,
+            scanned,
+            mut none,
+        ) else |_| {
+            held = false
+        }
+    }
+    if held { return scanned }
     var scratch = copy value
     transition_staged(
         ctx,
