@@ -138,7 +138,7 @@ fn revert_replay(
     let trusted = index.cached_trees(tx.value) else |_| List[oid.Oid]()
     var unmerged = false, changed = false
     var pass = worktree.no_replay_pass()
-    if item.parents.len <= 1 { pass = worktree.replay_pass(ctx, tx.value, head) }
+    if item.parents.len <= 1 { pass = worktree.replay_pass(ctx, tx.value, head, false) }
     if pass.count == 0 {
         replay_scanned(ctx, mut tx.value, mut unmerged, mut changed)?
     }
@@ -164,7 +164,8 @@ fn revert_replay(
     if item.parents.len == 1 { (mut ids).push(copy item.parents[0]) }
     let short = abbrev(ctx.repo, target)?,
         subject = str_from_utf8(commit.subject(item.headers.message)?)?
-    let plan = revert_planned(ctx, tx.value, ids, short, subject, mut inside)?
+    // The pass has built this same value's trees, if it found it clean.
+    let plan = revert_planned(ctx, tx.value, ids, short, subject, mut inside, pass.recorded)?
     let flat = flat_files(plan.files)
     // As a cherry-pick: nothing staged that the scan could not show may reach
     // the commit.
@@ -252,9 +253,18 @@ fn revert_plan(
     short: str,
     subject: str,
     mut inside: List[oid.Oid],
+    recorded: bool,
 ) -> mergetree.Plan ! commit.CommitErrors {
-    var reads = 0
-    let trees = mergetree.compared_indexed(ctx.repo, ids, value, true, mut reads, mut inside)?
+    var reads = 0, proven = recorded
+    let trees = mergetree.compared_indexed(
+        ctx.repo,
+        ids,
+        value,
+        true,
+        mut reads,
+        mut inside,
+        mut proven,
+    )?
     var theirs = List[diff.File]()
     if ids.len == 3 { theirs = copy trees[2] }
     mergetree.plan_with_policy(
@@ -279,12 +289,21 @@ fn revert_planned(
     short: str,
     subject: str,
     mut inside: List[oid.Oid],
+    recorded: bool,
 ) -> mergetree.Plan ! commit.CommitErrors {
     var raised = 0, error_payload = ""
     var plan = mergetree.Plan { files: [], stages: [], messages: [], conflicts: [], supplied: [] }
     region comparing {
         var found_inside = List[oid.Oid]()
-        let found = revert_plan(ctx, value, ids, short, subject, mut found_inside) else |e| {
+        let found = revert_plan(
+            ctx,
+            value,
+            ids,
+            short,
+            subject,
+            mut found_inside,
+            recorded,
+        ) else |e| {
             match e {
                 invalid_index => { return invalid_index },
                 unmerged => { return unmerged },

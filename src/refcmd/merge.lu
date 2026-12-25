@@ -672,6 +672,8 @@ fn merge_command_with(
     var inputs = List[List[diff.File]](), compare_failed = false, reads = 0, common = 0
     // The trees of HEAD, theirs and the base, as the comparison reads them.
     var inside = List[oid.Oid]()
+    // Whether the held index's TREE record is what its entries build.
+    var proven = false
     var paired = List[PairedMerge]()
     if fast && reflog != "" && !squash {
         region pair_walk {
@@ -714,6 +716,7 @@ fn merge_command_with(
                 bodies,
                 mut reads,
                 mut inside,
+                mut proven,
             ) else |_| {
                 compare_failed = true
                 List[List[diff.File]]()
@@ -723,6 +726,7 @@ fn merge_command_with(
     }
     if compare_failed {
         inside = List[oid.Oid]()
+        proven = false
         if work.observed {
             inputs = mergetree.compared_work_kept(
                 ctx.repo,
@@ -741,6 +745,7 @@ fn merge_command_with(
                 bodies,
                 mut reads,
                 mut inside,
+                mut proven,
             )?
         }
     }
@@ -764,7 +769,7 @@ fn merge_command_with(
     // from HEAD and a single metadata pass, without listing directories.
     var pass = worktree.no_replay_pass()
     if !fast && !upto && reflog == "" && label == "" {
-        pass = worktree.replay_pass(ctx, held.value, head)
+        pass = worktree.replay_pass(ctx, held.value, head, proven)
     }
     var scan_failed = false
     if !fast && !upto { work.scans += 1 }
