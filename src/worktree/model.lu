@@ -715,6 +715,107 @@ pub fn flatten_tree_indexed(
     )?
 }
 
+/// Whether the tree root holds each of wanted's entries: the same mode and
+/// object at its path, or nothing there for an entry of mode 0. wanted is in
+/// path order. Only the directories above its paths are read, each once, and
+/// reads counts them. reader is an opened one (object.reader_batch).
+pub fn tree_holds(
+    reader: object.Reader,
+    root: oid.Oid,
+    wanted: List[FlatEntry],
+    mut reads: int,
+) -> bool ! WorkErrors {
+    if wanted.len == 0 { return true }
+    holds_below(reader, root, wanted, 0, wanted.len, 0, mut reads)?
+}
+
+// tree_holds for wanted[first..last], whose paths share their first start
+// bytes, in the directory whose tree is id. Both lists are in Git's tree
+// order, a directory's name ending in '/', so one pass answers all of them.
+fn holds_below(
+    reader: object.Reader,
+    id: oid.Oid,
+    wanted: List[FlatEntry],
+    first: int,
+    last: int,
+    start: int,
+    mut reads: int,
+) -> bool ! WorkErrors {
+    reads += 1
+    let stored = object.read_loaded(reader, id, 1000000000)?
+    if stored.kind != "tree" { return invalid_tree }
+    let children = object.parse_tree(stored.data, "sha1")?
+    var at = first, child = 0
+    while at < last {
+        var end = start
+        while end < wanted[at].path.len && wanted[at].path[end] != 47 as byte { end += 1 }
+        let below = end < wanted[at].path.len
+        var stop = at + 1
+        if below {
+            while stop < last && shares(wanted[at].path, wanted[stop].path, start, end + 1) {
+                stop += 1
+            }
+        }
+        var order = -1
+        while child < children.len {
+            order = child_order(children[child], wanted[at].path, start, end, below)
+            if order >= 0 { break }
+            child += 1
+        }
+        let found = child < children.len && order == 0
+        if below && found {
+            if !holds_below(reader, children[child].id, wanted, at, stop, end + 1, mut reads)? {
+                return false
+            }
+        } else if found {
+            if wanted[at].mode != children[child].mode ||
+                !oid.equal(wanted[at].id, children[child].id) {
+                return false
+            }
+        } else {
+            for i in at..stop { if wanted[i].mode != 0 { return false } }
+        }
+        at = stop
+    }
+    true
+}
+
+// Whether two paths hold the same bytes from start to end.
+fn shares(left: List[byte], right: List[byte], start: int, end: int) -> bool {
+    if left.len < end || right.len < end { return false }
+    for i in start..end { if left[i] != right[i] { return false } }
+    true
+}
+
+// A tree entry against the name path[start..end], a directory's when below:
+// negative when the entry comes first. A directory's name counts as ending in
+// '/', any other's as ending in NUL.
+fn child_order(
+    child: object.TreeEntry,
+    path: List[byte],
+    start: int,
+    end: int,
+    below: bool,
+) -> int {
+    let size = end - start
+    var i = 0
+    while i < child.name.len && i < size {
+        let order = child.name[i] as int - path[start + i] as int
+        if order != 0 { return order }
+        i += 1
+    }
+    let left = if i < child.name.len {
+        child.name[i] as int
+    } else if child.mode == 0o40000 {
+        47
+    } else {
+        0
+    }
+    let right = if i < size { path[start + i] as int } else if below { 47 } else { 0 }
+    if left != right { return left - right }
+    child.name.len - size
+}
+
 fn flatten_tree_walk(
     repo: repository.Repo,
     id: oid.Oid,

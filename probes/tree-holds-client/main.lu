@@ -1,0 +1,68 @@
+// Independent API client for worktree.tree_holds: whether a commit's tree holds
+// a list of entries, and the tree objects that takes, for
+// tools/tree-holds-test.py.
+use object
+use oid
+use repository
+use worktree
+
+fn nibble(b: byte) -> int {
+    let n = b as int
+    if n >= 48 && n <= 57 { return n - 48 }
+    if n >= 97 && n <= 102 { return n - 87 }
+    -1
+}
+
+// FILE holds questions about the tree ROOT of the repository here: a line "ask"
+// starts one, "MODE ID HEXPATH" adds an entry in path order, and mode 0 with
+// "-" for the id asks that nothing be there. One line answers each question.
+fn answer(root: str, file: str) -> () ! worktree.WorkErrors {
+    let ctx = worktree.discover(".")?
+    let text = str_from_utf8(repository.read_bytes(file, 67108864)?)?
+    var asked = List[List[worktree.FlatEntry]]()
+    for line in text.lines() {
+        if line == "ask" {
+            (mut asked).push(List[worktree.FlatEntry]())
+            continue
+        }
+        let parts = line.split(" ")
+        if parts.len != 3 || asked.len == 0 { return Unsupported("question line") }
+        let mode = parts[0].to_int() else |_| { return Unsupported("question mode") }
+        let digits = parts[2].bytes()
+        var path = List[byte](), i = 0
+        while i + 1 < digits.len {
+            let high = nibble(digits[i]), low = nibble(digits[i + 1])
+            if high < 0 || low < 0 { return Unsupported("question path") }
+            (mut path).push((high * 16 + low) as byte)
+            i += 2
+        }
+        let id = if parts[1] == "-" {
+            oid.Oid { algorithm: "", bytes: List[byte]() }
+        } else {
+            oid.parse("sha1", parts[1])?
+        }
+        let last = asked.len - 1
+        (mut asked[last]).push(worktree.FlatEntry { path: path, mode: mode, id: id })
+    }
+    var reader = object.reader_batch(ctx.repo)
+    defer object.release(mut reader)
+    let id = oid.parse("sha1", root)?
+    for wanted in asked {
+        var reads = 0
+        let holds = worktree.tree_holds(reader, id, wanted, mut reads)?
+        print("holds={holds} reads={reads}")
+    }
+}
+
+fn main() -> int {
+    let args = env_args()
+    if args.len != 2 {
+        eprint("usage: tree-holds-client ROOT FILE")
+        return 2
+    }
+    answer(args[0], args[1]) else |error| {
+        eprint("refused: {error}")
+        return 1
+    }
+    0
+}
