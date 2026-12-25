@@ -9,13 +9,13 @@ by the extension of the index before it, with a new checksum.
 
   hidden-*-elsewhere  the edit is in a file the command does not touch
   hidden-*-same-file  the edit is in the file the command changes
-  In all eight the edit is still staged, still in the file on disk and in no
+  In all twelve the edit is still staged, still in the file on disk and in no
   commit afterwards, and no lock is left. The exit, the message and HEAD's tree
   are the pinned Git's, but for the rows of tests/review/hidden-edit.json, which
-  binds both tools' results: den refuses every such cherry-pick and revert, and
-  Git loses the edit in merge-same-file. After den's refusal of a cherry-pick or
-  a revert, status lists the edit, and once it is stashed the command succeeds,
-  as the message says.
+  binds both tools' results: den refuses every such cherry-pick, revert and
+  rebase, a rebase before it starts, and Git loses the edit in merge-same-file.
+  After den's refusal of one of these three, status lists the edit, and once it
+  is stashed the command succeeds, as the message says.
   honest-*            the same edits with the cache tree `git add` leaves: Git's exit,
                       output, HEAD tree, index entries and files. A merge is the
                       exception: den refuses any staged edit there by a message of its own.
@@ -35,6 +35,8 @@ COMMANDS = {
     'revert': (['revert', '--no-edit', 'HEAD'], 'd2/s2/f2'),
     'merge': (['merge', '--no-edit', 'side'], 'd0/a'),
     'switch': (['switch', 'side'], 'd0/a'),
+    'rebase': (['rebase', 'side'], 'd0/a'),
+    'rm': (['rm', '-q', 'd0/b'], 'd0/b'),
 }
 EDIT = b'staged!\n'
 BLOB = hashlib.sha1(b'blob %d\0' % len(EDIT) + EDIT).hexdigest()
@@ -152,7 +154,7 @@ def main():
                     want = REVIEW[label]['den']
                 right = ours == want and (tree == reached or ours['moved'] != theirs['moved'])
                 right = right and not (repo / '.git/index.lock').exists()
-                if name in ('pick', 'revert') and right:
+                if name in ('pick', 'revert', 'rebase') and right:
                     shown = run(repo, 'diff', '--cached', '--name-only').decode().split() == [edited]
                     stash = subprocess.run([den, 'stash'], cwd=repo, capture_output=True, timeout=60)
                     again = subprocess.run([den, *words], cwd=repo, capture_output=True, timeout=60)
