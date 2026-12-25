@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Release archives carry third-party notices
+
+- Release archives carry `THIRD-PARTY-NOTICES`: the licences of the code every program built with wolf contains.
+
 ### den syncs only packs by default; core.fsync turns ordered syncing on
 
 - den no longer syncs objects, the index, refs, reflogs or its configuration by
