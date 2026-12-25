@@ -20,6 +20,9 @@ by the extension of the index before it, with a new checksum.
                       output, HEAD tree, index entries and files. A merge is the
                       exception: den refuses any staged edit there by a message of its own.
   clean-*             nothing staged: Git's result again.
+  name-*              nothing staged, and the cache tree gives d1, which no command
+                      touches, the name of another tree: the cache tree proves nothing
+                      then, HEAD's own trees do, and the result is that of clean-*.
 
 --make DIR leaves a repository with d1/b staged and hidden in DIR, and runs nothing.
 """
@@ -159,7 +162,9 @@ def main():
                 report(label, right, f'exit={ours["status"]} edit={ours["edit"]} moved={ours["moved"]} {detail} {ours["stderr"][:120]!r}')
 
         def result(tool, words, edited):
-            repo = prepare(edited, False)
+            return finish(prepare(edited, False), tool, words)
+
+        def finish(repo, tool, words):
             got = subprocess.run([tool, *words], cwd=repo, capture_output=True, timeout=60)
             return dict(exit=got.returncode, stdout=got.stdout, stderr=got.stderr, head=named(repo, 'HEAD'),
                         tree=named(repo, 'HEAD^{tree}'), index=run(repo, 'ls-files', '-s'),
@@ -177,6 +182,17 @@ def main():
                     differs = [key for key in want if want[key] != got[key]]
                     label = f'{kind}-{name}' + ('' if kind == 'clean' else '-' + place)
                     report(label, not differs, f'exit={got["exit"]} differs={differs} {got["stderr"][:80]!r}')
+        for name, (words, _) in COMMANDS.items():
+            want = result(den, words, '')
+            repo = prepare('', False)
+            raw = (repo / '.git/index').read_bytes()
+            right, other = (bytes.fromhex(named(repo, f'HEAD:{folder}')) for folder in ('d1', 'd0'))
+            assert raw[entries_end(raw):].count(right) == 1
+            body = raw[:entries_end(raw)] + raw[entries_end(raw):-20].replace(right, other)
+            (repo / '.git/index').write_bytes(body + hashlib.sha1(body).digest())
+            got = finish(repo, den, words)
+            differs = [key for key in want if want[key] != got[key]]
+            report(f'name-{name}', not differs and want['exit'] == 0, f'exit={got["exit"]} differs={differs} {got["stderr"][:80]!r}')
     print(f'hidden-edit: {count} rows, {len(failed)} failures {failed}; zero skips')
     return int(bool(failed))
 
