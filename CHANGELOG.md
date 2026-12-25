@@ -10,10 +10,12 @@
   to write such an index; another program that changes entries and copies the
   extension could.
 - Before a merge or a switch replaces a path because the index calls it
-  unchanged, den now looks that path up in HEAD's tree. When HEAD differs, den
-  reads HEAD's tree whole and decides again: the change stays staged, or the
-  command refuses and names the file. Only the directories above the replaced
-  paths are read.
+  unchanged, den now proves it: it builds the trees of the directories above
+  that path from the index and compares their hashes with the names the cache
+  tree gives, up to HEAD's tree. That reads no object. What it cannot prove, den
+  looks up in HEAD's trees. When HEAD differs, den reads HEAD's tree whole and
+  decides again: the change stays staged, or the command refuses and names the
+  file.
 - `cherry-pick` and `revert` refuse, say why, and drop the false extension, so
   `status` then lists the change. Git completes both where the change is in
   another file; den's commit would have included it. The difference is recorded
