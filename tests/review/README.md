@@ -16,5 +16,10 @@ cannot consume a review. No regexes, PID wildcards, ignored index fields or
 blanket excluded paths are supported. A later need for a typed exception is
 a reviewed API change with its own planted proof, not an untracked filter.
 
+`hidden-edit.json` holds den#465's differences: what den and Git do with a staged
+change that the index's cache tree hides. It binds each command's exit, stderr,
+whether HEAD moved and what became of the change, for both tools, and names a
+reproducer. `tools/hidden-edit-test.py` reads its expectations from it.
+
 The README's counts must be updated when a reviewed row joins or retires.
 Use `tools/oracle --strict` to make all not-yet rows fail as well.

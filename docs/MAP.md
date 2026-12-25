@@ -1267,10 +1267,14 @@ so metacharacters in an operand do not become wildcard selections.
 
 `FlatEntry {path, mode, id}`, `FileState {path, mode, id, data, stat, kind}`,
 `StatusRow {path, original_path, x, y, ignored, untracked}` and
-`Snapshot {context, head, index, head_entries, files, directories, rows,
-walk_lookups, row_lookups, merge_counts, sort_counts}` own their data (`Lookups
+`Snapshot {context, head, index, head_entries, assumed, files, directories,
+rows, walk_lookups, row_lookups, merge_counts, sort_counts}` own their data (`Lookups
 {calls, compares}`: a status scan's counts, `no_lookups()` elsewhere). File content and symlink target bytes are distinct; no followed
-referent is used as link metadata. `Head` represents unborn/attached/detached
+referent is used as link metadata. `assumed` says that `head_entries` are the
+index's own, taken for HEAD's because the index's TREE extension names HEAD's
+tree. The extension can be false: `tree_holds` asks HEAD's tree about the paths
+a transition would replace, and `staged_shown` asks before a cherry-pick or a
+revert. `Head` represents unborn/attached/detached
 state and optional checkout-origin data without writing HEAD.
 
 Key operations, with error aliases defined alongside their declarations:

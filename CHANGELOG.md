@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### A staged edit the index's cache tree hides is no longer overwritten
+
+- An index whose cache tree (its `TREE` extension) names HEAD's trees over an
+  entry with a staged change made `merge`, `cherry-pick`, `revert` and `switch`
+  replace that change with no message (den#465). No den or Git command is known
+  to write such an index; another program that changes entries and copies the
+  extension could.
+- Before a merge or a switch replaces a path because the index calls it
+  unchanged, den now looks that path up in HEAD's tree. When HEAD differs, den
+  reads HEAD's tree whole and decides again: the change stays staged, or the
+  command refuses and names the file. Only the directories above the replaced
+  paths are read.
+- `cherry-pick` and `revert` refuse, say why, and drop the false extension, so
+  `status` then lists the change. Git completes both where the change is in
+  another file; den's commit would have included it. The difference is recorded
+  in `tests/review/hidden-edit.json`.
+
 ### Release archives carry third-party notices
 
 - Release archives carry `THIRD-PARTY-NOTICES`: the licences of the code every program built with wolf contains.
