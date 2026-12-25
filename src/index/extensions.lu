@@ -29,6 +29,36 @@ pub fn cached_trees(value: Index) -> List[oid.Oid] ! IndexErrors {
     out
 }
 
+/// Whether value's only extension is a TREE record of exactly these bytes.
+pub fn holds_record(value: Index, record: List[byte]) -> bool {
+    value.extensions.len == 1 &&
+        value.extensions[0].signature == "TREE" &&
+        byte_compare(value.extensions[0].data, record) == 0
+}
+
+/// The trees value's TREE record names: every directory's path and id, and no
+/// bodies. A record only claims to describe the entries beside it, so this is
+/// for one that build_trees has given for these very entries in this command.
+/// An invalidated record names no tree and is refused.
+pub fn recorded_trees(value: Index) -> TreeAssembly ! IndexErrors {
+    if value.extensions.len != 1 || value.extensions[0].signature != "TREE" { return invalid_index }
+    var objects = List[TreeObject]()
+    for node in parse_cache(value.extensions[0].data)? {
+        if node.count < 0 { return invalid_index }
+        (mut objects).push(TreeObject {
+            path: copy node.path,
+            id: oid.from_bytes("sha1", node.id)?,
+            data: List[byte](),
+        })
+    }
+    if objects.len == 0 { return invalid_index }
+    TreeAssembly {
+        root: copy objects[0].id,
+        objects: objects,
+        cache: copy value.extensions[0].data,
+    }
+}
+
 /// The valid root cache-tree record's tree id, when there is one: the tree
 /// these entries would write. Spans are validated against the entries first,
 /// so a valid root covers every entry, all at stage zero and none intent-to-add.
