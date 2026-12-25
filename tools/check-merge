@@ -32,6 +32,9 @@ for tier in native release; do
     # comparisons bounded per lookup, and the plan checked.
     "$WOLF" build $flag --deny-warnings probes/mergetree-client/main.lu -o "target/$tier/mergetree-client"
     python3 -I tools/mergetree-at-test.py --tier "$tier"
+    # Which compared leaves differ: the searches and comparisons that takes, and
+    # the same answer for lists out of order or with a path repeated.
+    tools/env python3 -I tools/mergetree-leaves-test.py --tier "$tier"
     tools/env python3 -I tools/pull-ff-tree-test.py --tier "$tier"
     # A merging pull's repeated work, counted: its work-tree scans, merge-base
     # walks and three-way tree reads, and the pull checked against Git.
