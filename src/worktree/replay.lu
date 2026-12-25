@@ -8,7 +8,8 @@ use oid
 /// matched HEAD and the worktree. changed holds positions, never path copies.
 /// Only a direct replay commit gets installed, the exact bytes just written.
 /// recorded: the TREE record of the checked index, and after a transition of
-/// the one it made, is what its entries build.
+/// the one it made, is what its entries build. tree is then the root of the
+/// installed index's trees.
 pub struct ReplayPass {
     count: int,
     reference: str,
@@ -17,6 +18,7 @@ pub struct ReplayPass {
     changed: List[int],
     installed: List[byte],
     recorded: bool,
+    tree: List[oid.Oid],
 }
 
 /// No checked pass: the caller must use the full walk.
@@ -29,6 +31,7 @@ pub fn no_replay_pass() -> ReplayPass {
         changed: [],
         installed: [],
         recorded: false,
+        tree: [],
     }
 }
 
@@ -93,6 +96,7 @@ pub fn replay_pass(ctx: Context, value: index.Index, expected: Head, proven: boo
         changed: [],
         installed: [],
         recorded: true,
+        tree: [],
     }
 }
 

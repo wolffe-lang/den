@@ -558,7 +558,13 @@ fn pick_commit(
 ) -> int ! commit.CommitErrors {
     var args = ["commit", "--no-edit", "--cleanup=strip", "-F", "{ctx.repo.gitdir}/MERGE_MSG"]
     if allow { (mut args).push("--allow-empty") }
-    let read = index_root_released(ctx)?
+    // The file is read again whatever this command knows. Holding the bytes just
+    // installed, it is merged and its root is known; anything else is parsed.
+    let read = if pass.tree.len == 1 && index.file_holds(ctx.repo, 1000000000, pass.installed) {
+        IndexRoot { unmerged: false, root: [copy pass.tree[0]] }
+    } else {
+        index_root_released(ctx)?
+    }
     if read.unmerged && replay_unmerged(ctx, worktree.read_index(ctx)?, false)? {
         eprint(
             "error: Committing is not possible because you have unmerged files.\nhint: Fix them up in the work tree, and then use 'git add/rm <file>'\nhint: as appropriate to mark resolution and make a commit.",
@@ -686,6 +692,7 @@ fn pick_replay(
     if pass.count > 0 && plan.stages.len == 0 {
         pass.installed = tx.written
         tx.written = []
+        if pass.recorded { pass.tree = [copy assembled.root] }
         out.pass = pass
     }
     var message = str_from_utf8(item.headers.message)?
