@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Count actual work on a quiet apply in a separately compiled test copy.
 
-Only searches inside transition preparation count. Each worktree scan also
-uses binary searches; it is counted separately, not as preparation. Count the
+Only lookups inside transition preparation count: binary searches, and paths
+looked up by following a sorted list. When every list has the same paths neither
+is needed, so lists that do not line up must show the second. Each worktree scan
+also uses binary searches; it is counted separately, not as preparation. Count the
 file, HEAD and index entries actually leaving the scan region and each kept
 entry rebuilt. Mismatched files must still leave Git's complete state.
 """
@@ -51,6 +53,8 @@ def mark(destination):
            '    }\n')
     for name in ('flat_at', 'index_at', 'file_at'):
         insert('worktree/model.lu', f'fn {name}(', '    eprint("STASH-WORK search")\n')
+    for name in ('flat_from', 'file_from'):
+        insert('worktree/transition.lu', f'fn {name}(', '    eprint("STASH-WORK follow")\n')
     for file, name, label in (('worktree/scan.lu', 'scan_index_held', 'scan'),
                               ('index/index.lu', 'parse_counted', 'parse'),
                               ('index/index.lu', 'serialize_counted', 'serialize')):
@@ -79,6 +83,8 @@ def parse(stream):
         word = line[len(PREFIX):-1].decode('ascii')
         if word == 'search':
             counts[active or 'outside'] += 1
+        elif word == 'follow' and active:
+            counts[active + '_follow'] += 1
         elif word.startswith('held '):
             parts = word.split(' ')
             require(active is None and len(parts) == 5 and parts[1] in ('dry', 'real') and
@@ -200,7 +206,7 @@ def check(git, binary, directory):
         actual = run(binary)
         counts, err = parse(bytes.fromhex(actual['stderr']))
         actual['stderr'] = err.hex()
-        print('WORK', case, *(f'{k}={counts[k]}' for k in ('dry', 'real', 'scan', 'parse', 'serialize')), flush=True)
+        print('WORK', case, *(f'{k}={counts[k]}' for k in ('dry', 'real', 'dry_follow', 'real_follow', 'scan', 'parse', 'serialize')), flush=True)
         print('CARRIED', case, counts['dry_held'], counts['real_held'], 'rebuilt', counts['rebuilt'], flush=True)
         ok = (expected['status'] == 0 and not expected['stderr'] and not expected['stdout'] and
               oracle['equivalent'](expected, actual, 'index-stat-proven'))
@@ -208,17 +214,20 @@ def check(git, binary, directory):
         row(f'stash-apply-{case}-passes',
             (counts['scan'], counts['parse'], counts['serialize']) == (3, 2, 3), counts)
         if case == 'aligned':
-            row('stash-apply-dry-path-searches', counts['dry'] == 0, counts)
-            row('stash-apply-real-path-searches', counts['real'] == 3, counts)
+            row('stash-apply-dry-path-searches', counts['dry'] == counts['dry_follow'] == 0, counts)
+            row('stash-apply-real-path-searches', counts['real'] == 3 and counts['real_follow'] == 0, counts)
             row('stash-apply-dry-handoff', counts['dry_held'] == (0, 0, 0), counts)
             row('stash-apply-real-handoff', counts['real_held'] == (0, 0, 0), counts)
             row('stash-apply-kept-rebuilds', counts['rebuilt'] == 0, counts)
         else:
             # Even when all paths line up, a dirty file needs its real observation.
-            searches = (0, 6) if case == 'dirty' else (1500, 2997)
+            # Otherwise every path is looked up in the target and on disk, once to
+            # collect the paths and again for each step that uses them.
+            followed = (0, 0) if case == 'dirty' else (900, 1794)
             held = (301 if case == 'longer' else 300, 300, 300)
             rebuilt = 297 if case == 'longer' else 296
-            fallback = ((counts['dry'], counts['real']) == searches and
+            fallback = ((counts['dry'], counts['real']) == (0, 6) and
+                        (counts['dry_follow'], counts['real_follow']) == followed and
                         counts['dry_held'] == counts['real_held'] == held and counts['rebuilt'] == rebuilt)
             row(f'stash-apply-{case}-fallback', fallback, counts)
     proof = oracle['INDEX_PROOF']['proof']
