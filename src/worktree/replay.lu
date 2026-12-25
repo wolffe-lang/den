@@ -7,6 +7,8 @@ use oid
 /// A checked index held by one command. A nonzero count means all entries
 /// matched HEAD and the worktree. changed holds positions, never path copies.
 /// Only a direct replay commit gets installed, the exact bytes just written.
+/// recorded: the TREE record of the checked index, and after a transition of
+/// the one it made, is what its entries build.
 pub struct ReplayPass {
     count: int,
     reference: str,
@@ -14,11 +16,20 @@ pub struct ReplayPass {
     written: List[int],
     changed: List[int],
     installed: List[byte],
+    recorded: bool,
 }
 
 /// No checked pass: the caller must use the full walk.
 pub fn no_replay_pass() -> ReplayPass {
-    ReplayPass { count: 0, reference: "", commits: [], written: [], changed: [], installed: [] }
+    ReplayPass {
+        count: 0,
+        reference: "",
+        commits: [],
+        written: [],
+        changed: [],
+        installed: [],
+        recorded: false,
+    }
 }
 
 fn replay_policy(ctx: Context) -> bool ! WorkErrors {
@@ -33,6 +44,7 @@ fn replay_entries(
     value: index.Index,
     expected: Head,
     written: List[int],
+    proven: bool,
 ) -> bool ! WorkErrors {
     if expected.commits.len != 1 ||
         value.entries.len == 0 ||
@@ -44,9 +56,17 @@ fn replay_entries(
     // Merely trusting the cache root would let a staged entry with stale TREE
     // bytes pass. Rebuilding also proves that a reset to HEAD would not change
     // even the extension bytes or order, so a true merge can omit that reset.
-    let tree = index.build_trees(value)?
-    if !oid.equal(tree.root, tree_id(ctx.repo, expected.commits[0])?) ||
-        compare(tree.cache, value.extensions[0].data) != 0 {
+    // A command whose comparison has already rebuilt them for this value does
+    // not do it again: its record is proven, and names the root.
+    var root = List[oid.Oid]()
+    if proven {
+        root = index.parsed_root(value)?
+    } else {
+        let tree = index.build_trees(value)?
+        if !index.holds_record(value, tree.cache) { return false }
+        (mut root).push(copy tree.root)
+    }
+    if root.len != 1 || !oid.equal(root[0], tree_id(ctx.repo, expected.commits[0])?) {
         return false
     }
     var misses = List[int](), policy = false, work = refresh_work()
@@ -57,11 +77,12 @@ fn replay_entries(
 
 /// Check every parent and file once. Any unknown, dirty, racy, nonregular
 /// or policy-dependent entry leaves the full scan to decide the operation.
-pub fn replay_pass(ctx: Context, value: index.Index, expected: Head) -> ReplayPass {
+/// proven is index_trees_proven's answer for this same value, or false.
+pub fn replay_pass(ctx: Context, value: index.Index, expected: Head, proven: bool) -> ReplayPass {
     let written = index_time(ctx)
     var ready = false
     region checking {
-        ready = replay_entries(ctx, value, expected, written) else false
+        ready = replay_entries(ctx, value, expected, written, proven) else false
     }
     if !ready { return no_replay_pass() }
     ReplayPass {
@@ -71,6 +92,7 @@ pub fn replay_pass(ctx: Context, value: index.Index, expected: Head) -> ReplayPa
         written: written,
         changed: [],
         installed: [],
+        recorded: true,
     }
 }
 

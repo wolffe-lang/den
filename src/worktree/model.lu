@@ -592,17 +592,38 @@ pub fn no_index_trees() -> IndexTrees {
 
 /// The trees value's entries hash to, or no proof when value cannot give one.
 pub fn index_trees(value: index.Index) -> IndexTrees {
+    var proven = false
+    index_trees_proven(value, mut proven)
+}
+
+/// index_trees for a command that needs them more than once. proven says that
+/// an earlier build here gave value's TREE record for these very entries: the
+/// trees are then read from it. Otherwise they are built, and proven becomes
+/// whether the record is what the entries build.
+pub fn index_trees_proven(value: index.Index, mut proven: bool) -> IndexTrees {
+    let known = proven
+    proven = false
     for entry in value.entries {
         if index.stage(entry) != 0 || entry.extended & 0x2000 != 0 { return no_index_trees() }
     }
+    if known {
+        let recorded = index.recorded_trees(value) else |_| { return no_index_trees() }
+        proven = true
+        return index_table(value, recorded.objects)
+    }
     let assembly = index.build_trees(value) else |_| { return no_index_trees() }
+    proven = index.holds_record(value, assembly.cache)
+    index_table(value, assembly.objects)
+}
+
+fn index_table(value: index.Index, objects: List[index.TreeObject]) -> IndexTrees {
     var paths = List[List[byte]]()
-    for obj in assembly.objects { (mut paths).push(copy obj.path) }
+    for obj in objects { (mut paths).push(copy obj.path) }
     var out = no_index_trees()
     out.usable = true
     for i in path_order(paths) {
-        (mut out.paths).push(copy assembly.objects[i].path)
-        (mut out.ids).push(copy assembly.objects[i].id)
+        (mut out.paths).push(copy objects[i].path)
+        (mut out.ids).push(copy objects[i].id)
     }
     (mut out.entries).reserve(value.entries.len)
     for entry in value.entries {
@@ -964,25 +985,19 @@ pub fn flatten_compared_kept(
 /// directory whose tree id is the one its entries in value hash to (IndexTrees)
 /// is taken from value unread, and its trees are kept as if read. Directories
 /// identical in every endpoint and in the index (most of a merge's trees) are
-/// never read; the lists are the ones the reads would give.
+/// never read; the lists are the ones the reads would give. proven is
+/// index_trees_proven's.
 pub fn flatten_compared_indexed(
     repo: repository.Repo,
     ids: List[oid.Oid],
     value: index.Index,
     mut reads: int,
     mut kept: List[oid.Oid],
+    mut proven: bool,
 ) -> List[List[FlatEntry]] ! WorkErrors {
     var common = 0
-    flatten_compared_walk(
-        repo,
-        ids,
-        mut reads,
-        false,
-        mut common,
-        true,
-        mut kept,
-        index_trees(value),
-    )?
+    let proof = index_trees_proven(value, mut proven)
+    flatten_compared_walk(repo, ids, mut reads, false, mut common, true, mut kept, proof)?
 }
 
 fn flatten_compared_walk(
