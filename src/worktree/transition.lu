@@ -6,6 +6,41 @@ use object
 use observe
 use oid
 
+// flat_at and file_at for paths asked in increasing order: from is where the
+// last answer left off, so one pass over the list serves every question.
+fn flat_from(entries: List[FlatEntry], path: List[byte], mut from: int) -> int {
+    while from < entries.len {
+        let order = compare(entries[from].path, path)
+        if order == 0 { return from }
+        if order > 0 { return -1 }
+        from += 1
+    }
+    -1
+}
+
+// Whether entries are in increasing path order, each path once. A caller's
+// target is; flat_from would answer otherwise than flat_at if it were not.
+fn increasing(entries: List[FlatEntry]) -> bool {
+    for i in 1..entries.len {
+        if compare(entries[i - 1].path, entries[i].path) >= 0 { return false }
+    }
+    true
+}
+
+fn target_from(target: List[FlatEntry], ordered: bool, path: List[byte], mut from: int) -> int {
+    if ordered then flat_from(target, path, mut from) else flat_at(target, path)
+}
+
+fn file_from(entries: List[FileState], path: List[byte], mut from: int) -> int {
+    while from < entries.len {
+        let order = compare(entries[from].path, path)
+        if order == 0 { return from }
+        if order > 0 { return -1 }
+        from += 1
+    }
+    -1
+}
+
 fn same_flat(a: List[FlatEntry], ai: int, b: List[FlatEntry], bi: int) -> bool {
     if ai < 0 || bi < 0 { return ai < 0 && bi < 0 }
     a[ai].mode == b[bi].mode && oid.equal(a[ai].id, b[bi].id)
@@ -835,9 +870,13 @@ fn prepare_observed(
     var paths = List[List[byte]]()
     for entry in indexed { (mut paths).push(copy entry.path) }
     let aligned = from_index || mode == "merge" && aligned_paths(indexed, target, snapshot)
+    let ordered = aligned || increasing(target)
     if !aligned {
+        var held = 0
         for entry in target {
-            if flat_at(indexed, entry.path) < 0 { (mut paths).push(copy entry.path) }
+            if target_from(indexed, ordered, entry.path, mut held) < 0 {
+                (mut paths).push(copy entry.path)
+            }
         }
     }
     var keep = Map[str, bool]()
@@ -852,9 +891,17 @@ fn prepare_observed(
     // Where a write rests on the scan's word that the index's entries are
     // HEAD's: positions in indexed, and in target for a path HEAD should lack.
     var present = List[int](), absent = List[int]()
+    // paths is two runs, the index's and the target's own, each in path order:
+    // the lists are followed side by side through each.
+    var base_from = 0, next_from = 0, disk_from = 0
     var position = -1
     for path in paths {
         position += 1
+        if position == indexed.len {
+            base_from = 0
+            next_from = 0
+            disk_from = 0
+        }
         if from_index {
             // No new or missing paths, obstructions or local edits. Both
             // keep predicates below reduce to the same comparison.
@@ -865,11 +912,16 @@ fn prepare_observed(
             }
             continue
         }
-        let old = if aligned then position else flat_at(snapshot.head_entries, path)
-        let next = if aligned then position else flat_at(target, path)
         // paths starts with the index's own, in its order; none after them is in it.
         let at = if position < indexed.len then position else -1
-        let disk = if aligned then position else file_at(snapshot.files, path)
+        // Entries assumed to be HEAD's are the index's, at the same positions.
+        let old = if aligned || snapshot.assumed {
+            at
+        } else {
+            flat_from(snapshot.head_entries, path, mut base_from)
+        }
+        let next = if aligned then position else target_from(target, ordered, path, mut next_from)
+        let disk = if aligned then position else file_from(snapshot.files, path, mut disk_from)
         if mode == "hard" && at < 0 && next >= 0 {
             let led = leading_way(
                 ctx,
@@ -1187,11 +1239,14 @@ fn prepare_observed(
     }
     var entries = List[index.Entry]()
     var completed = 0
+    next_from = 0
+    disk_from = 0
     observe.event(mut observer, observe.checkout(), 0, paths.len, 0)
     for path in paths {
         observe.event(mut observer, observe.checkout(), completed, paths.len, 0)
+        if completed == indexed.len { next_from = 0; disk_from = 0 }
         let at = if completed < previous.entries.len then completed else -1
-        let next = if aligned then completed else flat_at(target, path)
+        let next = if aligned then completed else target_from(target, ordered, path, mut next_from)
         completed += 1
         if keep[text(path)?] else false {
             if at >= 0 {
@@ -1199,7 +1254,7 @@ fn prepare_observed(
                 if from_index { (mut entries).push(take entry); continue }
                 // An unchanged gitlink keeps its entry, stat and all (den#77).
                 if entry.stat[6] == 0o160000 { (mut entries).push(entry); continue }
-                let disk = if aligned then at else file_at(snapshot.files, path)
+                let disk = if aligned then at else file_from(snapshot.files, path, mut disk_from)
                 if disk >= 0 &&
                     snapshot.files[disk].mode == entry.stat[6] &&
                     oid.equal(snapshot.files[disk].id, entry.id) {
@@ -1321,11 +1376,13 @@ fn prepare_observed(
     // region.
     var stale = List[List[byte]]()
     position = -1
+    next_from = 0
     for path in paths {
         position += 1
+        if position == indexed.len { next_from = 0 }
         if !(keep[text(path)?] else false) { continue }
         let at = if position < indexed.len then position else -1
-        let next = if aligned then position else flat_at(target, path)
+        let next = if aligned then position else target_from(target, ordered, path, mut next_from)
         if !same_flat(indexed, at, target, next) { (mut stale).push(copy path) }
     }
     Prepared { kind: 2, next: result, stale: stale }
