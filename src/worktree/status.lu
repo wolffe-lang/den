@@ -128,8 +128,16 @@ fn rename_body(ctx: Context, id: oid.Oid) -> List[byte] ! WorkErrors {
     copy stored.data
 }
 
+// The paths given limit the rows before renames are paired, as in Git: a file
+// moved in or out of them is an addition or a removal.
+fn limited(rows: List[StatusRow], paths: List[List[byte]]) -> List[StatusRow] {
+    var out = List[StatusRow]()
+    for row in rows { if selected(row.path, paths) { (mut out).push(copy row) } }
+    out
+}
+
 fn renames(snapshot: Snapshot, options: StatusOptions) -> List[StatusRow] ! WorkErrors {
-    var rows = copy snapshot.rows
+    var rows = limited(snapshot.rows, options.paths)
     if !options.renames { return rows }
     var before = List[rename.Candidate](), after = List[rename.Candidate]()
     var source_rows = List[int](), destination_rows = List[int]()
@@ -200,10 +208,6 @@ fn renames(snapshot: Snapshot, options: StatusOptions) -> List[StatusRow] ! Work
 fn grouped(snapshot: Snapshot, rows: List[StatusRow], options: StatusOptions) -> List[StatusRow] {
     var result = List[StatusRow]()
     for original in rows {
-        if !selected(original.path, options.paths) &&
-            !selected(original.original_path, options.paths) {
-            continue
-        }
         if original.untracked && options.untracked == "no" { continue }
         if original.ignored && !options.ignored { continue }
         var row = copy original
@@ -211,6 +215,8 @@ fn grouped(snapshot: Snapshot, rows: List[StatusRow], options: StatusOptions) ->
             for i in 0..row.path.len {
                 if row.path[i] != 47 as byte { continue }
                 let directory = row.path[0..i]
+                // A directory above every path given is not collapsed into.
+                if !selected(directory, options.paths) { continue }
                 var tracked = false
                 for entry in snapshot.index.entries {
                     if under(entry.path, directory) { tracked = true; break }
