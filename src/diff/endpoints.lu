@@ -352,9 +352,13 @@ fn pending_flat(
     out
 }
 
-fn pending_tree(ctx: worktree.Context, name: str) -> List[Pending] ! worktree.WorkErrors {
+fn pending_tree(
+    ctx: worktree.Context,
+    name: str,
+    paths: List[List[byte]],
+) -> List[Pending] ! worktree.WorkErrors {
     let id = resolve(ctx, name)?
-    pending_flat(ctx, worktree.flatten_tree(ctx.repo, id)?)?
+    pending_flat(ctx, worktree.flatten_tree_at(ctx.repo, id, paths)?)?
 }
 
 fn pending_index(
@@ -517,10 +521,12 @@ fn pending_head(
     ctx: worktree.Context,
     value: index.Index,
     commit: oid.Oid,
+    paths: List[List[byte]],
 ) -> List[Pending] ! worktree.WorkErrors {
+    if paths.len > 0 { return pending_tree(ctx, oid.hex(commit)?, paths)? }
     for entry in value.entries {
         if index.stage(entry) != 0 || entry.extended & 0x2000 != 0 {
-            return pending_tree(ctx, oid.hex(commit)?)?
+            return pending_tree(ctx, oid.hex(commit)?, paths)?
         }
     }
     pending_flat(ctx, worktree.head_tree(ctx, value, commit)?)?
@@ -689,6 +695,7 @@ fn diff_policies(
 fn collect_known(ctx: worktree.Context, options: Options) -> Collected ! worktree.WorkErrors {
     worktree.check_attributes(ctx)?
     let specs = pathspecs(ctx, options.paths)?
+    let named = plain_paths(specs)
     var hashed = List[Hashed]()
     var before = List[Pending](), after = List[Pending]()
     var value = index.empty(2)?
@@ -748,8 +755,8 @@ fn collect_known(ctx: worktree.Context, options: Options) -> Collected ! worktre
                 held: index.unheld(2)?,
             }
         }
-        before = pending_tree(ctx, options.revisions[0])?
-        after = pending_tree(ctx, options.revisions[1])?
+        before = pending_tree(ctx, options.revisions[0], named)?
+        after = pending_tree(ctx, options.revisions[1], named)?
         // Attribute sources fall back to the index, as for every other diff.
         value = worktree.read_index(ctx)?
     } else {
@@ -761,10 +768,12 @@ fn collect_known(ctx: worktree.Context, options: Options) -> Collected ! worktre
         bytes = read.bytes
         if options.cached {
             if options.revisions.len == 1 {
-                before = pending_tree(ctx, options.revisions[0])?
+                before = pending_tree(ctx, options.revisions[0], named)?
             } else {
                 let head = worktree.head(ctx)?
-                if head.commits.len > 0 { before = pending_head(ctx, value, head.commits[0])? }
+                if head.commits.len > 0 {
+                    before = pending_head(ctx, value, head.commits[0], named)?
+                }
             }
             after = pending_index(ctx, value, specs)?
         } else {
@@ -772,7 +781,7 @@ fn collect_known(ctx: worktree.Context, options: Options) -> Collected ! worktre
                 options.paths.len == 0 &&
                 ordinary_index(value)
             if options.revisions.len == 1 {
-                before = pending_tree(ctx, options.revisions[0])?
+                before = pending_tree(ctx, options.revisions[0], named)?
             } else if !paired {
                 before = pending_index(ctx, value, specs)?
             }

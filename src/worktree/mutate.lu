@@ -450,10 +450,11 @@ pub fn restore_paths(
             Unsupported(feature) => { return Unsupported(feature) },
             _ => { return Fatal("could not resolve {name}") },
         }
-        source = flatten_tree(ctx.repo, id)?
+        source = flatten_tree_at(ctx.repo, id, paths)?
     } else {
         for entry in value.entries {
-            if index.stage(entry) != 0 && selected(entry.path, paths) { return unmerged }
+            if !selected(entry.path, paths) { continue }
+            if index.stage(entry) != 0 { return unmerged }
             if index.stage(entry) == 0 { (mut source).push(FlatEntry { path: copy entry.path, mode: entry.stat[6], id: copy entry.id }) }
         }
     }

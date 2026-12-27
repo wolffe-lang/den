@@ -693,6 +693,31 @@ pub fn flatten_tree_kept(
     flatten_tree_walk(repo, id, true, mut kept)?
 }
 
+/// flatten_tree's entries at paths and below them, all of them where paths is
+/// empty. Only the directories above and below the paths are read.
+pub fn flatten_tree_at(
+    repo: repository.Repo,
+    id: oid.Oid,
+    paths: List[List[byte]],
+) -> List[FlatEntry] ! WorkErrors {
+    var reads = 0, roots = List[FlatEntry]()
+    var trace = List[EndpointTree](), kept = List[oid.Oid]()
+    flatten_walk(
+        repo,
+        id,
+        mut reads,
+        false,
+        mut roots,
+        List[FlatEntry](),
+        false,
+        mut trace,
+        false,
+        mut kept,
+        no_index_trees(),
+        paths,
+    )?
+}
+
 /// flatten_tree for a comparison with the index value: each directory whose
 /// tree id is the one its entries in value hash to (IndexTrees) is taken from
 /// value unread. A commit's status rows compare HEAD with the index it commits,
@@ -716,6 +741,7 @@ pub fn flatten_tree_indexed(
         false,
         mut kept,
         index_trees(value),
+        [],
     )?
 }
 
@@ -866,6 +892,7 @@ fn flatten_tree_walk(
         keep,
         mut kept,
         no_index_trees(),
+        [],
     )?
 }
 
@@ -984,6 +1011,7 @@ fn flatten_compared_walk(
             keep,
             mut kept,
             proof,
+            [],
         )?
         var later = List[List[FlatEntry]]()
         for id in ids[1..] {
@@ -1000,6 +1028,7 @@ fn flatten_compared_walk(
                     keep,
                     mut kept,
                     proof,
+                    [],
                 )?,
             )
         }
@@ -1038,6 +1067,7 @@ fn flatten_compared_walk(
                     keep,
                     mut kept,
                     proof,
+                    [],
                 )?,
             )
         }
@@ -1057,6 +1087,7 @@ fn flatten_walk(
     keep: bool,
     mut kept: List[oid.Oid],
     proof: IndexTrees,
+    paths: List[List[byte]],
 ) -> List[FlatEntry] ! WorkErrors {
     let root = tree_id(repo, id)?
     var result = List[FlatEntry](), too_deep = false
@@ -1134,6 +1165,12 @@ fn flatten_walk(
                 var path = copy next.path
                 if path.len > 0 { (mut path).push(47 as byte) }
                 bytes_add(mut path, child.name)
+                // Given paths, a directory is entered only on the way to one or
+                // below one, and nothing else is kept.
+                if !selected(path, paths) &&
+                    !(child.mode == 0o40000 && selector_inside(paths, path)) {
+                    continue
+                }
                 if child.mode == 0o40000 {
                     if proven && index_proves(proof, path, child.id) {
                         index_subtree(proof, path, mut entries, keep, mut kept)
