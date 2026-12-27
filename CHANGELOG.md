@@ -27,7 +27,9 @@
 
 - `rm` rebuilt the whole index for each file it removed, so its peak memory grew
   with files times paths (den#472). It now changes the index once.
-- `rm` looks only at the files it is given. It scanned the whole work tree first.
+- `rm` looks only at the files it is given. It scanned the whole work tree first,
+  and refused where another part of it held an unsupported `.gitattributes`, a
+  directory it may not read, or a tracked path that is now a fifo. Git does not.
 - `rm` names the files it removes, or refuses, in the index's order, as Git
   does. It used the order of its arguments.
 
