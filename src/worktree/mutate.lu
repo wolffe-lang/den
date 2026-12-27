@@ -80,7 +80,7 @@ pub fn remove_paths(
     let _ = index.serialize(value)?
     if paths.len == 0 { return Fatal("No pathspec was given. Which files should I remove?") }
     var snapshot = scan_index(ctx, value)?
-    var targets = List[List[byte]](), chosen = List[bool]()
+    var chosen = List[bool]()
     (mut chosen).reserve(snapshot.index.entries.len)
     for _ in 0..snapshot.index.entries.len { (mut chosen).push(false) }
     for path in paths {
@@ -92,11 +92,14 @@ pub fn remove_paths(
             }
             if index.stage(snapshot.index.entries[i]) != 0 { return unmerged }
             matched = true
-            if chosen[i] { continue }
             chosen[i] = true
-            (mut targets).push(copy snapshot.index.entries[i].path)
         }
         if !matched && !options.ignore_unmatch { return Pathspec(text(path)?) }
+    }
+    // In the index's order, whatever order the paths were given in.
+    var targets = List[List[byte]]()
+    for i in 0..chosen.len {
+        if chosen[i] { (mut targets).push(copy snapshot.index.entries[i].path) }
     }
     var local = List[List[byte]](), staged = List[List[byte]](), both = List[List[byte]]()
     if !options.force {
