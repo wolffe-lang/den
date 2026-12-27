@@ -477,13 +477,22 @@ pub fn restore_paths(
             (mut targets).push(copy entry.path)
         }
     }
+    // In overlay mode, as `checkout <tree-ish> -- <path>` is, nothing is removed:
+    // a path must be in the tree, for one that is only in the index is no match.
+    let from_tree = options.overlay && (options.source != "" || options.staged)
+    var unmatched = ""
     for path in paths {
         var matched = false
-        for target in targets { if under(target, path) { matched = true; break } }
-        if !matched {
-            return Failure("error: pathspec '{text(path)?}' did not match any file(s) known to git")
+        if from_tree {
+            for entry in source { if under(entry.path, path) { matched = true; break } }
+        } else {
+            for target in targets { if under(target, path) { matched = true; break } }
         }
+        if matched { continue }
+        if unmatched != "" { unmatched += "\n" }
+        unmatched += "error: pathspec '{text(path)?}' did not match any file(s) known to git"
     }
+    if unmatched != "" { return Failure(unmatched) }
     // Verify every blob before deleting or replacing even one worktree file,
     // through one reader for the whole restore.
     var reader = object.reader_batch(ctx.repo)
