@@ -78,6 +78,8 @@ tools/env python3 -I tools/restore-scale-test.py
 # den#472: rm changes the index once, however many paths it removes.
 for tier in native release; do
     tools/env python3 -I tools/rm-scale-test.py --tier "$tier"
+    # The same for mv.
+    tools/env python3 -I tools/mv-scale-test.py --tier "$tier"
 done
 # What rm looks at in the work tree, counted: its own paths, never the whole tree.
 tools/env python3 -I tools/rm-work-test.py --wolf "$WOLF"
@@ -101,4 +103,4 @@ import json,sys
 rows=[json.loads(line) for line in open(sys.argv[1]) if line.startswith('{')]
 assert len(rows)==1 and rows[0]['verdict']=='exit(0)',rows
 PY
-echo 'worktree: native/release unit, API exercise, strict repository matrix, unreadable-directory, status-lookups, scan-validations, transition-obstruction, path-work, status-refresh, hidden-edit, tree-holds, index-holds, add-scale, rm-scale, rm-work, rm-elsewhere, path-limit, limit-work, tree-work and status-scale rows; actual checked exit(0)'
+echo 'worktree: native/release unit, API exercise, strict repository matrix, unreadable-directory, status-lookups, scan-validations, transition-obstruction, path-work, status-refresh, hidden-edit, tree-holds, index-holds, add-scale, rm-scale, mv-scale, rm-work, rm-elsewhere, path-limit, limit-work, tree-work and status-scale rows; actual checked exit(0)'
