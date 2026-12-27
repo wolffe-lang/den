@@ -23,6 +23,12 @@
 - `rm` refuses to remove such a file, as it refuses any staged change. `rebase`
   refuses before it starts, where it used to stop part way.
 
+### check-progress runs every step after a red one
+
+- `tools/check-progress` stopped at its first failing step, so one red row hid
+  every row after it. It now runs them all, ends with a line that counts and
+  names the failed ones, and exits 1 if there were any.
+
 ### Release archives carry third-party notices
 
 - Release archives carry `THIRD-PARTY-NOTICES`: the licences of the code every program built with wolf contains.

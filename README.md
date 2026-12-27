@@ -210,7 +210,8 @@ These switches do not implement unsupported operations or lift repository
 bounds. In particular, gc remains unsupported. Existing warnings, errors and HTTP remote diagnostics keep
 their current behavior. `tools/check-progress --native` exercises policy and
 clock units, actual checked results, byte/exit parity and real terminal rows;
-without `--native` it exercises native and release tiers.
+without `--native` it exercises native and release tiers. Every step runs even
+after one fails; the last line counts and names those that did.
 
 ### Speed rows
 
