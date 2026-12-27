@@ -21,6 +21,8 @@ def git(repo, *args, **kw):
     return p.stdout.decode().strip()
 def seed(repo, kind):
     repo.mkdir(); git(repo, 'init', '-q')
+    # Git would start maintenance after a commit here, and its lock file could be copied with the fixture.
+    for key, value in (('gc.auto', '0'), ('maintenance.auto', 'false')): git(repo, 'config', key, value)
     baseline=b'first\nmiddle\nlast\n'
     if kind=='repeated': baseline=b'same\nmiddle\nsame\n'
     if kind=='binary': baseline=b'first\0\nmiddle\nlast\n'

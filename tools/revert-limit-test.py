@@ -38,6 +38,8 @@ def body(seed):
 
 def seed(repo, changed):
     repo.mkdir(); git(repo, 'init', '-q')
+    # Git would start maintenance after a commit here, and its lock file could be copied with the fixture.
+    for key, value in (('gc.auto', '0'), ('maintenance.auto', 'false')): git(repo, 'config', key, value)
     (repo / 'big.bin').write_bytes(body(b'a')); (repo / 'a.txt').write_text('first\n')
     git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'base')
     if changed: (repo / 'big.bin').write_bytes(body(b'b'))

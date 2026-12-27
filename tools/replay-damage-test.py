@@ -37,6 +37,8 @@ def write(path, text):
 
 def seed(repo):
     repo.mkdir(); git(repo, 'init', '-q')
+    # Git would start maintenance after a commit here, and its lock file could be copied with the fixture.
+    for key, value in (('gc.auto', '0'), ('maintenance.auto', 'false')): git(repo, 'config', key, value)
     write(repo / 'a', 'first\nmiddle\nlast\n'); write(repo / 'c', 'other\n')
     write(repo / 'same/file.txt', ''.join('kept line %d\n' % i for i in range(40)))
     write(repo / 'same/inner/deep.txt', 'deep\n')
