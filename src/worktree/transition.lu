@@ -742,29 +742,25 @@ fn nothing_at(path: List[byte]) -> FlatEntry {
     FlatEntry { path: copy path, mode: 0, id: oid.Oid { algorithm: "", bytes: List[byte]() } }
 }
 
-// Whether HEAD's tree holds value's entries at paths, in any order.
+// Whether commit's tree holds value's entries at positions, which ascend.
 fn base_entries_hold(
     ctx: Context,
     value: index.Index,
-    paths: List[List[byte]],
+    commit: oid.Oid,
+    positions: List[int],
 ) -> bool ! WorkErrors {
-    let root = index.parsed_root(value)?
-    if root.len != 1 { return false }
+    let root = tree_id(ctx.repo, commit)?
     var reader = object.reader_batch(ctx.repo)
     defer object.release(mut reader)
     var holds = false
     region reading {
-        var present = List[int](), hashes = 0, reads = 0
-        for i in path_order(paths) {
-            let at = index_at(value.entries, paths[i])
-            if at >= 0 { (mut present).push(at) }
-        }
+        var hashes = 0, reads = 0
         let absent = List[List[byte]]()
         holds = index_holds(
             reader,
             value,
-            root[0],
-            present,
+            root,
+            positions,
             absent,
             mut hashes,
             mut reads,

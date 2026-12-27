@@ -79,50 +79,96 @@ pub fn remove_paths(
     validate_specs(paths)?
     let _ = index.serialize(value)?
     if paths.len == 0 { return Fatal("No pathspec was given. Which files should I remove?") }
-    var snapshot = scan_index(ctx, value)?
+    let current = head(ctx)?
+    ensure_filters(ctx)?
     var chosen = List[bool]()
-    (mut chosen).reserve(snapshot.index.entries.len)
-    for _ in 0..snapshot.index.entries.len { (mut chosen).push(false) }
+    (mut chosen).reserve(value.entries.len)
+    for _ in 0..value.entries.len { (mut chosen).push(false) }
     for path in paths {
         var matched = false
-        for i in 0..snapshot.index.entries.len {
-            if !under(snapshot.index.entries[i].path, path) { continue }
-            if compare(snapshot.index.entries[i].path, path) != 0 && !options.recursive {
+        for i in 0..value.entries.len {
+            if !under(value.entries[i].path, path) { continue }
+            if compare(value.entries[i].path, path) != 0 && !options.recursive {
                 return Fatal("not removing '{text(path)?}' recursively without -r")
             }
-            if index.stage(snapshot.index.entries[i]) != 0 { return unmerged }
+            if index.stage(value.entries[i]) != 0 { return unmerged }
             matched = true
             chosen[i] = true
         }
         if !matched && !options.ignore_unmatch { return Pathspec(text(path)?) }
     }
     // In the index's order, whatever order the paths were given in.
-    var targets = List[List[byte]]()
+    var targets = List[List[byte]](), positions = List[int]()
     for i in 0..chosen.len {
-        if chosen[i] { (mut targets).push(copy snapshot.index.entries[i].path) }
+        if !chosen[i] { continue }
+        (mut targets).push(copy value.entries[i].path)
+        (mut positions).push(i)
     }
     var local = List[List[byte]](), staged = List[List[byte]](), both = List[List[byte]]()
     if !options.force {
-        // A path is removed because its entry is HEAD's. Where the scan has that
-        // from the index's cache tree alone, the entries are checked first.
-        if snapshot.assumed && !base_entries_hold(ctx, value, targets)? {
-            snapshot.head_entries = flatten_tree(ctx.repo, snapshot.head.commits[0])?
-            snapshot.assumed = false
+        // Only the chosen entries are compared, with HEAD and with the disk: no
+        // other path is looked at. HEAD is read whole only where one differs.
+        var held = false, base = List[FlatEntry]()
+        if current.commits.len == 1 {
+            held = base_entries_hold(ctx, value, current.commits[0], positions)?
+            if !held { base = flatten_tree(ctx.repo, current.commits[0])? }
         }
-        for path in targets {
-            let at = index_at(snapshot.index.entries, path)
-            if at < 0 { return invalid_index }
-            let entry = copy snapshot.index.entries[at]
-            let previous = flat_at(snapshot.head_entries, path)
-            let file = file_at(snapshot.files, path)
-            let same_head = previous >= 0 && same_entry(entry, snapshot.head_entries[previous])
-            var same_disk = file >= 0 &&
-                entry.stat[6] == snapshot.files[file].mode &&
-                oid.equal(entry.id, snapshot.files[file].id)
+        let written = index_time(ctx)
+        let filemode = config_bool(ctx, "core.filemode", true)?
+        let symlinks = config_bool(ctx, "core.symlinks", true)?
+        var verified = List[List[byte]](), work = path_work()
+        var directories = directory_modes(), identity = List[AttributeCache]()
+        for at in positions {
+            let entry = copy value.entries[at]
+            let path = copy entry.path
+            let previous = if held then -1 else flat_at(base, path)
+            let same_head = held || previous >= 0 && same_entry(entry, base[previous])
+            // A path whose parent is gone, or is not a directory, is absent.
+            var there = true, on_disk = false, same_disk = false
+            parents_verified(ctx, path, mut verified, mut work) else |e| match e {
+                not_found => { there = false },
+                Fatal(_) => { there = false },
+                denied => { return denied },
+                _ => { return io },
+            }
+            if there && entry.stat[6] == 0o160000 {
+                let info = fs_lstat(absolute(ctx, path)?) else |e| match e {
+                    not_found => { List[int]() },
+                    denied => { return denied },
+                    io => { return io },
+                }
+                if info.len > 0 && info[0] != 1 { return Unsupported("submodule worktree") }
+                on_disk = info.len > 0
+            } else if there {
+                var seen = tracked_stat_counted(
+                    ctx,
+                    entry,
+                    written,
+                    filemode,
+                    symlinks,
+                    mut verified,
+                    mut work,
+                )?
+                if seen.present && !seen.clean {
+                    seen = tracked_checked(
+                        ctx,
+                        entry,
+                        value,
+                        filemode,
+                        symlinks,
+                        mut directories,
+                        mut identity,
+                    )?
+                }
+                on_disk = seen.present
+                same_disk = seen.present &&
+                    entry.stat[6] == seen.state.mode &&
+                    oid.equal(entry.id, seen.state.id)
+            }
             // A submodule is locally modified when its HEAD moved or its
             // worktree has modified or untracked content (submodule probe 2,
             // rm-dirty, and the work rows).
-            if entry.stat[6] == 0o160000 && file >= 0 {
+            if entry.stat[6] == 0o160000 && on_disk {
                 let state = submodule_state(ctx, text(path)?, entry.id, "")?
                 same_disk = oid.equal(state.head, entry.id) && !state.modified && !state.untracked
             }
@@ -130,11 +176,11 @@ pub fn remove_paths(
                 if !same_head && !same_disk && entry.extended & 0x2000 == 0 {
                     (mut both).push(copy path)
                 }
-            } else if !same_head && file >= 0 && !same_disk {
+            } else if !same_head && on_disk && !same_disk {
                 (mut both).push(copy path)
             } else if !same_head {
                 (mut staged).push(copy path)
-            } else if file >= 0 && !same_disk {
+            } else if on_disk && !same_disk {
                 (mut local).push(copy path)
             }
         }
