@@ -23,6 +23,13 @@
 - `rm` refuses to remove such a file, as it refuses any staged change. `rebase`
   refuses before it starts, where it used to stop part way.
 
+### rm changes the index once
+
+- `rm` rebuilt the whole index for each file it removed, so its peak memory grew
+  with files times paths (den#472). It now changes the index once.
+- `rm` names the files it removes, or refuses, in the index's order, as Git
+  does. It used the order of its arguments.
+
 ### check-progress runs every step after a red one
 
 - `tools/check-progress` stopped at its first failing step, so one red row hid
