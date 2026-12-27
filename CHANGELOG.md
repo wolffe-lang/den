@@ -53,6 +53,13 @@
   does, and changes nothing. It left out such a path and did the rest. It and
   `restore` name every path that matches nothing, not the first alone.
 
+### mv changes the index once, and refuses a file with its own directory
+
+- `mv` rebuilt the whole index twice for each file it moved, so its peak memory
+  grew with files times moves. It now changes the index once.
+- `mv` of a file and a directory above it in one command refuses before it moves
+  anything, as Git does. It could move both and leave the index as it was.
+
 ### check-progress runs every step after a red one
 
 - `tools/check-progress` stopped at its first failing step, so one red row hid
