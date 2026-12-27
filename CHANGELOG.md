@@ -20,6 +20,8 @@
   `status` then lists the change. Git completes both where the change is in
   another file; den's commit would have included it. The difference is recorded
   in `tests/review/hidden-edit.json`.
+- `rm` refuses to remove such a file, as it refuses any staged change. `rebase`
+  refuses before it starts, where it used to stop part way.
 
 ### Release archives carry third-party notices
 

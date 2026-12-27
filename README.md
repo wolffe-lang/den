@@ -469,9 +469,10 @@ them through `add` records the original stages in REUC; unrelated higher-stage
 
 An index's cache tree can name HEAD's trees over an entry with a staged change,
 if another program wrote it. A merge or a switch keeps such a change staged or
-refuses. `cherry-pick` and `revert` always refuse: their commit is made from the
-index and would include it. Git completes them when the change is in a file they
-do not touch ([review](tests/review/hidden-edit.json)).
+refuses, and `rm` refuses. `cherry-pick`, `revert` and `rebase` always refuse:
+their commits are made from the index and would include it. Git completes them
+when the change is in a file they do not touch
+([review](tests/review/hidden-edit.json)).
 
 An index is read as Git reads it: its structure is checked, but its trailing
 checksum is not. An index Git wrote with `index.skipHash` (twenty zero bytes in

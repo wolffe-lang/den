@@ -1273,7 +1273,8 @@ rows, walk_lookups, row_lookups, merge_counts, sort_counts}` own their data (`Lo
 referent is used as link metadata. `assumed` says that `head_entries` are the
 index's own, taken for HEAD's because the index's TREE extension names HEAD's
 tree. The extension can be false: `index_holds` checks the paths a transition
-would replace, and `staged_shown` asks before a cherry-pick or a revert.
+would replace or `rm` would remove, and `staged_shown` asks before a cherry-pick,
+a revert or a rebase.
 `index_holds` first tries `index.record_proves`, which hashes the trees the
 entries make and reads no object; it can only prove a yes. `tree_holds` answers
 the rest from HEAD's trees. `Head` represents unborn/attached/detached
