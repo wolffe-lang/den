@@ -16,31 +16,41 @@ for arg in "$@"; do
 done
 mkdir -p target/tmp target/runs
 export TMPDIR="$DEN_ROOT/target/tmp"
-python3 -I tools/progress-ci-test.py
-python3 -I tools/progress-observer-test.py
-python3 -I tools/progress-retire-test.py
-python3 -I tools/progress-retire-reading-test.py
+# Every step runs, whatever failed before it: one red row must not hide the
+# others. A program whose build failed is the only thing not run.
+ran=0
+failed=0
+names=
+step() {
+    name=$1
+    shift
+    ran=$((ran + 1))
+    "$@" && return 0
+    failed=$((failed + 1))
+    names="$names $name"
+    return 1
+}
+for unit in progress-every-step progress-ci progress-observer progress-retire progress-retire-reading; do
+    step "$unit" python3 -I "tools/$unit-test.py" || :
+done
 if [ "$units_only" = 0 ]; then
-    python3 -I tools/progress-capture-test.py
-    # Run every requested count check before timing. A failing native control
-    # must not hide a missing or broken release check.
-    work_failed=0
+    step progress-capture python3 -I tools/progress-capture-test.py || :
     for tier in $tiers; do
         work_root=$(mktemp -d "$DEN_ROOT/target/runs/retire-work-$tier.XXXXXX")
         chmod 755 "$work_root"
-        tools/env python3 -I tools/progress-retire-work.py --wolf "$WOLF" --tier "$tier" \
-            --root "$work_root" --git "${DEN_GIT:-/usr/bin/git}" || work_failed=1
+        step "progress-retire-work:$tier" tools/env python3 -I tools/progress-retire-work.py --wolf "$WOLF" --tier "$tier" \
+            --root "$work_root" --git "${DEN_GIT:-/usr/bin/git}" || :
     done
-    if [ "$work_failed" != 0 ]; then exit 1; fi
 fi
 for tier in $tiers; do
     mkdir -p "target/$tier"
     flag=
     if [ "$tier" = release ]; then flag=--release; fi
-    "$WOLF" build $flag --deny-warnings src/progress_test.lu -o "target/$tier/progress-test"
-    "target/$tier/progress-test"
+    if step "build:$tier" "$WOLF" build $flag --deny-warnings src/progress_test.lu -o "target/$tier/progress-test"; then
+        step "progress-test:$tier" "target/$tier/progress-test" || :
+    fi
     if [ "$units_only" = 0 ]; then
-        python3 -I tools/progress-probe.py --wolf "$WOLF" --tier "$tier"
+        step "progress-probe:$tier" python3 -I tools/progress-probe.py --wolf "$WOLF" --tier "$tier" || :
         case_root=$(mktemp -d "$DEN_ROOT/target/runs/progress-$tier.XXXXXX")
         # mktemp -d makes it 0700; the rows' runs are evidence another user must read.
         chmod 755 "$case_root"
@@ -49,18 +59,26 @@ for tier in $tiers; do
                 maint-repack-quiet-veto maint-repack-refusals-kept maint-repack-retire-span \
                 maint-repack-compress-span maint-repack-count-span maint-repack-session-own-pack \
                 maint-repack-reuse-span maint-repack-reuse-least maint-repack-reuse-peak; do
-            tools/env python3 -I tools/progress-test.py \
+            step "$row:$tier" tools/env python3 -I tools/progress-test.py \
                 --den "$DEN_ROOT/target/$tier/den" \
                 --git "${DEN_GIT:-/usr/bin/git}" \
-                --root "$case_root/$row" --row "$row" --tier "$tier"
+                --root "$case_root/$row" --row "$row" --tier "$tier" || :
         done
     fi
 done
-"$WOLF" conform-run src/progress_test.lu --checked --json >target/progress-checked.json
-cat target/progress-checked.json
-python3 -I - target/progress-checked.json <<'PY'
+checked() {
+    "$WOLF" conform-run src/progress_test.lu --checked --json >target/progress-checked.json || return 1
+    cat target/progress-checked.json
+    python3 -I - target/progress-checked.json <<'PY'
 import json, sys
 rows = [json.loads(line) for line in open(sys.argv[1]) if line.startswith('{')]
 assert len(rows) == 1 and rows[0].get('verdict') == 'exit(0)', rows
 print('PASS progress-checked')
 PY
+}
+step progress-checked checked || :
+if [ "$failed" != 0 ]; then
+    echo "FAIL check-progress: $failed of $ran steps:$names"
+    exit 1
+fi
+echo "PASS check-progress: $ran steps"
