@@ -845,6 +845,17 @@ fn rebase_command_with(args: List[str], reflog: str, quiet: bool) -> int ! commi
     }
     defer index.abort(mut tx)
     let onto_files = worktree.flatten_tree(ctx.repo, onto)?
+    // Each step commits from the index, so a change staged under a cache tree
+    // that names HEAD's would stop the rebase part way or go into a commit.
+    // Refuse before anything moves, as a cherry-pick does.
+    if !worktree.staged_shown(ctx, tx.value, onto_files)? {
+        index.drop_tree(mut tx.value)
+        index.commit(mut tx)?
+        eprint(
+            "error: the index holds staged changes that its cache tree hid; rebase would have committed or overwritten them.\nhint: The cache tree was wrong and den has dropped it, so status now lists those changes.\nhint: Commit or stash them, then run the rebase again.",
+        )
+        return 1
+    }
     // A checkout the work tree refuses ends the rebase before it starts, with
     // Git's two lines.
     worktree.transition(ctx, mut tx.value, onto_files, "switch") else |e| match e {
