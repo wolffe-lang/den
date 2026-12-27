@@ -12,9 +12,11 @@ Git's. KNOWN lists the rows where den says something else, bound to its words:
 it may refuse where Git removes, and never removes where Git refuses. A run by
 root gives the commands to an unprivileged user, whom modes can stop."""
 import argparse
+import hashlib
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 
@@ -79,6 +81,19 @@ def run(cwd, *argv, check=True):
     return p
 
 
+def settle(repo, name):
+    """Write name's change time into its index entry, as a refresh would if it could read the file.
+
+    A chmod moves that time, so without this the entry is stale unless both fell in one second."""
+    index = repo / '.git/index'
+    raw = bytearray(index.read_bytes()[:-20])
+    assert raw[:8] == b'DIRC\0\0\0\2' and raw.count(name + b'\0') == 1, 'index'
+    at = raw.index(name + b'\0') - 62
+    when = os.lstat(repo / os.fsdecode(name)).st_ctime_ns
+    raw[at:at + 8] = struct.pack('>II', when // 10**9, when % 10**9)
+    index.write_bytes(bytes(raw) + hashlib.sha1(raw).digest())
+
+
 def main():
     a = argparse.ArgumentParser()
     a.add_argument('--tier', default='native')
@@ -106,6 +121,8 @@ def main():
             run(top, 'cp', '-Rp', 'seed', 'work')
             run(work, git, 'update-index', '-q', '--refresh')
             run(work, 'sh', '-c', trouble)
+            if name == 'near-unreadable':
+                settle(work, b'near/a')
             p = run(work, program, 'rm', 'near/a', check=False)
             run(work, 'chmod', '-R', 'u+rwx', '.', check=False)
             seen.append(dict(exit=p.returncode, stdout=p.stdout.decode(), stderr=p.stderr.decode(),
