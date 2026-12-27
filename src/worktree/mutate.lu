@@ -742,6 +742,17 @@ pub fn plan_moves(
         safe_parents(ctx, target, false)?
         (mut plans).push(MovePlan { source: owned_bytes(source), destination: target })
     }
+    // Moving either would take the other's file from under it. Refused before
+    // anything moves, skipping errors or not.
+    for plan in plans {
+        for parent in plans {
+            if compare(plan.source, parent.source) != 0 && under(plan.source, parent.source) {
+                return Fatal(
+                    "cannot move both '{text(plan.source)?}' and its parent directory '{text(parent.source)?}'",
+                )
+            }
+        }
+    }
     plans
 }
 
