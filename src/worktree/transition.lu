@@ -760,7 +760,8 @@ pub fn staged_shown(
     defer object.release(mut reader)
     var holds = false
     region reading {
-        var wanted = List[FlatEntry](), at = 0, next = 0, reads = 0
+        // The positions target changes or removes, and the paths it adds.
+        var present = List[int](), absent = List[List[byte]](), at = 0, next = 0
         while at < value.entries.len || next < target.len {
             let order = if at == value.entries.len {
                 1
@@ -770,23 +771,28 @@ pub fn staged_shown(
                 compare(value.entries[at].path, target[next].path)
             }
             if order > 0 {
-                (mut wanted).push(nothing_at(target[next].path))
+                (mut absent).push(copy target[next].path)
                 next += 1
                 continue
             }
             if order < 0 ||
                 value.entries[at].stat[6] != target[next].mode ||
                 !oid.equal(value.entries[at].id, target[next].id) {
-                (mut wanted).push(FlatEntry {
-                    path: copy value.entries[at].path,
-                    mode: value.entries[at].stat[6],
-                    id: copy value.entries[at].id,
-                })
+                (mut present).push(at)
             }
             at += 1
             if order == 0 { next += 1 }
         }
-        holds = tree_holds(reader, root[0], wanted, mut reads) else false
+        var hashes = 0, reads = 0
+        holds = index_holds(
+            reader,
+            value,
+            root[0],
+            present,
+            absent,
+            mut hashes,
+            mut reads,
+        ) else false
     }
     holds
 }
