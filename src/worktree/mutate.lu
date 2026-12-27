@@ -146,6 +146,9 @@ pub fn remove_paths(
     }
     if problems != "" { return Failure(problems) }
     var removed_modules = List[str]()
+    // Every target is at stage zero. The entries keep their places until the
+    // index is rebuilt, once, after the last file is gone.
+    var changes = index.replacements(value)?
     for path in targets {
         if !options.dry_run {
             let at = index_at(value.entries, path)
@@ -158,9 +161,10 @@ pub fn remove_paths(
                     remove_file(ctx, path)?
                 }
             }
-            value = index.remove_path(value, path)?
+            index.omit(mut changes, value, path)?
         }
     }
+    index.finish_replacements(mut changes, mut value)?
     // git-rm(1) of a submodule also drops its .gitmodules section and stages
     // the file (left empty when it was the last); .git/modules stays.
     if removed_modules.len > 0 { drop_gitmodules_sections(ctx, mut value, removed_modules)? }
