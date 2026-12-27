@@ -28,12 +28,13 @@ EACH, READ = 12, 20
 CALLS = {'fs_lstat(': 'stat', 'fs_open_mode(': 'open', 'fs.entries(': 'list'}
 
 
-def mark(destination):
+def mark(destination, modules=('worktree',)):
     """Pass the path of every such call through a function that writes the call's name."""
     tree = Path(shutil.copytree(ROOT / 'src', destination))
     seen = dict.fromkeys(CALLS.values(), 0)
-    for path in sorted((tree / 'worktree').glob('*.lu')):
+    for path in sorted(p for m in modules for p in (tree / m).glob('*.lu')):
         text = path.read_text()
+        seen_call = 'work_seen' if path.parent.name == 'worktree' else 'worktree.work_seen'
         for call, name in CALLS.items():
             out, at = '', 0
             for m in re.finditer(r'(?<![A-Za-z_.])' + re.escape(call), text):
@@ -42,12 +43,12 @@ def mark(destination):
                     depth += {'(': 1, ')': -1}.get(text[end], 0)
                     end += 1
                 end -= not depth
-                out += text[at:m.end()] + f'work_seen("{name}", ' + text[m.end():end] + ')'
+                out += text[at:m.end()] + f'{seen_call}("{name}", ' + text[m.end():end] + ')'
                 at = end
                 seen[name] += 1
             text = out + text[at:]
-        if path.name == 'model.lu':
-            text += '\nfn work_seen(name: str, path: str) -> str {\n    eprint("RM-WORK {name}")\n    path\n}\n'
+        if path == tree / 'worktree/model.lu':
+            text += '\n/// Writes name, then gives path back.\npub fn work_seen(name: str, path: str) -> str {\n    eprint("RM-WORK {name}")\n    path\n}\n'
         path.write_text(text)
     assert all(seen.values()), ('nothing to mark', seen)
     return tree
