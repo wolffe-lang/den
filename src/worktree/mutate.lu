@@ -80,7 +80,7 @@ pub fn remove_paths(
     let _ = index.serialize(value)?
     if paths.len == 0 { return Fatal("No pathspec was given. Which files should I remove?") }
     let current = head(ctx)?
-    ensure_filters(ctx)?
+    let _ = scan_index(ctx, value)?
     var chosen = List[bool]()
     (mut chosen).reserve(value.entries.len)
     for _ in 0..value.entries.len { (mut chosen).push(false) }
