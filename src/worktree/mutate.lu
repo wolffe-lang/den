@@ -480,7 +480,7 @@ pub fn restore_paths(
     }
     // In overlay mode, as `checkout <tree-ish> -- <path>` is, nothing is removed:
     // a path must be in the tree, for one that is only in the index is no match.
-    let from_tree = options.overlay && (options.source != "" || options.staged)
+    let from_tree = options.overlay && paths.len == 0 && (options.source != "" || options.staged)
     var unmatched = ""
     for path in paths {
         var matched = false
