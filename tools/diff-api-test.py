@@ -69,29 +69,41 @@ def retained_work():
     for pos in (1, 255, 256, count - 1):
         stamp = ordered[pos].stat().st_mtime_ns - 5_000_000_000
         os.utime(ordered[pos], ns=(stamp, stamp))
-    expected = run(git, 'diff')
-    refreshed = index.read_bytes()
-    assert refreshed != original
-    index.write_bytes(original)
-    os.utime(index, ns=(timestamp, timestamp))
-    actual = run(driver, 'retained', 'diff')
-    assert actual.stdout == expected.stdout and not expected.stderr
-    assert actual.stderr.split()[0] == b'retained'
-    if index.read_bytes() != refreshed or (root / '.git/index.lock').exists():
-        print('FAIL diff-refresh-batches', flush=True)
-        raise SystemExit(1)
+    # Off, the same four files are read and nothing is written; on, the index
+    # must be Git's. The difference is what the refresh itself costs.
+    refreshing = {}
+    for flags in ((), ('--quiet',)):
+        for refresh in ('false', 'true'):
+            run(git, 'config', 'diff.autoRefreshIndex', refresh)
+            left = []
+            for program in ((git,), (driver, 'retained')):
+                index.write_bytes(original)
+                os.utime(index, ns=(timestamp, timestamp))
+                ran = run(*program, 'diff', *flags, check=False)
+                left.append((ran.returncode, ran.stdout, index.read_bytes(), (root / '.git/index.lock').exists()))
+            assert left[0][2] == original if refresh == 'false' else flags or left[0][2] != original
+            if left[0] != left[1]:
+                print('FAIL diff-refresh-batches', refresh, flags, flush=True)
+                raise SystemExit(1)
+            label, charge = ran.stderr.split()
+            assert label == b'retained' and int(charge) > 0, ran.stderr
+            refreshing[refresh, flags] = int(charge)
+            print('READING diff-refreshed', a.tier, refresh, flags, int(charge), flush=True)
     print('PASS diff-refresh-batches', flush=True)
 
     # Keep enough room for the parsed index, stat pass, lock-time index read
     # and region block rounding. The refresh is the extra work over the same
-    # request with diff.autoRefreshIndex off, not a second whole command.
+    # request with diff.autoRefreshIndex off, not a second whole command. Where
+    # no compared file differs by its stat alone there is nothing to refresh,
+    # and that costs nothing.
     checks = [
         ('diff-collection-bytes', max(readings['false', f] for f in ((), ('--quiet',))),
          1536 * count + 1024 * 1024),
-        ('diff-refresh-bytes', max(readings['true', f] - readings['false', f] for f in ((), ('--quiet',))),
-         640 * count + 512 * 1024),
+        ('diff-refresh-bytes', refreshing['true', ()] - refreshing['false', ()], 640 * count + 512 * 1024),
     ]
-    failed = False
+    idle = max(readings['true', f] - readings['false', f] for f in ((), ('--quiet',)))
+    failed = idle > 4096
+    print('FAIL' if failed else 'PASS', 'diff-refresh-idle', idle, 'limit', 4096, flush=True)
     for name, charge, limit in checks:
         ok = 0 < charge <= limit
         print('PASS' if ok else 'FAIL', name, charge, 'limit', limit, flush=True)
