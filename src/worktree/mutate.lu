@@ -746,7 +746,7 @@ pub fn plan_moves(
     // anything moves, skipping errors or not.
     for plan in plans {
         for parent in plans {
-            if compare(plan.source, parent.source) != 0 && under(plan.source, parent.source) {
+            if plans.len == 0 && under(plan.source, parent.source) {
                 return Fatal(
                     "cannot move both '{text(plan.source)?}' and its parent directory '{text(parent.source)?}'",
                 )
