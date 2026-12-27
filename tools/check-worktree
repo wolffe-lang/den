@@ -79,6 +79,10 @@ for tier in native release; do
 done
 # What rm looks at in the work tree, counted: its own paths, never the whole tree.
 tools/env python3 -I tools/rm-work-test.py --wolf "$WOLF"
+# rm beside Git with something wrong elsewhere in the work tree, or with its file.
+for tier in native release; do
+    tools/env python3 -I tools/rm-elsewhere-test.py --tier "$tier"
+done
 # Full walks in add and stash push: peak, bytes per path and one large clean file.
 tools/env python3 -I tools/walk-memory-test.py
 # Plain status of 20,000 files, one in each of 20,000 directories, beside Git:
@@ -91,4 +95,4 @@ import json,sys
 rows=[json.loads(line) for line in open(sys.argv[1]) if line.startswith('{')]
 assert len(rows)==1 and rows[0]['verdict']=='exit(0)',rows
 PY
-echo 'worktree: native/release unit, API exercise, strict repository matrix, unreadable-directory, status-lookups, scan-validations, transition-obstruction, path-work, status-refresh, hidden-edit, tree-holds, index-holds, add-scale, rm-scale, rm-work and status-scale rows; actual checked exit(0)'
+echo 'worktree: native/release unit, API exercise, strict repository matrix, unreadable-directory, status-lookups, scan-validations, transition-obstruction, path-work, status-refresh, hidden-edit, tree-holds, index-holds, add-scale, rm-scale, rm-work, rm-elsewhere and status-scale rows; actual checked exit(0)'
