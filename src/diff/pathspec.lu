@@ -246,6 +246,36 @@ fn pathspecs(ctx: worktree.Context, words: List[str]) -> List[Spec] ! worktree.W
     out
 }
 
+/// Whether pattern holds a character a wildcard match treats as special. One
+/// without any matches a path only by being it, which under has answered.
+fn special(pattern: List[byte]) -> bool {
+    for b in pattern {
+        if b == 42 as byte || b == 63 as byte || b == 91 as byte || b == 92 as byte { return true }
+    }
+    false
+}
+
+// One spec against one path. The match table is dropped with its region: an
+// index's every path is asked.
+fn matches(value: List[byte], spec: Spec) -> bool ! worktree.WorkErrors {
+    if !spec.icase && under(value, spec.pattern) { return true }
+    if !spec.icase && (spec.literal || !special(spec.pattern)) { return false }
+    var found = false, failed = false
+    region matching {
+        let path = folded(value, spec.icase)
+        found = under(path, spec.pattern)
+        if !found && !spec.literal {
+            found = wildcard(spec.pattern, path, spec.glob) else |_| {
+                failed = true
+                false
+            }
+        }
+    }
+    // A failed match runs again outside, where its message can leave.
+    if failed { return wildcard(spec.pattern, folded(value, spec.icase), spec.glob)? }
+    found
+}
+
 fn selected(value: List[byte], specs: List[Spec]) -> bool ! worktree.WorkErrors {
     var included = specs.len == 0
     var positive = false
@@ -253,16 +283,14 @@ fn selected(value: List[byte], specs: List[Spec]) -> bool ! worktree.WorkErrors 
     if !positive { included = true }
     for spec in specs {
         if spec.exclude { continue }
-        let path = folded(value, spec.icase)
-        if under(path, spec.pattern) || !spec.literal && wildcard(spec.pattern, path, spec.glob)? {
+        if matches(value, spec)? {
             included = true
         }
     }
     if !included { return false }
     for spec in specs {
         if !spec.exclude { continue }
-        let path = folded(value, spec.icase)
-        if under(path, spec.pattern) || !spec.literal && wildcard(spec.pattern, path, spec.glob)? {
+        if matches(value, spec)? {
             return false
         }
     }
