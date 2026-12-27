@@ -33,6 +33,16 @@
 - `rm` names the files it removes, or refuses, in the index's order, as Git
   does. It used the order of its arguments.
 
+### status and diff look only at the paths they are given
+
+- `status` applies its paths first, as Git does. A file moved in or out of them
+  is an addition or a removal, not half of a rename, and an untracked file named
+  by its path is listed, not the directory above it. Only the entries named are
+  refreshed in the index.
+- `status` and `diff` given paths no longer look at the rest of the work tree,
+  or refuse for what is there. `diff` refreshes the index only where a file it
+  compared differs by its stat alone.
+
 ### check-progress runs every step after a red one
 
 - `tools/check-progress` stopped at its first failing step, so one red row hid
