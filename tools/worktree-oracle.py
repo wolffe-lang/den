@@ -67,6 +67,8 @@ for name,cmd,fixture,ops in [
  ('modified',['rm','a.txt'],'two',[write('a.txt',b'local\n')]),('force',['rm','-f','a.txt'],'two',[write('a.txt',b'local\n')]),
  ('staged',['rm','a.txt'],'staged',[]),('both',['rm','a.txt'],'both',[]),('cached-both',['rm','--cached','a.txt'],'both',[]),
  ('cached-staged',['rm','--cached','a.txt'],'staged',[]),('missing',['rm','missing'],'two',[]),
+ ('order',['rm','b.txt','a.txt'],'two',[]),('order-overlap',['rm','-r','dir','a.txt','dir'],'nested',[]),
+ ('order-refused',['rm','b.txt','a.txt'],'two',[write('a.txt',b'local\n'),write('b.txt',b'local\n')]),
 ]:case('rm-'+name,cmd,fixture,ops)
 for name,cmd,ops in [
  ('file',['mv','a.txt','moved'],[]),('modified',['mv','a.txt','moved'],[write('a.txt',b'local\n')]),
