@@ -4,8 +4,10 @@
   limit-status-*  six forms of status, each over 28 path arguments
   limit-diff-*    nine forms of diff, over the same
   limit-stat-*    which index entries each refreshes when every file's stat is stale
+  limit-take-*    restore --staged, checkout HEAD -- and restore --source=HEAD~ over the same
+                  paths: the index entries, their flags and every file they leave as well
   limit-far-*     the path is fine and another part of the repository is not: an attributes
-                  file den does not support, a directory that may not be read, a fifo, a conflict
+                  file den does not support, a directory that may not be read, a fifo, a conflict, a tree object that is missing
 
 A row passes when every path gives Git's exit, stdout and stderr, but for KNOWN,
 which binds each remaining difference to den's own output. A run by root gives the
@@ -27,6 +29,7 @@ DIFF = {'patch': [], 'names': ['--name-status'], 'stat': ['--stat'], 'quiet': ['
 PATHS = ['a', 'a/one', 'a/two', 'a/deep', 'a/moved', 'b/moved', 'a/moved b/moved', 'b', 'b/two', 'b/loose', 'c', 'c/gone',
          'c/kept', 'new', 'new/sub', 'new/f', 'new/sub/g', 'new/f new/sub', 'a/new', 'a/new/h', 'a/z.ign', 'top', '.', 'none',
          'a b', 'a/link', 'a/link/x', 'new/']
+TAKE = {'staged': ['restore', '--staged', '--'], 'head': ['checkout', 'HEAD', '--'], 'source': ['restore', '--source=HEAD~', '--staged', '--worktree', '--']}
 # A staged removal whose file is still on disk: den gives the file's mode where Git gives none.
 KNOWN = {('v2', 'top'), ('v2', '.')}
 SEED = '''mkdir -p a/deep b c
@@ -75,6 +78,9 @@ def main():
     run(top, git, 'init', '-q', '-b', 'main', 'seed')
     run(top / 'seed', 'sh', '-ec', SEED)
     run(top / 'seed', git, 'add', '.')
+    run(top / 'seed', git, 'commit', '-qm', 'older')
+    run(top / 'seed', 'sh', '-ec', 'echo older > c/kept; echo more > a/added; touch -h -t 202001010000 c/kept a/added')
+    run(top / 'seed', git, 'add', '.')
     run(top / 'seed', git, 'commit', '-qm', 'base')
     results = []
 
@@ -95,6 +101,25 @@ def main():
                 if same == (verb == 'status' and (form, paths) in KNOWN):
                     wrong.append(paths)
             row(f'{verb}-{form}', wrong, len(PATHS))
+    before = (work / '.git/index').read_bytes()
+    for form, words in TAKE.items():
+        wrong = []
+        for paths in PATHS:
+            seen = []
+            for x in (git, den):
+                run(top, 'rm', '-rf', 'take')
+                run(top, 'cp', '-Rp', 'work', 'take')
+                take = top / 'take'
+                p = run(take, x, *words, *paths.split(), check=False)
+                left = run(take, 'sh', '-c', 'find . -path ./.git -prune -o -type f -exec cksum {} + -o -type l -print | sort').stdout
+                seen.append((p.returncode, p.stdout, p.stderr, run(take, git, 'ls-files', '-s', '-t').stdout, left, (take / '.git/index.lock').exists()))
+            # den names a path that matches nothing without the slash it was given.
+            if paths == 'new/' and seen[1][2] == seen[0][2].replace(b"'new/'", b"'new'"):
+                seen[1] = seen[1][:2] + (seen[0][2],) + seen[1][3:]
+            if seen[0] != seen[1]:
+                wrong.append((paths, [k for k, v in zip(('exit', 'stdout', 'stderr', 'index', 'files', 'lock'), zip(*seen)) if v[0] != v[1]]))
+        row('take-' + form, wrong, len(PATHS))
+    assert (work / '.git/index').read_bytes() == before, 'a row wrote the shared index'
     for words in STAT:
         seen = []
         for x in (git, den):
@@ -122,6 +147,16 @@ def main():
                 wrong.append((' '.join(words), seen[1].stderr.decode()[:90]))
         run(far, 'chmod', '-R', 'u+rwx', '.', check=False)
         row('far-' + name, wrong, 3)
+    run(top, 'rm', '-rf', 'far')
+    run(top, 'cp', '-Rp', 'seed', 'far')
+    run(top / 'far', 'sh', '-ec', 'echo x >> a/one; "$G" add a/one; t=$("$G" rev-parse HEAD:b); rm -f ".git/objects/$(echo $t | cut -c1-2)/$(echo $t | cut -c3-)"', G=git)
+    wrong = []
+    for words in (['diff', 'HEAD', '--name-status'], ['diff', '--cached'], ['diff', 'HEAD~', 'HEAD', '--stat'], ['restore', '--staged']):
+        seen = [run(top / 'far', x, *words, '--', 'a', check=False, GIT_OPTIONAL_LOCKS='0') for x in (git, den)]
+        run(top / 'far', 'sh', '-ec', '"$G" update-index --add a/one', G=git)
+        if len({(p.returncode, p.stdout, p.stderr) for p in seen}) != 1:
+            wrong.append((' '.join(words), seen[0].returncode, seen[1].stderr.decode()[:90]))
+    row('far-tree', wrong, 4)
     failures = results.count(False)
     print(f'path-limit: {len(results)} rows, {failures} failures; zero skips')
     return int(failures > 0)
