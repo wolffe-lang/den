@@ -450,7 +450,7 @@ pub fn restore_paths(
             Unsupported(feature) => { return Unsupported(feature) },
             _ => { return Fatal("could not resolve {name}") },
         }
-        source = flatten_tree_at(ctx.repo, id, paths)?
+        source = flatten_tree(ctx.repo, id)?
     } else {
         for entry in value.entries {
             if !selected(entry.path, paths) { continue }
