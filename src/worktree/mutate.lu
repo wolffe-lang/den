@@ -128,7 +128,9 @@ pub fn remove_paths(
             parents_verified(ctx, path, mut verified, mut work) else |e| match e {
                 not_found => { there = false },
                 Fatal(_) => { there = false },
-                denied => { return denied },
+                denied => {
+                    return Unsupported("worktree tracked path {text(path)?}: Permission denied")
+                },
                 _ => { return io },
             }
             if there && entry.stat[6] == 0o160000 {
@@ -148,7 +150,17 @@ pub fn remove_paths(
                     symlinks,
                     mut verified,
                     mut work,
-                )?
+                ) else |_| {
+                    let _ = fs_lstat(absolute(ctx, path)?) else |e| match e {
+                        denied => {
+                            return Unsupported(
+                                "worktree tracked path {text(path)?}: Permission denied",
+                            )
+                        },
+                        _ => { return io },
+                    }
+                    return io
+                }
                 if seen.present && !seen.clean {
                     seen = tracked_checked(
                         ctx,
