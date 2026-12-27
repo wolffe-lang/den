@@ -742,6 +742,37 @@ fn nothing_at(path: List[byte]) -> FlatEntry {
     FlatEntry { path: copy path, mode: 0, id: oid.Oid { algorithm: "", bytes: List[byte]() } }
 }
 
+// Whether HEAD's tree holds value's entries at paths, in any order.
+fn base_entries_hold(
+    ctx: Context,
+    value: index.Index,
+    paths: List[List[byte]],
+) -> bool ! WorkErrors {
+    let root = index.parsed_root(value)?
+    if root.len != 1 { return false }
+    var reader = object.reader_batch(ctx.repo)
+    defer object.release(mut reader)
+    var holds = false
+    region reading {
+        var present = List[int](), hashes = 0, reads = 0
+        for i in path_order(paths) {
+            let at = index_at(value.entries, paths[i])
+            if at >= 0 { (mut present).push(at) }
+        }
+        let absent = List[List[byte]]()
+        holds = index_holds(
+            reader,
+            value,
+            root[0],
+            present,
+            absent,
+            mut hashes,
+            mut reads,
+        ) else false
+    }
+    holds
+}
+
 /// Whether HEAD's tree holds what target would replace in value. false only
 /// when value's TREE extension names HEAD's tree and an entry that target
 /// changes, adds or removes is not as HEAD has it: something is staged that a

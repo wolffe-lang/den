@@ -79,7 +79,7 @@ pub fn remove_paths(
     validate_specs(paths)?
     let _ = index.serialize(value)?
     if paths.len == 0 { return Fatal("No pathspec was given. Which files should I remove?") }
-    let snapshot = scan_index(ctx, value)?
+    var snapshot = scan_index(ctx, value)?
     var targets = List[List[byte]]()
     for path in paths {
         var matched = false
@@ -98,6 +98,12 @@ pub fn remove_paths(
     }
     var local = List[List[byte]](), staged = List[List[byte]](), both = List[List[byte]]()
     if !options.force {
+        // A path is removed because its entry is HEAD's. Where the scan has that
+        // from the index's cache tree alone, the entries are checked first.
+        if snapshot.assumed && !base_entries_hold(ctx, value, targets)? {
+            snapshot.head_entries = flatten_tree(ctx.repo, snapshot.head.commits[0])?
+            snapshot.assumed = false
+        }
         for path in targets {
             let at = index_at(snapshot.index.entries, path)
             if at < 0 { return invalid_index }
