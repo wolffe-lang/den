@@ -15,6 +15,8 @@ def run(repo, *args):
     return p.stdout.decode().strip()
 def seed(kind, repo):
     repo.mkdir(); run(repo, 'init', '-q')
+    # Git would start maintenance after a commit here, and its lock file could be copied with the fixture.
+    for key, value in (('gc.auto', '0'), ('maintenance.auto', 'false')): run(repo, 'config', key, value)
     (repo/'a').write_bytes(b'first\nmiddle\nlast\n'); (repo/'keep').write_bytes(b'keep\n')
     run(repo, 'add', '.'); run(repo, 'commit', '-qm', 'base')
     first = run(repo, 'rev-parse', 'HEAD'); run(repo, 'branch', 'topic')

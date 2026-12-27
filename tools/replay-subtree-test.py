@@ -40,6 +40,8 @@ BASE = {'a/b/f.txt': 'f\n', 'a/b/g.txt': 'g\n', 'a/c.txt': 'c\n', 'a-x': 'ax\n',
 
 def seed(repo):
     repo.mkdir(); git(repo, 'init', '-q')
+    # Git would start maintenance after a commit here, and its lock file could be copied with the fixture.
+    for key, value in (('gc.auto', '0'), ('maintenance.auto', 'false')): git(repo, 'config', key, value)
     for path, text in BASE.items(): write(repo / path, text)
     git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'base'); git(repo, 'branch', 'topic')
     write(repo / 'a/c.txt', 'c ours\n'); write(repo / 'same-x/u.txt', 'u ours\n'); git(repo, 'commit', '-qam', 'ours')
