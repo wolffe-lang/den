@@ -255,6 +255,19 @@ fn special(pattern: List[byte]) -> bool {
     false
 }
 
+/// The paths specs name, where each that includes anything is a plain path; else
+/// none, for everything. A tree read at these paths holds all that specs select,
+/// and an excluding spec is left to selected.
+fn plain_paths(specs: List[Spec]) -> List[List[byte]] {
+    var out = List[List[byte]]()
+    for spec in specs {
+        if spec.exclude { continue }
+        if spec.icase || !spec.literal && special(spec.pattern) { return List[List[byte]]() }
+        (mut out).push(copy spec.pattern)
+    }
+    out
+}
+
 // One spec against one path. The match table is dropped with its region: an
 // index's every path is asked.
 fn matches(value: List[byte], spec: Spec) -> bool ! worktree.WorkErrors {

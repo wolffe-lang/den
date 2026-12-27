@@ -43,6 +43,16 @@
   or refuse for what is there. `diff` refreshes the index only where a file it
   compared differs by its stat alone.
 
+### restore, checkout and diff read only a path's own directories of a tree
+
+- `restore --staged`, `restore --source`, `checkout <tree-ish> -- <path>`, and
+  `diff` against a commit read the whole tree before applying their paths. They
+  now read the directories above and below the paths, and no longer stop for a
+  damaged or missing tree elsewhere.
+- `checkout <tree-ish> -- <path>` refuses a path the tree does not have, as Git
+  does, and changes nothing. It left out such a path and did the rest. It and
+  `restore` name every path that matches nothing, not the first alone.
+
 ### check-progress runs every step after a red one
 
 - `tools/check-progress` stopped at its first failing step, so one red row hid
