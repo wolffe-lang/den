@@ -756,28 +756,51 @@ pub fn plan_moves(
     plans
 }
 
+// entry at its place under plan's destination, its stat words fresh where the
+// file there is still what the entry says.
+fn moved_entry(ctx: Context, entry: index.Entry, plan: MovePlan) -> index.Entry ! WorkErrors {
+    var moved = copy entry
+    moved.path = owned_bytes(plan.destination)
+    bytes_add(mut moved.path, entry.path[plan.source.len..entry.path.len])
+    let file = read_file(ctx, moved.path, [copy moved])?
+    if file.mode == moved.stat[6] && oid.equal(file.id, moved.id) {
+        return entry_for(file, [copy moved], add_options())?
+    }
+    moved
+}
+
 /// Execute prevalidated renames and refresh each moved entry's own metadata.
 /// Caller holds index.lock. On a later filesystem error, completed moves remain
 /// visible (as with ordinary multi-path filesystem commands); index is not saved.
 pub fn move_paths(ctx: Context, mut value: index.Index, plans: List[MovePlan]) -> () ! WorkErrors {
-    let _ = index.serialize(value)?
+    // Every plan moves entries the index began with: no destination is another
+    // plan's source (plan_moves). They keep their places until the index is
+    // rebuilt, once, after the last rename.
+    var changes = index.replacements(value)?
     for plan in plans {
         safe_parents(ctx, plan.source, false)?
         safe_parents(ctx, plan.destination, false)?
-        let before = copy value
         fs_rename(absolute(ctx, plan.source)?, absolute(ctx, plan.destination)?)?
-        for entry in before.entries {
-            if !under(entry.path, plan.source) { continue }
-            var target = owned_bytes(plan.destination)
-            bytes_add(mut target, entry.path[plan.source.len..entry.path.len])
-            var moved = copy entry
-            moved.path = target
-            let file = read_file(ctx, moved.path, [copy moved])?
-            if file.mode == moved.stat[6] && oid.equal(file.id, moved.id) {
-                moved = entry_for(file, [copy moved], add_options())?
+        for at in 0..value.entries.len {
+            if !under(value.entries[at].path, plan.source) { continue }
+            // The file's bytes go with the region; a failed read runs again
+            // outside it, where its message can leave.
+            var kept = List[index.Entry](), failed = false
+            region reading {
+                let found = moved_entry(ctx, value.entries[at], plan) else |_| {
+                    failed = true
+                    copy value.entries[at]
+                }
+                if !failed { (mut kept).push(copy found) }
             }
-            value = index.remove_path(value, entry.path)?
-            value = index.replace_entry(value, moved)?
+            let moved = if failed {
+                moved_entry(ctx, value.entries[at], plan)?
+            } else {
+                copy kept[0]
+            }
+            index.omit(mut changes, value, value.entries[at].path)?
+            index.put_replacement(mut changes, mut value, moved)?
         }
     }
+    index.finish_replacements(mut changes, mut value)?
 }
