@@ -90,7 +90,7 @@ fn record_below(
             same = names(out, name, name_at)
         }
     }
-    if !same { return false }
+    if !same && name.len == 0 { return false }
     var k = from
     while k < to {
         let i = asked[k]
