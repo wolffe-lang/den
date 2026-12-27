@@ -147,6 +147,7 @@ fn faults(root: str) -> () ! worktree.WorkErrors {
         ctx,
         value,
         include_untracked,
+        [],
         options.ignored,
         "",
         mut ignores,
@@ -168,6 +169,7 @@ fn faults(root: str) -> () ! worktree.WorkErrors {
         mut row_lookups,
         mut merge_counts,
         same,
+        [],
     )?
     fault_mark("rows")
     let snapshot = worktree.Snapshot {

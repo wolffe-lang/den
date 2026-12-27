@@ -357,9 +357,14 @@ fn pending_tree(ctx: worktree.Context, name: str) -> List[Pending] ! worktree.Wo
     pending_flat(ctx, worktree.flatten_tree(ctx.repo, id)?)?
 }
 
-fn pending_index(ctx: worktree.Context, value: index.Index) -> List[Pending] ! worktree.WorkErrors {
+fn pending_index(
+    ctx: worktree.Context,
+    value: index.Index,
+    specs: List[Spec],
+) -> List[Pending] ! worktree.WorkErrors {
     var out = List[Pending]()
     for entry in value.entries {
+        if !selected(entry.path, specs)? { continue }
         if index.stage(entry) != 0 { return Unsupported("diff unmerged index") }
         if entry.extended & 0x2000 != 0 { continue }
         (mut out).push(pending_entry(ctx, worktree.FlatEntry { path: copy entry.path, mode: entry.stat[6], id: copy entry.id })?)
@@ -396,6 +401,7 @@ fn pending_worktree(
     mut clean: int,
     paired: bool,
     mut before: List[Pending],
+    specs: List[Spec],
 ) -> List[Pending] ! worktree.WorkErrors {
     let autocrlf = (ctx.repo.config["core.autocrlf"] else "false").lower()
     if autocrlf != "false" && autocrlf != "0" { return Unsupported("core.autocrlf={autocrlf}") }
@@ -410,6 +416,8 @@ fn pending_worktree(
     var at = -1
     for entry in value.entries {
         at += 1
+        // A path not asked for is not looked at.
+        if !selected(entry.path, specs)? { continue }
         if index.stage(entry) != 0 { return Unsupported("diff unmerged index") }
         if entry.stat[6] == 0o160000 {
             if !fs.is_dir("{ctx.root}/{text(entry.path)?}") { continue }
@@ -680,6 +688,7 @@ fn diff_policies(
 /// reads a file only when its stat is not clean against its entry.
 fn collect_known(ctx: worktree.Context, options: Options) -> Collected ! worktree.WorkErrors {
     worktree.check_attributes(ctx)?
+    let specs = pathspecs(ctx, options.paths)?
     var hashed = List[Hashed]()
     var before = List[Pending](), after = List[Pending]()
     var value = index.empty(2)?
@@ -757,7 +766,7 @@ fn collect_known(ctx: worktree.Context, options: Options) -> Collected ! worktre
                 let head = worktree.head(ctx)?
                 if head.commits.len > 0 { before = pending_head(ctx, value, head.commits[0])? }
             }
-            after = pending_index(ctx, value)?
+            after = pending_index(ctx, value, specs)?
         } else {
             let paired = options.revisions.len == 0 &&
                 options.paths.len == 0 &&
@@ -765,7 +774,7 @@ fn collect_known(ctx: worktree.Context, options: Options) -> Collected ! worktre
             if options.revisions.len == 1 {
                 before = pending_tree(ctx, options.revisions[0])?
             } else if !paired {
-                before = pending_index(ctx, value)?
+                before = pending_index(ctx, value, specs)?
             }
             var clean = 0
             after = pending_worktree(
@@ -776,6 +785,7 @@ fn collect_known(ctx: worktree.Context, options: Options) -> Collected ! worktre
                 mut clean,
                 paired,
                 mut before,
+                specs,
             )?
             stat_clean = clean == value.entries.len && hashed.len == 0
         }
@@ -784,7 +794,6 @@ fn collect_known(ctx: worktree.Context, options: Options) -> Collected ! worktre
         before = without_gitlinks(before)
         after = without_gitlinks(after)
     }
-    let specs = pathspecs(ctx, options.paths)?
     let (old, new) = differing(chosen(before, specs)?, chosen(after, specs)?)
     // A worktree diff's context comes unopened (diff.dispatch): its packs
     // open here, once, only when a body is read from the object store.

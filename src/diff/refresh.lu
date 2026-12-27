@@ -83,6 +83,18 @@ fn state_of(
     current(ctx, prior, written, filemode, symlinks, value, mut directories, mut verified)?
 }
 
+/// Whether collect hashed a file that is unchanged but for its stat words. Only
+/// such a path, among those compared, sets off a refresh; without one nothing
+/// would be written, and no other entry need be looked at.
+fn stat_only(hashed: List[Hashed]) -> bool {
+    for file in hashed {
+        if file.state.mode == file.entry.stat[6] && oid.equal(file.state.id, file.entry.id) {
+            return true
+        }
+    }
+    false
+}
+
 /// refresh's answer without reading a file twice (den#101). An entry collect
 /// hashed answers from that hash; an entry collect did not hash (it was
 /// stat-clean, or outside the pathspec) answers as refresh does, by reading

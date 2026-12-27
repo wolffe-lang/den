@@ -109,6 +109,7 @@ fn status_command(
     let snapshot = scan_status_ignoring_observed(
         ctx,
         options.untracked != "no",
+        options.paths,
         options.ignored,
         ignore_option,
         mut warnings,

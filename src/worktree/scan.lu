@@ -762,7 +762,8 @@ pub fn walk_submodules_observed(
             if !relevant { continue }
             if !include_untracked {
                 var tracked = false
-                if paths.len == 0 {
+                if selected(path, paths) {
+                    // Every entry below a selected path is selected.
                     tracked = tracked_under(value.entries, path)
                 } else {
                     for entry in value.entries {
@@ -1390,6 +1391,7 @@ fn compare_status_counted(
         mut counts,
         mut merged,
         false,
+        [],
     )?
 }
 
@@ -1430,6 +1432,7 @@ pub fn status_rows(
     mut counts: Lookups,
     mut merged: Lookups,
     same: bool,
+    paths: List[List[byte]],
 ) -> List[StatusRow] ! WorkErrors {
     // HEAD's entries and the index's are merged where they lie, both in path
     // order; a path is copied only into a row. The file cursor finds each
@@ -1471,6 +1474,13 @@ pub fn status_rows(
         }
         if old >= 0 { ti = old + 1 }
         ni = next
+        // The walk looked at the paths given alone: no other file was seen.
+        let asked = if staged >= 0 {
+            selected(value.entries[staged].path, paths)
+        } else {
+            selected(tree[old].path, paths)
+        }
+        if !asked { continue }
         let disk = if staged >= 0 {
             file_at_cursor(files, value.entries[staged].path, mut fi, mut merged)
         } else {
@@ -1600,6 +1610,7 @@ pub fn scan_index_held(ctx: Context, value: index.Index, validated: bool) -> Sna
         mut row_lookups,
         mut merge_counts,
         false,
+        [],
     )?
     Snapshot {
         context: copy ctx,
@@ -1860,6 +1871,7 @@ fn scan_for_commit(
             mut row_lookups,
             mut merge_counts,
             false,
+            [],
         )?
     }
     Snapshot {
@@ -2111,6 +2123,7 @@ pub fn scan_status_ignoring(
     scan_status_ignoring_observed(
         ctx,
         include_untracked,
+        [],
         show_ignored,
         ignore_option,
         mut warnings,
@@ -2129,6 +2142,7 @@ pub fn scan_status_ignoring(
 pub fn scan_status_ignoring_observed(
     ctx: Context,
     include_untracked: bool,
+    paths: List[List[byte]],
     show_ignored: bool,
     ignore_option: str,
     mut warnings: List[str],
@@ -2148,6 +2162,7 @@ pub fn scan_status_ignoring_observed(
         ctx,
         value,
         include_untracked,
+        paths,
         show_ignored,
         ignore_option,
         mut ignores,
@@ -2167,6 +2182,7 @@ pub fn scan_status_ignoring_observed(
         mut row_lookups,
         mut merge_counts,
         same,
+        paths,
     )?
     Snapshot {
         context: copy ctx,
@@ -2227,6 +2243,7 @@ pub fn status_walk(
     ctx: Context,
     value: index.Index,
     include_untracked: bool,
+    paths: List[List[byte]],
     show_ignored: bool,
     ignore_option: str,
     mut ignores: ignore.Cache,
@@ -2237,6 +2254,7 @@ pub fn status_walk(
         ctx,
         value,
         include_untracked,
+        paths,
         show_ignored,
         ignore_option,
         mut ignores,
@@ -2250,6 +2268,7 @@ fn status_walked(
     ctx: Context,
     value: index.Index,
     include_untracked: bool,
+    paths: List[List[byte]],
     show_ignored: bool,
     ignore_option: str,
     mut ignores: ignore.Cache,
@@ -2261,7 +2280,7 @@ fn status_walked(
         ctx,
         value,
         include_untracked,
-        [],
+        paths,
         true,
         show_ignored,
         ignore_option,
@@ -2292,6 +2311,7 @@ pub fn status_compared(
     mut row_lookups: Lookups,
     mut merge_counts: Lookups,
     same: bool,
+    paths: List[List[byte]],
 ) -> List[StatusRow] ! WorkErrors {
     var failed = false
     var kept = List[StatusRow]()
@@ -2311,6 +2331,7 @@ pub fn status_compared(
             mut next_lookups,
             mut next_counts,
             same,
+            paths,
         ) else |_| {
             failed = true
             List[StatusRow]()
@@ -2334,6 +2355,7 @@ pub fn status_compared(
             mut row_lookups,
             mut merge_counts,
             same,
+            paths,
         )?
     }
     kept
