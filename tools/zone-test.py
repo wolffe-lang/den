@@ -360,14 +360,44 @@ DATED_FORMS = [
     ('wall-epoch-day', '1970-01-01 00:00:00'),
     ('wall-summer', '2024-07-01 12:00:00'),
     ('wall-winter', '2024-01-15 12:00:00'),
+    # Git takes no date from 2100 on, but for seconds given with a zone.
+    ('late-epoch-taken', '@4102444799'),
+    ('late-epoch', '@4102444800'),
+    ('late-epoch-year', '@4102462800'),
+    ('late-epoch-far', '@99999999999'),
+    ('late-epoch-last', '@9223372036854775807'),
+    ('late-epoch-zoned', '@4102444800 +0000'),
+    ('late-epoch-last-zoned', '@9223372036854775807 +0000'),
+    ('late-digits-taken', '4102444799'),
+    ('late-digits', '4102444800'),
+    ('late-digits-zoned', '4102444800 +0000'),
+    ('late-wall-taken', '2099-12-31 12:00:00'),
+    ('late-wall-2099', '2099-12-31 23:59:59'),
+    ('late-wall-2100', '2100-01-01 00:00:00'),
+    ('late-wall-far', '2500-06-01 00:00:00'),
+    ('late-iso-taken', '2099-12-31 23:59:59 +0000'),
+    ('late-iso-west', '2099-12-31 23:59:59 -0500'),
+    ('late-iso-east', '2100-01-01 03:00:00 +0530'),
+    ('late-iso-2100', '2100-01-01 00:00:00 +0000'),
+    ('late-rfc-taken', 'Thu, 31 Dec 2099 23:59:59 +0000'),
+    ('late-rfc-2100', 'Fri, 1 Jan 2100 00:00:00 +0000'),
 ]
+# With --date Git reads a date it cannot take a second time, more loosely: as another date, most often
+# one of this year, or as a wrapped number that it then refuses under that name. den refuses the date as
+# written. It also refuses, before it commits, the last date's summary.
+for _zone, _, _ in DATED_ZONES:
+    for _form, _text in DATED_FORMS:
+        if _form.startswith('late-') and not _form.endswith(('-taken', 'epoch-zoned', 'last-zoned')) and not (
+                _form == 'late-wall-2099' and _zone in ('posix-rule-east', 'fixed-east', 'utc')):
+            REFUSED['dated/%s/%s/option' % (_zone, _form)] = 'invalid date format: ' + _text
+    REFUSED['dated/%s/late-epoch-last-zoned/option' % _zone] = 'commit summary date range'
 
 
 def dated_family():
     for zlabel, zone, tzdir in DATED_ZONES:
         for flabel, form in DATED_FORMS:
             for how in ('environment', 'option'):
-                if how == 'option' and not flabel.startswith(('wall-iso', 'epoch-before-change', 'explicit-raw')):
+                if how == 'option' and not flabel.startswith(('wall-iso', 'epoch-before-change', 'explicit-raw', 'late-')):
                     continue
                 name = 'dated/%s/%s/%s' % (zlabel, flabel, how)
                 env = {'TZ': zone, 'TZDIR': str(tzdir) if tzdir else None}
@@ -385,6 +415,17 @@ def dated_family():
                     made[tool] = None if q.returncode else [g(work, 'cat-file', 'commit', head),
                                                             (work / '.git/logs/HEAD').read_text().splitlines()[-1]]
                 record(name, res['git'], res['den'], extra=made)
+    for zlabel, zone, tzdir in DATED_ZONES[:1] + DATED_ZONES[4:5]:
+        for flabel, form in DATED_FORMS:
+            if not flabel.startswith('late-'):
+                continue
+            res, made = {}, {}
+            for tool in ('git', 'den'):
+                work = fresh(ROOT / 'dated-tag' / tool / zlabel / flabel)
+                q = run([TOOLS[tool], 'tag', '-a', 't', '-m', 'dated'], work, env={'TZ': zone, 'TZDIR': None, 'GIT_COMMITTER_DATE': form})
+                res[tool] = result(q)
+                made[tool] = None if q.returncode else g(work, 'cat-file', 'tag', 't')
+            record('dated/%s/%s/tag' % (zlabel, flabel), res['git'], res['den'], extra=made)
 
 
 # ---- wall: readings about each 2024 change ------------------------------------
@@ -429,7 +470,8 @@ def amend_family():
                          ('utc', 'UTC')]:
         for slabel, stamp in [('long-zone', b'1710053999 +00000'), ('short-zone', b'1710053999 +000'),
                               ('long-zone-fall', b'1730613599 +00000'), ('long-zone-east', b'1711846799 +00000'),
-                              ('long-zone-small', b'50000000 +00000')]:
+                              ('long-zone-small', b'50000000 +00000'), ('long-zone-late-taken', b'4102444799 +00000'),
+                              ('long-zone-late', b'4102444800 +00000'), ('long-zone-last', b'9223372036854775807 +00000')]:
             name = 'amend/%s/%s' % (zlabel, slabel)
             res, made = {}, {}
             for tool in ('git', 'den'):
