@@ -36,7 +36,7 @@ pub fn zone_dir() -> str {
 }
 
 /// The local zone: TZ, or /etc/localtime when TZ is unset.
-pub fn local_zone() -> LocalZone ! CommitErrors {
+pub fn local_zone() -> LocalZone ! {Unsupported(str)} {
     let value = env_get("TZ") else |e| match e {
         missing => { return zone_spec(":/etc/localtime") },
         utf8 => { return Unsupported("commit non-UTF-8 TZ") },
@@ -333,16 +333,126 @@ fn checked(value: str, spec: str) -> LocalZone {
 
 /// Seconds east of UTC in force at `unix_s` in `zone`. A file std.time
 /// cannot open or read is UTC, as the C library reads one (measured).
-pub fn zone_offset(zone: LocalZone, unix_s: int) -> int ! CommitErrors {
+pub fn zone_offset(zone: LocalZone, unix_s: int) -> int ! {Unsupported(str)} {
     if zone.refusal != "" { return Unsupported(zone.refusal) }
-    if zone.spec == "" { return 0 }
+    // Past any year a date can hold, std.time's rule arithmetic would trap.
+    if zone.spec == "" || unix_s > 9000000000000000000 { return 0 }
     time.offset_at(zone.spec, unix_s) else 0
 }
 
 /// The local offset in force at `unix_s`: Git's offset for a date it is
 /// not given (measured exact at the instant, both sides of a change).
-pub fn local_offset(unix_s: int) -> int ! CommitErrors {
+pub fn local_offset(unix_s: int) -> int ! {Unsupported(str)} {
     zone_offset(local_zone()?, unix_s)?
+}
+
+/// The local zone held for a command that shows many dates: std.time reads a
+/// zone file again for every date it is asked about. held: the file's change
+/// times, the offset from each on, the offset before the first and the POSIX
+/// rule for times past the last ("" for none) are here. Otherwise std.time is
+/// asked for each date. A rule spelled in TZ needs no file and is not held.
+pub struct LocalClock {
+    zone: LocalZone,
+    held: bool,
+    times: List[int],
+    offsets: List[int],
+    first: int,
+    rule: str,
+}
+
+fn asked_clock(zone: LocalZone) -> LocalClock {
+    LocalClock { zone: zone, held: false, times: [], offsets: [], first: 0, rule: "" }
+}
+
+/// The clock of a command that shows no local date.
+pub fn utc_clock() -> LocalClock { asked_clock(utc_zone()) }
+
+/// local_zone's clock. A value den does not read as Git does is refused by name.
+pub fn local_clock() -> LocalClock ! {Unsupported(str)} { zone_clock(local_zone()?)? }
+
+/// The clock of a given zone: its file read once and held, when it names one.
+pub fn zone_clock(zone: LocalZone) -> LocalClock ! {Unsupported(str)} {
+    if zone.refusal != "" { return Unsupported(zone.refusal) }
+    let path = zone_file(zone.spec)
+    if path == "" { return asked_clock(zone) }
+    // std.time judges the whole file once; one it refuses is UTC (zone_offset).
+    let _ = time.offset_at(zone.spec, 0) else |_| { return utc_clock() }
+    let data = fs_read_bytes(path) else |_| { return asked_clock(zone) }
+    held_clock(zone, data)
+}
+
+// The file a spelling names, or "" when it may be a rule: a rule has a digit.
+fn zone_file(spec: str) -> str {
+    if spec.starts_with(":") { return spec[1..] }
+    if spec == "" || spec.starts_with("/") { return spec }
+    for b in spec.bytes() { if digit(b as int) { return "" } }
+    "{zone_dir()}/{spec}"
+}
+
+fn unsigned(data: List[byte], start: int, count: int) -> int {
+    var n = 0
+    for i in start..start + count { n = n * 256 + data[i] as int }
+    n
+}
+
+fn signed(data: List[byte], start: int) -> int {
+    let n = unsigned(data, start, 4)
+    if n >= 2147483648 then n - 4294967296 else n
+}
+
+// The six counts of a zone file's header (RFC 8536, section 3.1) and the length
+// of its data block with times of `size` bytes, or an empty list.
+fn zone_block(data: List[byte], start: int, size: int) -> List[int] {
+    if start > data.len - 44 { return [] }
+    var out = List[int]()
+    for i in 0..6 { (mut out).push(unsigned(data, start + 20 + 4 * i, 4)) }
+    let length = out[3] * (size + 1) + out[4] * 6 + out[5] + out[2] * (size + 4) + out[0] + out[1]
+    if length > data.len - 44 - start { return [] }
+    (mut out).push(length)
+    out
+}
+
+// The table of a file std.time has accepted: the 64-bit block of version 2 or
+// later, with no leap seconds. Any other file is not held.
+fn held_clock(zone: LocalZone, data: List[byte]) -> LocalClock {
+    let old = zone_block(data, 0, 4)
+    if old.len == 0 || data[4] as int < 50 { return asked_clock(zone) }
+    let start = 44 + old[6]
+    let block = zone_block(data, start, 8)
+    if block.len == 0 || block[2] != 0 || block[4] == 0 { return asked_clock(zone) }
+    let changes = block[3], times = start + 44
+    let kinds = times + 8 * changes
+    let types = kinds + changes
+    var out = asked_clock(zone)
+    for i in 0..changes {
+        let kind = data[kinds + i] as int
+        if kind >= block[4] { return asked_clock(zone) }
+        (mut out.times).push(
+            signed(data, times + 8 * i) * 4294967296 + unsigned(data, times + 8 * i + 4, 4),
+        )
+        (mut out.offsets).push(signed(data, types + 6 * kind))
+    }
+    let footer = start + 44 + block[6] + 1
+    if footer > data.len - 1 { return asked_clock(zone) }
+    out.rule = str_from_utf8(data[footer..data.len - 1]) else |_| { return asked_clock(zone) }
+    out.first = signed(data, types)
+    out.held = true
+    out
+}
+
+/// Seconds east of UTC in force at `unix_s`: zone_offset's answer.
+pub fn clock_offset(clock: LocalClock, unix_s: int) -> int ! {Unsupported(str)} {
+    if !clock.held { return zone_offset(clock.zone, unix_s)? }
+    let count = clock.times.len
+    if clock.rule != "" && (count == 0 || unix_s >= clock.times[count - 1]) {
+        return zone_offset(zone_spec(clock.rule), unix_s)?
+    }
+    var lo = 0, hi = count
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if clock.times[mid] <= unix_s { lo = mid + 1 } else { hi = mid }
+    }
+    if lo == 0 then clock.first else clock.offsets[lo - 1]
 }
 
 /// The instant and offset Git gives a wall-clock reading in the local zone,
