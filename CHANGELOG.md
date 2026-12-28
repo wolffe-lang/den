@@ -88,6 +88,16 @@
   index from a caller, with the same errors and before they touch the disk. New:
   `index.check`, which makes `index.serialize`'s checks without its bytes.
 
+### Comparing commits takes no attributes from the index
+
+- `diff A B`, `log -p`, `log --stat`, `show` and `stash show` used a
+  `.gitattributes` that was staged but deleted on disk. Git does not: these
+  commands look at the files on disk and at `info/attributes`. A text file could
+  read as binary. `diff`, `diff --cached`, `diff <commit>` and the summary of
+  `commit` still use the index, as Git does.
+- They no longer read the index at all, so an index that is damaged or may not
+  be read no longer stops them.
+
 ### check-progress runs every step after a red one
 
 - `tools/check-progress` stopped at its first failing step, so one red row hid

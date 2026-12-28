@@ -1325,7 +1325,8 @@ state a decision uses: a specified text field wins over crlf, and `-crlf` alone 
 `-text`. `configured_attribute_driver(ctx, family, name)` is true when the merged
 configuration holds any `family.name.*` key; `diff_driver_binary(ctx, driver)`
 maps a configured `diff.<name>.binary` to binary for counts. A missing worktree
-attributes file falls back to its index blob. The byte lexer is shared: CR
+attributes file falls back to its index blob, except where only commits are
+compared (`diff A B`, `log`, `show`, `stash show`). The byte lexer is shared: CR
 separates tokens, NUL ends its physical line, and a closing C quote ends the
 initial pattern token without requiring following whitespace. Quoted patterns are
 C-unquoted; ASCII pattern/base/path folding honors `core.ignorecase`, including
@@ -1685,10 +1686,9 @@ ambiguity remain bytes; message transcoding is an explicit refusal.
 through `object.short_name`, which starts at `object.abbrev_start` (den#197).
 `history.patch` compares a root against an in-memory empty endpoint with
 `diff.changes` and `diff.render`; nonroots use `diff.collect_render`: collect
-resolves the changes' diff drivers while its own index is alive and
-`render_known` renders with them, so one index read per commit serves both the
-endpoints and the diff attributes, and rendering never holds the index. Both
-paths use
+resolves the changes' diff drivers and `render_known` renders with them.
+Neither path reads the index: comparing commits takes attributes from the files
+on disk and `info/attributes` alone, as Git does. Both paths use
 `diff.configured` defaults. They never invoke `diff.run` or `index.write_tree`.
 `diff.resolve` remains a compatibility adapter to the shared revision evaluator.
 Show handles loose/packed commits, blobs, raw tree entries, annotated tags and
