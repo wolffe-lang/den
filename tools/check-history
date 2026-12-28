@@ -20,6 +20,8 @@ for tier in native release; do
     tools/env python3 -I tools/history-test.py --tier "$tier"
     tools/env python3 -I tools/day-to-day-test.py --tier "$tier" --family dates $zone_requirement
     tools/env python3 -I tools/day-to-day-test.py --tier "$tier" --family decorations
+    # Local date styles in zones that are not UTC, beside the pinned Git.
+    tools/env python3 -I tools/local-date-test.py --tier "$tier"
 done
 for unit in pretty walk; do
     "$WOLF" conform-run "src/${unit}_test.lu" --checked --json > "target/${unit}-checked.json"
