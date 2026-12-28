@@ -3,6 +3,7 @@
 // Git (den#64 rows). No VCS implementation source was consulted.
 use delta
 use difftext
+use index
 use object
 use oid
 use worktree
@@ -432,7 +433,8 @@ pub fn combined(
     }
     let shown = resolved(ctx, options)?
     worktree.check_attributes(ctx)?
-    let attributes = worktree.read_index(ctx)?
+    // Commits only: no attributes come from the index (collect_known).
+    let attributes = index.empty(2)?
     var attribute_cache = worktree.attribute_cache(ctx)?
     let after = worktree.flatten_tree(ctx.repo, result)?
     var trees = List[List[worktree.FlatEntry]]()

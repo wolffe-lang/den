@@ -732,8 +732,7 @@ fn collect_known(ctx: worktree.Context, options: Options) -> Collected ! worktre
                     held: index.unheld(2)?,
                 }
             }
-            // The blobs' diff attributes resolve with index fallback.
-            value = worktree.read_index(ctx)?
+            // As for two commits below, no attributes come from the index.
             if options.reverse {
                 let changes = [Change { before: new, after: old, status: "M", percent: 0 }]
                 let policies = known_policies(ctx, changes, options, value)?
@@ -757,8 +756,9 @@ fn collect_known(ctx: worktree.Context, options: Options) -> Collected ! worktre
         }
         before = pending_tree(ctx, options.revisions[0], named)?
         after = pending_tree(ctx, options.revisions[1], named)?
-        // Attribute sources fall back to the index, as for every other diff.
-        value = worktree.read_index(ctx)?
+        // Attributes come from the files on disk and info/attributes alone, as in
+        // Git: a comparison of two commits never reads the index, so value stays
+        // empty here (tools/attribute-index-test.py).
     } else {
         // A worktree diff's read is held for its refresh (refresh_known), whose
         // transaction keeps it when the file under index.lock is unchanged.
