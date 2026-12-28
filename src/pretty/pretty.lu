@@ -21,17 +21,33 @@ fn zone_value(zone: str) -> int ! worktree.WorkErrors {
     if zone.starts_with("-") then -magnitude else magnitude
 }
 
+fn local_style(style: str) -> bool { style == "local" || style.ends_with("-local") }
+
+/// The clock a --date style needs: for a local one the zone commit records in,
+/// TZ or /etc/localtime when TZ is unset, refused by name when den does not read
+/// it as Git does.
+pub fn clock_for(style: str) -> commit.LocalClock ! worktree.WorkErrors {
+    if local_style(style) then commit.local_clock()? else commit.utc_clock()
+}
+
 /// Show seconds and a zone value in a --date style as Git does; Git's
-/// fatal (a local time before the epoch) is Fatal.
-pub fn shown(seconds: int, zone: int, style: str) -> str ! worktree.WorkErrors {
-    let value = commit_format.shown_date(seconds, zone, style)?
+/// fatal (a time before the epoch in its stored zone) is Fatal. clock is
+/// clock_for's for the same style, read once for all of a command's dates.
+pub fn shown(
+    seconds: int,
+    zone: int,
+    style: str,
+    clock: commit.LocalClock,
+) -> str ! worktree.WorkErrors {
+    let east = if local_style(style) then commit.clock_offset(clock, seconds)? else 0
+    let value = commit_format.shown_date(seconds, zone, east, style)?
     if value.fatal != "" { return Fatal(value.fatal) }
     value.text
 }
 
 /// Explicit numeric timestamp/offset rendering; no clock-relative output.
 pub fn date(seconds: int, zone: str, style: str) -> str ! worktree.WorkErrors {
-    shown(seconds, zone_value(zone)?, style)?
+    shown(seconds, zone_value(zone)?, style, clock_for(style)?)?
 }
 
 /// Git's Author:, Commit: and Tagger: text of a split identity: the
@@ -103,6 +119,18 @@ pub fn render(
     short_ids: List[str],
     abbreviate: bool,
 ) -> List[byte] ! worktree.WorkErrors {
+    render_at(value, format, date_style, short_ids, abbreviate, clock_for(date_style)?)?
+}
+
+/// render with the clock of date_style already read (clock_for).
+pub fn render_at(
+    value: walk.Commit,
+    format: str,
+    date_style: str,
+    short_ids: List[str],
+    abbreviate: bool,
+    clock: commit.LocalClock,
+) -> List[byte] ! worktree.WorkErrors {
     if short_ids.len != value.parents.len + 1 { return invalid }
     for field in value.headers.fields {
         if field.key == "encoding" && str_from_utf8(field.value)?.lower() != "utf-8" {
@@ -145,16 +173,18 @@ pub fn render(
             add(mut out, (if format == "fuller" then "Author:     " else "Author: ").bytes())
             add(mut out, person(raw))
             (mut out).push(10 as byte)
-            if format == "medium" { line(mut out, "Date:   {shown(seconds, zone, date_style)?}") }
+            if format == "medium" {
+                line(mut out, "Date:   {shown(seconds, zone, date_style, clock)?}")
+            }
             if format == "fuller" {
-                line(mut out, "AuthorDate: {shown(seconds, zone, date_style)?}")
+                line(mut out, "AuthorDate: {shown(seconds, zone, date_style, clock)?}")
             }
         } else if format == "full" || format == "fuller" {
             add(mut out, (if format == "fuller" then "Commit:     " else "Commit: ").bytes())
             add(mut out, person(raw))
             (mut out).push(10 as byte)
             if format == "fuller" {
-                line(mut out, "CommitDate: {shown(seconds, zone, date_style)?}")
+                line(mut out, "CommitDate: {shown(seconds, zone, date_style, clock)?}")
             }
         }
     }
@@ -227,6 +257,7 @@ fn identity_placeholder(
     role: byte,
     key: byte,
     date_style: str,
+    clock: commit.LocalClock,
 ) -> () ! worktree.WorkErrors {
     let field_name = if role == 97 as byte then "author" else "committer"
     var raw = commit_format.raw_identity(List[byte]())
@@ -270,7 +301,7 @@ fn identity_placeholder(
     } else {
         "short"
     }
-    add(mut out, shown(seconds, zone, style)?.bytes())
+    add(mut out, shown(seconds, zone, style, clock)?.bytes())
 }
 
 /// A user format (`--format=`, `format:`, `tformat:`) over the
@@ -278,13 +309,15 @@ fn identity_placeholder(
 /// author and committer names, emails and dates (%an %ae %al %aN %aE %aL
 /// %ad %aD %at %ai %aI %as, and %c?), and literal text. Every other
 /// placeholder, and the clock-relative %ar %ah %cr %ch, is refused by
-/// name. short_ids holds the commit then its parents, abbreviated.
+/// name. short_ids holds the commit then its parents, abbreviated; clock is
+/// clock_for(date_style).
 pub fn user_format(
     value: walk.Commit,
     format: str,
     date_style: str,
     short_ids: List[str],
     tree_short: str,
+    clock: commit.LocalClock,
 ) -> List[byte] ! worktree.WorkErrors {
     if short_ids.len != value.parents.len + 1 { return invalid }
     let spec = format.bytes()
@@ -334,7 +367,7 @@ pub fn user_format(
                 k == 105 ||
                 k == 73 ||
                 k == 115 {
-                identity_placeholder(mut out, value, c as byte, spec[i], date_style)?
+                identity_placeholder(mut out, value, c as byte, spec[i], date_style, clock)?
                 i += 1
             } else {
                 let name = str_from_utf8(spec[i - 2..i + 1]) else "%?"

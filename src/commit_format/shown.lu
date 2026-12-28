@@ -74,6 +74,14 @@ pub fn zone_seconds(zone: int) -> int {
     if zone < 0 then -seconds else seconds
 }
 
+// The zone value (hours and minutes as hhmm) shown for a local date.
+fn local_zone_value(seconds: int, east: int) -> int {
+    if seconds < -east || seconds >= 4102444800 - east { return 0 }
+    let minutes = (if east < 0 then -east else east) / 60
+    let value = minutes / 60 * 100 + minutes % 60
+    if east < 0 then -value else value
+}
+
 fn shown_weekday(n: int) -> str {
     ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][n]
 }
@@ -89,8 +97,14 @@ fn shown_month(n: int) -> str {
 ///   - a year the C calendar cannot hold (past 2147485547) shows the epoch
 ///     at +0000; years past 2147483647 print wrapped to 32 bits, as Git's
 ///     do.
+/// A local style ignores the stored zone: `east` is the local zone's offset at
+/// `seconds`, in seconds. The clock moves by all of it; the zone shown is its
+/// whole minutes, or +0000 when the local time is before 1970 or after 2099,
+/// and such a time is not fatal (measured: tools/local-date-test.py).
 /// The caller passes 0 and 0 for a date Git could not read.
-pub fn shown_date(seconds: int, zone: int, style: str) -> ShownDate ! {Unsupported(str)} {
+pub fn shown_date(seconds: int, zone: int, east: int, style: str) -> ShownDate ! {
+    Unsupported(str),
+} {
     let local = style == "local" || style.ends_with("-local")
     let kind = if style == "local" {
         "default"
@@ -99,7 +113,7 @@ pub fn shown_date(seconds: int, zone: int, style: str) -> ShownDate ! {Unsupport
     } else {
         style
     }
-    let shown_zone = if local then 0 else zone
+    let shown_zone = if local then local_zone_value(seconds, east) else zone
     let z = zone_shown(shown_zone)
     if kind == "raw" { return ShownDate { text: "{seconds} {z}", fatal: "" } }
     if kind == "unix" { return ShownDate { text: "{seconds}", fatal: "" } }
@@ -113,12 +127,12 @@ pub fn shown_date(seconds: int, zone: int, style: str) -> ShownDate ! {Unsupport
         kind != "rfc2822" {
         return Unsupported("history date format {style}")
     }
-    let offset = zone_seconds(shown_zone)
-    if offset > 0 && seconds > 9223372036854775807 - offset {
-        return Unsupported("history date past the 64-bit range")
-    }
-    let t = seconds + offset
-    if t < 0 {
+    let offset = if local then east else zone_seconds(shown_zone)
+    let past = offset > 0 && seconds > 9223372036854775807 - offset
+    if past && !local { return Unsupported("history date past the 64-bit range") }
+    // A local time past the range is past the last year too: the epoch, below.
+    let t = if past then seconds else seconds + offset
+    if t < 0 && !local {
         return ShownDate { text: "", fatal: "Timestamp before Unix epoch: {seconds} {zone}" }
     }
     var c = shown_civil(t)

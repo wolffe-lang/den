@@ -1,6 +1,5 @@
 // Git 2.56.0 git-log/git-show/pretty-formats documentation and binary witnesses.
 use std.fs
-use commit
 use commit_format
 use diff
 use index
@@ -220,12 +219,8 @@ fn dispatch(args: List[str], mut observer: observe.Observer) -> int ! worktree.W
         }
         i += 1
     }
-    if date_style == "local" || date_style.ends_with("-local") {
-        let tz = env_get("TZ") else "UTC"
-        if !commit.utc_timezone(tz)? {
-            return Unsupported("history local timezone {tz}")
-        }
-    }
+    // Read once, before any output: a zone den cannot read as Git does is refused.
+    let clock = pretty.clock_for(date_style)?
     // A user format. `format:` separates entries with a newline;
     // `tformat:`, and a format holding a `%`, ends each entry with one; an
     // empty format prints nothing, as measured.
@@ -370,6 +365,7 @@ fn dispatch(args: List[str], mut observer: observe.Observer) -> int ! worktree.W
                                 seconds,
                                 zone,
                                 date_style,
+                                clock,
                             ) else |e| match e {
                                 Fatal(message) => {
                                     var stdout = fs.stdout()
@@ -432,6 +428,7 @@ fn dispatch(args: List[str], mut observer: observe.Observer) -> int ! worktree.W
                 date_style,
                 short,
                 tree_short,
+                clock,
             ) else |e| match e {
                 Fatal(message) => {
                     var stdout = fs.stdout()
@@ -454,7 +451,14 @@ fn dispatch(args: List[str], mut observer: observe.Observer) -> int ! worktree.W
         printed_commit = true
         var ids = [abbreviate(ctx.repo, value.id, minimum)?]
         for parent in value.parents { (mut ids).push(abbreviate(ctx.repo, parent, minimum)?) }
-        let formatted = pretty.render(value, format, date_style, ids, abbrev) else |e| match e {
+        let formatted = pretty.render_at(
+            value,
+            format,
+            date_style,
+            ids,
+            abbrev,
+            clock,
+        ) else |e| match e {
             Fatal(message) => {
                 let id = if abbrev then ids[0] else oid.hex(value.id)?
                 add(mut out, "commit {id}\n".bytes())

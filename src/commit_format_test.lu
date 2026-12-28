@@ -44,10 +44,20 @@ fn raw_case(
 fn shown_case(seconds: int, zone: int, style: str, text: str, fatal: str) -> () ! {
     Unsupported(str),
 } {
-    let shown = commit_format.shown_date(seconds, zone, style)?
+    let shown = commit_format.shown_date(seconds, zone, 0, style)?
     let good = shown.text == text && shown.fatal == fatal
     if !good {
         print("FAIL shown date row: {seconds} {zone} {style} -> {shown.text} / {shown.fatal}")
+    }
+    assert(good)
+}
+
+fn local_case(seconds: int, east: int, style: str, text: str) -> () ! {Unsupported(str)} {
+    // The stored zone, here -0700, plays no part.
+    let shown = commit_format.shown_date(seconds, -700, east, style)?
+    let good = shown.text == text && shown.fatal == ""
+    if !good {
+        print("FAIL local date row: {seconds} {east} {style} -> {shown.text} / {shown.fatal}")
     }
     assert(good)
 }
@@ -274,6 +284,18 @@ fn raw_rows() -> () ! commit_format.FormatErrors {
     shown_case(0, -500, "default", "", "Timestamp before Unix epoch: 0 -500")?
     shown_case(0, -500, "raw", "0 -0500", "")?
     shown_case(1700000000, 530, "default-local", "Tue Nov 14 22:13:20 2023", "")?
+    local_case(1700000000, -18000, "local", "Tue Nov 14 17:13:20 2023")?
+    local_case(1700000000, 19800, "iso-local", "2023-11-15 03:43:20 +0530")?
+    local_case(1700000000, -2670, "iso-strict-local", "2023-11-14T21:28:50-00:44")?
+    local_case(1700000000, -2670, "raw-local", "1700000000 -0044")?
+    local_case(1700000000, 19800, "unix-local", "1700000000")?
+    local_case(17999, -18000, "iso-local", "1969-12-31 23:59:59 +0000")?
+    local_case(18000, -18000, "iso-local", "1970-01-01 00:00:00 -0500")?
+    local_case(4102462799, -18000, "iso-local", "2099-12-31 23:59:59 -0500")?
+    local_case(4102462800, -18000, "iso-local", "2100-01-01 00:00:00 +0000")?
+    local_case(4102424999, 19800, "iso-local", "2099-12-31 23:59:59 +0530")?
+    local_case(4102425000, 19800, "iso-local", "2100-01-01 00:00:00 +0000")?
+    local_case(9223372036854775807, 19800, "iso-local", "1970-01-01 00:00:00 +0000")?
     assert(commit_format.zone_shown(0) == "+0000" && commit_format.zone_shown(-1230) == "-1230")
     print("PASS vc26 raw identities, Git's identity checks and shown dates")
 }

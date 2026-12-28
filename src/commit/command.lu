@@ -163,7 +163,7 @@ fn shown_author(raw: commit_format.RawIdentity) -> (
     if !raw.dated { return (owned(raw.name), owned(raw.email), none) }
     let (seconds, zone) = if raw.fits then (raw.seconds, raw.zone) else (0, 0)
     if !raw.zone_fits { return Unsupported("commit summary timezone with more than nine digits") }
-    (owned(raw.name), owned(raw.email), commit_format.shown_date(seconds, zone, "default")?)
+    (owned(raw.name), owned(raw.email), commit_format.shown_date(seconds, zone, 0, "default")?)
 }
 
 fn commit_summary(

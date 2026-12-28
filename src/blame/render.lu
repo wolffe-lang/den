@@ -118,7 +118,7 @@ fn decimal_sum(text: str, delta: int) -> str {
 // 9223372036854775807.
 fn blame_date(who: Person) -> commit_format.ShownDate ! worktree.WorkErrors {
     let raw = who.raw
-    if !raw.split || !raw.dated { return commit_format.shown_date(0, 0, "iso")? }
+    if !raw.split || !raw.dated { return commit_format.shown_date(0, 0, 0, "iso")? }
     if !raw.zone_fits { return Unsupported("blame timezone with more than nine digits") }
     let offset = commit_format.zone_seconds(raw.zone)
     if !raw.fits || offset > 0 && raw.seconds > 9223372036854775807 - offset {
@@ -134,7 +134,7 @@ fn blame_date(who: Person) -> commit_format.ShownDate ! worktree.WorkErrors {
             fatal: "Timestamp too large for this system: {sum}",
         }
     }
-    commit_format.shown_date(raw.seconds, raw.zone, "iso")?
+    commit_format.shown_date(raw.seconds, raw.zone, 0, "iso")?
 }
 
 fn metadata(
