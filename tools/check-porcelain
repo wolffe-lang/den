@@ -48,6 +48,8 @@ for tier in native release; do
     step "$tier-porcelain-attributes" tools/env python3 -I tools/attributes-test.py --tier "$tier"
     step "$tier-porcelain-text-attributes" tools/env python3 -I tools/text-attributes-test.py --tier "$tier"
     step "$tier-porcelain-attribute-effects" tools/env python3 -I tools/attribute-effects-test.py --tier "$tier"
+    # Attributes only in the index: diff uses them, a comparison of two commits does not.
+    step "$tier-porcelain-attribute-index" tools/env python3 -I tools/attribute-index-test.py --tier "$tier"
     step "$tier-porcelain-attribute-config" tools/env python3 -I tools/attribute-config-test.py --tier "$tier"
     step "$tier-porcelain-attribute-statclean" tools/env python3 -I tools/attribute-statclean-test.py --tier "$tier"
     step "$tier-porcelain-auto-binary" tools/env python3 -I tools/auto-binary-test.py --tier "$tier"
