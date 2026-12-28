@@ -202,22 +202,34 @@ fn date_wall(year: int, month: int, day: int, clock: str) -> int ! FormatErrors 
 /// apart: epoch seconds as written (`@N`, or nine or more bare digits), or a
 /// wall-clock reading (calendar and RFC 2822 forms) whose fields are counted
 /// as if they were UTC. The caller applies its local zone to either.
+/// `late`: Git takes no such date (late_date), known without a local zone.
 pub struct Reading {
     seconds: int,
     offset: str,
     zoned: bool,
     epoch: bool,
+    late: bool,
 }
+
+/// Whether Git refuses an instant, or a wall-clock reading counted as UTC, as
+/// 2100 or later (measured: tools/zone-test.py). Only `@N ZONE` is exempt.
+pub fn late_date(seconds: int) -> bool { seconds >= 4102444800 }
 
 fn zoned_reading(wall: int, zone: str) -> Reading ! FormatErrors {
     let (offset, numeric) = date_zone(zone)?
     let seconds: int = wall - offset * 60
     if seconds < 0 { return invalid_date }
-    Reading { seconds: seconds, offset: numeric, zoned: true, epoch: false }
+    Reading {
+        seconds: seconds,
+        offset: numeric,
+        zoned: true,
+        epoch: false,
+        late: late_date(wall) || late_date(seconds),
+    }
 }
 
 fn wall_reading(wall: int) -> Reading {
-    Reading { seconds: wall, offset: "", zoned: false, epoch: false }
+    Reading { seconds: wall, offset: "", zoned: false, epoch: false, late: late_date(wall) }
 }
 
 /// Parse deterministic raw, RFC 2822 and ISO/calendar dates. The caller supplies
@@ -248,9 +260,21 @@ pub fn read_date(input: str) -> Reading ! FormatErrors {
         let seconds = date_number(first[1..])?
         if words.len == 2 {
             let (_, parsed) = raw_zone(words[1])?
-            return Reading { seconds: seconds, offset: parsed, zoned: true, epoch: true }
+            return Reading {
+                seconds: seconds,
+                offset: parsed,
+                zoned: true,
+                epoch: true,
+                late: false,
+            }
         }
-        return Reading { seconds: seconds, offset: "", zoned: false, epoch: true }
+        return Reading {
+            seconds: seconds,
+            offset: "",
+            zoned: false,
+            epoch: true,
+            late: late_date(seconds),
+        }
     }
     var all_digits = true
     for b in first.bytes() {
@@ -259,10 +283,22 @@ pub fn read_date(input: str) -> Reading ! FormatErrors {
     if all_digits && first.len >= 9 && words.len <= 2 {
         let seconds = date_number(first)?
         if words.len == 1 {
-            return Reading { seconds: seconds, offset: "", zoned: false, epoch: true }
+            return Reading {
+                seconds: seconds,
+                offset: "",
+                zoned: false,
+                epoch: true,
+                late: late_date(seconds),
+            }
         }
         let (_, numeric) = raw_zone(words[1])?
-        return Reading { seconds: seconds, offset: numeric, zoned: true, epoch: true }
+        return Reading {
+            seconds: seconds,
+            offset: numeric,
+            zoned: true,
+            epoch: true,
+            late: late_date(seconds),
+        }
     }
     if all_digits && words.len >= 3 {
         let unit = words[1].lower()
