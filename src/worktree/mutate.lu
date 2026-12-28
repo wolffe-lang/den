@@ -89,6 +89,7 @@ fn remove_checked(
     paths: List[List[byte]],
     options: RemoveOptions,
 ) -> List[List[byte]] ! WorkErrors {
+    let _ = index.serialize(value)?
     validate_specs(paths)?
     if paths.len == 0 { return Fatal("No pathspec was given. Which files should I remove?") }
     let current = head(ctx)?
@@ -455,6 +456,7 @@ fn restore_checked(
     paths: List[List[byte]],
     options: RestoreOptions,
 ) -> () ! WorkErrors {
+    let _ = index.serialize(value)?
     validate_specs(paths)?
     if paths.len == 0 { return Fatal("you must specify path(s) to restore") }
     if !options.staged && !options.worktree { return invalid }
@@ -710,6 +712,7 @@ fn moves_checked(
     force: bool,
     skip_errors: bool,
 ) -> List[MovePlan] ! WorkErrors {
+    let _ = index.serialize(value)?
     validate_specs(sources)?
     if destination.len != 0 && !valid_relative(destination) { return invalid }
     if sources.len == 0 { return invalid }
