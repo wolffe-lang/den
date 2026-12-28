@@ -3,6 +3,7 @@ use std.fs
 use commit
 use commit_format
 use diff
+use index
 use notes
 use object
 use observe
@@ -30,7 +31,8 @@ pub fn abbreviate(repo: repository.Repo, id: oid.Oid, minimum: int) -> str ! wor
 
 fn root_files(ctx: worktree.Context, id: oid.Oid) -> List[diff.File] ! worktree.WorkErrors {
     var out = List[diff.File](), total = 0
-    let attribute_index = worktree.read_index(ctx)?
+    // History takes no attributes from the index (diff.collect_known).
+    let attribute_index = index.empty(2)?
     var attribute_cache = Map[str, bool]()
     for entry in worktree.flatten_tree(ctx.repo, id)? {
         if entry.mode == 0o160000 {
@@ -79,7 +81,6 @@ pub fn patch(
         return diff.render(ctx, changes, display)?
     }
     display.revisions = [oid.hex(value.parents[0])?, oid.hex(value.id)?]
-    // One index read per commit serves the endpoints and the diff attributes.
     diff.collect_render(ctx, display)?
 }
 

@@ -302,29 +302,27 @@ pub fn render_with_index(
     options: Options,
     value: index.Index,
 ) -> List[byte] ! worktree.WorkErrors {
-    render_from(ctx, changes, options, List[List[str]](), true, value)?
+    render_from(ctx, changes, options, List[List[str]](), value)?
 }
 
 /// render with the changes' diff drivers the caller's collect already
 /// resolved (known holds at most one list); with none, it resolves them
-/// itself, reading the index.
+/// itself, for changes between commits: no attributes come from the index.
 pub fn render_known(
     ctx: worktree.Context,
     changes: List[Change],
     options: Options,
     known: List[List[str]],
 ) -> List[byte] ! worktree.WorkErrors {
-    render_from(ctx, changes, options, known, false, index.empty(2)?)?
+    render_from(ctx, changes, options, known, index.empty(2)?)?
 }
 
-/// render_known, with the index the drivers resolve against when the caller
-/// holds one (have), else read when they are needed.
+/// render_known, with the index the drivers resolve against.
 fn render_from(
     ctx: worktree.Context,
     changes: List[Change],
     options: Options,
     known: List[List[str]],
-    have: bool,
     value: index.Index,
 ) -> List[byte] ! worktree.WorkErrors {
     if options.context < 0 ||
@@ -345,10 +343,8 @@ fn render_from(
             copy known[0]
         } else if changes.len == 0 {
             List[str]()
-        } else if have {
-            diff_policies(ctx, changes, options.patch, value)?
         } else {
-            diff_policies(ctx, changes, options.patch, worktree.read_index(ctx)?)?
+            diff_policies(ctx, changes, options.patch, value)?
         }
     } else {
         List[str]()
