@@ -53,11 +53,13 @@ OID design keeps an algorithm and a byte list from the start, never a fixed
 ## Daily history and configuration
 
 UTC civil rendering uses the explicit POSIX zone `UTC0`, not a zone-database
-lookup for `UTC`. Stored numeric offsets are still applied explicitly. A `TZ`
-the C library reads as UTC (missing zone data, an unparsable value) falls back
-to UTC for history-local dates; other local zones retain history's named
-refusal. The command/ref/reflog identity boundaries remain shared, with no new
-reflog-management verb.
+lookup for `UTC`. Stored numeric offsets are still applied explicitly. The
+local date styles of `log` and `show` use the zone writers use (below), at each
+date. `pretty.clock_for(style)` reads it once a command as a
+`commit.LocalClock`, which holds a zone file's changes; `pretty.shown` passes
+its offset to `commit_format.shown_date`, which stays pure. A `TZ` den does not
+read as the C library does is refused by name before any output. The command/ref/reflog
+identity boundaries remain shared, with no new reflog-management verb.
 
 Writers take the local zone (den#84) through `commit.environment_identity`:
 `commit.local_zone()` reads `TZ` (unset: `/etc/localtime`) into a `LocalZone`,
