@@ -416,8 +416,7 @@ fn pending_worktree(
     var at = -1
     for entry in value.entries {
         at += 1
-        // A path not asked for is not looked at.
-        if !selected(entry.path, specs)? { continue }
+        let _ = selected(entry.path, specs)?
         if index.stage(entry) != 0 { return Unsupported("diff unmerged index") }
         if entry.stat[6] == 0o160000 {
             if !fs.is_dir("{ctx.root}/{text(entry.path)?}") { continue }
