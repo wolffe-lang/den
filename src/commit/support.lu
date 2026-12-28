@@ -99,12 +99,13 @@ fn parents_of(headers: object.Headers) -> List[oid.Oid] ! CommitErrors {
 // its zone as written; without one, in the local zone (zone.lu). A zone-less
 // `@N` keeps N and takes the offset Git gives the reading N, and is no date
 // below 100000000 in any zone; a zone-less reading before the epoch is no
-// date.
+// date. Nor is one from 2100 on, in local time or in UTC, but for `@N ZONE`.
 fn selected_date(value: str) -> commit_format.Date ! CommitErrors {
     let reading = commit_format.read_date(value) else |e| match e {
         Unsupported(reason) => { return Unsupported(reason) },
         _ => { return Fatal("invalid date format: {value}") },
     }
+    if reading.late { return Fatal("invalid date format: {value}") }
     if reading.zoned {
         return commit_format.Date { seconds: reading.seconds, offset: reading.offset }
     }
@@ -114,7 +115,9 @@ fn selected_date(value: str) -> commit_format.Date ! CommitErrors {
         return commit_format.Date { seconds: reading.seconds, offset: offset_text(east) }
     }
     let (instant, east) = wall_instant(reading.seconds)?
-    if instant < 0 { return Fatal("invalid date format: {value}") }
+    if instant < 0 || commit_format.late_date(instant) {
+        return Fatal("invalid date format: {value}")
+    }
     commit_format.Date { seconds: instant, offset: offset_text(east) }
 }
 
@@ -277,8 +280,8 @@ fn preserved_identity(kept: Kept) -> commit_format.Identity ! CommitErrors {
         )?
     }
     // The local offset Git gives the reading SECONDS; below 100000000
-    // that reading is no date in any zone (measured).
-    if raw.seconds < 100000000 {
+    // or from 2100 on that reading is no date in any zone (measured).
+    if raw.seconds < 100000000 || commit_format.late_date(raw.seconds) {
         return Fatal("invalid date format: @{text(raw.stamp)?} {zone_text}")
     }
     let (_, east) = wall_instant(raw.seconds)?

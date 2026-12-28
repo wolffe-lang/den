@@ -397,8 +397,27 @@ fn main() -> int ! commit_format.FormatErrors {
             reading.seconds == seconds &&
                 reading.offset == offset &&
                 reading.zoned == zoned &&
-                reading.epoch == epoch,
+                reading.epoch == epoch &&
+                !reading.late,
         )
+    }
+    for (input, late) in [
+        ("@4102444799", false),
+        ("@4102444800", true),
+        ("@4102444800 +0000", false),
+        ("@9223372036854775807", true),
+        ("@9223372036854775807 +0000", false),
+        ("4102444799 +0000", false),
+        ("4102444800 +0000", true),
+        ("2099-12-31 23:59:59", false),
+        ("2100-01-01 00:00:00", true),
+        ("2099-12-31 23:59:59 +0000", false),
+        ("2099-12-31 23:59:59 -0500", true),
+        ("2100-01-01 03:00:00 +0530", true),
+        ("Thu, 31 Dec 2099 23:59:59 +0000", false),
+        ("Fri, 1 Jan 2100 00:00:00 +0000", true),
+    ] {
+        assert(commit_format.read_date(input)?.late == late)
     }
     assert(
         commit_format.date_text(commit_format.parse_date("1700000000", "-0500")?)? ==
