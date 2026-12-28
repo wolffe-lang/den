@@ -78,6 +78,15 @@
 - They no longer read the index at all, so an index that is damaged or may not
   be read no longer stops them.
 
+### Local dates in log and show use the local zone
+
+- With `TZ` unset, `log` and `show` printed `--date=local`, the `-local` styles
+  and `log.date=local` in UTC, whatever the machine's zone. They now use
+  `/etc/localtime`, as Git does and as `commit` already did.
+- With `TZ` set to a zone other than UTC they stopped with "not yet
+  implemented". They now show that zone, with the offset in force at each date.
+- A local time before 1970 is printed, not fatal, as in Git.
+
 ### check-progress runs every step after a red one
 
 - `tools/check-progress` stopped at its first failing step, so one red row hid
