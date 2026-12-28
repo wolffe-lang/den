@@ -377,7 +377,7 @@ fn remove_command(ctx: Context, args: List[str]) -> int ! WorkErrors {
     let paths = arguments(ctx, words)?
     var tx = index.begin(ctx.repo, 1000000000, index_version(ctx)?)?
     defer index.abort(mut tx)
-    let removed = remove_paths(ctx, mut tx.value, paths, options)?
+    let removed = remove_checked(ctx, mut tx.value, paths, options)?
     if !options.dry_run && removed.len > 0 { index.commit(mut tx)? }
     if !options.quiet { for path in removed { print("rm '{text(path)?}'") } }
     0
@@ -440,7 +440,7 @@ fn restore_command(ctx: Context, args: List[str], checkout: bool) -> int ! WorkE
     let paths = arguments(ctx, words)?
     var tx = index.begin(ctx.repo, 1000000000, index_version(ctx)?)?
     defer index.abort(mut tx)
-    restore_paths(ctx, mut tx.value, paths, options)?
+    restore_checked(ctx, mut tx.value, paths, options)?
     if options.staged || options.source == "" { index.commit(mut tx)? }
     0
 }
@@ -469,7 +469,7 @@ fn move_command(ctx: Context, args: List[str]) -> int ! WorkErrors {
     let sources = arguments(ctx, words[0..words.len - 1])?
     var tx = index.begin(ctx.repo, 1000000000, index_version(ctx)?)?
     defer index.abort(mut tx)
-    let plans = plan_moves(ctx, tx.value, sources, destination, force, skip)?
+    let plans = moves_checked(ctx, tx.value, sources, destination, force, skip)?
     if !dry_run && plans.len > 0 { move_paths(ctx, mut tx.value, plans)?; index.commit(mut tx)? }
     if verbose || dry_run {
         for plan in plans { print("Renaming {text(plan.source)?} to {text(plan.destination)?}") }

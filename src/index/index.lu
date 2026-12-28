@@ -336,6 +336,17 @@ pub fn serialize_counted(value: Index, mut parses: int) -> List[byte] ! IndexErr
     out
 }
 
+/// serialize's checks, in its order and with its errors, and no bytes: for a
+/// caller that was handed a value and is about to act on it. A value parse or
+/// begin has just given needs none of them again.
+pub fn check(value: Index) -> () ! IndexErrors {
+    check_version(value.version)?
+    validate_entries(value.entries)?
+    var parses = 0
+    check_index_counted(value, false, mut parses)?
+    for extension in value.extensions { if extension.data.len > 4294967295 { return limit } }
+}
+
 /// Git's write policy differs from version-preserving serialize: v2/v3 writes
 /// v2 without extended bits, v3 with them; v4 remains v4. Empty extended fields
 /// are removed. The selected version is value.version (set by begin's caller).
