@@ -150,7 +150,7 @@ fn leaves_ordered(trees: List[List[worktree.FlatEntry]], mut work: LeafWork) -> 
             if compare(tree[i - 1].path, tree[i].path) >= 0 { return false }
         }
     }
-    true
+    false
 }
 
 // Whether some other list lacks entry, which is the next one of list own, or

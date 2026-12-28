@@ -168,7 +168,7 @@ fn prepare_commit_index(
     for tree in trees.objects { (mut ids).push(copy tree.id) }
     let trusted = index.cached_trees(tx.value) else |_| List[oid.Oid]()
     let stored = object.stored_secured(mut reader, ids, trusted)?
-    if recorded {
+    if recorded && trees.objects.len == 0 {
         // Ids from a record cannot write a tree that has gone: build them all.
         for found in stored {
             if found { continue }
