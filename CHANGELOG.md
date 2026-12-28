@@ -87,6 +87,14 @@
   implemented". They now show that zone, with the offset in force at each date.
 - A local time before 1970 is printed, not fatal, as in Git.
 
+### commit and tag refuse dates from 2100 on, as Git does
+
+- They recorded a date of 2100 or later, and the last dates a commit can hold
+  crashed them. Git calls these `invalid date format`; so does den now. Seconds
+  given with a zone, `@N +HHMM`, have no such limit in either.
+- `--date` with some of these dates is read by Git as another date, most often
+  one of the current year. den refuses them.
+
 ### check-progress runs every step after a red one
 
 - `tools/check-progress` stopped at its first failing step, so one red row hid
