@@ -60,6 +60,14 @@
 - `mv` of a file and a directory above it in one command refuses before it moves
   anything, as Git does. It could move both and leave the index as it was.
 
+### rm, mv, restore and checkout of a path build the index once
+
+- Each built the whole index and its checksum twice: once only to check it, and
+  threw those bytes away. They now build it once, to write it.
+- `worktree.remove_paths`, `restore_paths` and `plan_moves` still refuse a broken
+  index from a caller, with the same errors and before they touch the disk. New:
+  `index.check`, which makes `index.serialize`'s checks without its bytes.
+
 ### check-progress runs every step after a red one
 
 - `tools/check-progress` stopped at its first failing step, so one red row hid
