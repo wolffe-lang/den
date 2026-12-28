@@ -390,23 +390,6 @@ fn summary_date(date: commit_format.Date) -> str ! CommitErrors {
     "{civil} {zone}"
 }
 
-/// UTC spellings, and a value the C library reads as UTC (zone.lu: an
-/// unreadable file or a value it cannot parse), use UTC; other zones keep
-/// history's named refusal. UTC0 itself needs no zone-database file.
-pub fn utc_timezone(zone: str) -> bool ! {io} {
-    if zone == "" || zone == "UTC" || zone == "UTC0" || zone == "Etc/UTC" || zone == "GMT" {
-        return true
-    }
-    let reading = zone_reading(zone, zone_dir())
-    if reading.refusal != "" { return false }
-    if reading.spec == "" { return true }
-    let _ = time.offset_at(reading.spec, 0) else |e| match e {
-        zone => { return true },
-        io => { return io },
-    }
-    false
-}
-
 /// Whether the hooks directory (`core.hooksPath`, else `.git/hooks`) holds
 /// anything Git could run. Git's default template fills it with disabled
 /// samples, each named `<hook>.sample`, and githooks(5) enables one only by
