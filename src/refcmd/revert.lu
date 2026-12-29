@@ -134,8 +134,6 @@ fn revert_replay(
         _ => { return Fatal("revert failed: {e}") },
     }
     defer index.abort(mut tx)
-    // The index as read: its valid TREE records name trees den wrote durable.
-    let trusted = index.cached_trees(tx.value) else |_| List[oid.Oid]()
     var unmerged = false, changed = false
     var pass = worktree.no_replay_pass()
     if item.parents.len <= 1 { pass = worktree.replay_pass(ctx, tx.value, head, false) }
@@ -208,7 +206,7 @@ fn revert_replay(
     // The reverted commit was named on the command line: secured before any
     // object or record takes entries from it, or the pseudo-ref names it.
     repository.secure(ctx.repo, [copy target])?
-    let assembled = assembled_root(ctx, plan.files, plan.supplied, trusted, inside)?
+    let assembled = assembled_root(ctx, plan.files, plan.supplied, tx.value, pass.recorded, inside)?
     state_file(ctx, "AUTO_MERGE", "{oid.hex(assembled.root)?}\n".bytes())?
     worktree.replay_transition(ctx, mut tx.value, flat, mut pass, assembled.record)?
     conflict_index(mut tx.value, plan.stages)?

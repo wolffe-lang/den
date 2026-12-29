@@ -104,6 +104,187 @@ fn serialize_dir(entries: List[object.TreeEntry], mut out: List[byte]) -> () ! {
     }
 }
 
+fn push_tree_object(
+    mut objects: List[TreeObject],
+    path: List[byte],
+    id: oid.Oid,
+    take data: List[byte],
+) {
+    (mut objects).push(TreeObject { path: copy path, id: copy id, data: data })
+}
+
+fn finish_tree_assembly(
+    dirs: List[Directory],
+    take objects: List[TreeObject],
+    take cache: List[byte],
+) -> TreeAssembly ! IndexErrors {
+    TreeAssembly { root: oid.from_bytes("sha1", dirs[0].id)?, objects: objects, cache: cache }
+}
+
+struct DirtyFrame {
+    rec_pos: int,
+    id_off: int,
+    first: int,
+    last: int,
+    start: int,
+    path: List[byte],
+    c_lo: int,
+    c_hi: int,
+    expanded: bool,
+}
+
+/// Incrementally rebuild only the ancestor directories of changed_pos from a
+/// base index whose single TREE record is proven for base.entries, keeping the
+/// same path set. Returns only the dirty TreeObjects (children before parents)
+/// and the complete updated TREE payload, recording each dirty id offset.
+pub fn update_trees_same_paths(
+    base: Index,
+    changed_pos: List[int],
+    changed_modes: List[int],
+    changed_ids: List[oid.Oid],
+    mut dirty_id_offsets: List[int],
+) -> TreeAssembly ! IndexErrors {
+    if base.extensions.len != 1 || base.extensions[0].signature != "TREE" { return invalid_index }
+    var cache = copy base.extensions[0].data
+    let top = tree_record_at(cache, 0)
+    if top.body < 0 || top.end != 0 || top.count != base.entries.len || top.id < 0 {
+        return invalid_index
+    }
+    var objects = List[TreeObject]()
+    if changed_pos.len > 0 {
+        var stack = [
+            DirtyFrame {
+                rec_pos: 0,
+                id_off: top.id,
+                first: 0,
+                last: base.entries.len,
+                start: 0,
+                path: List[byte](),
+                c_lo: 0,
+                c_hi: changed_pos.len,
+                expanded: false,
+            },
+        ]
+        while stack.len > 0 {
+            let frame = (mut stack).pop() else |_| { return invalid_index }
+            let rec = tree_record_at(cache, frame.rec_pos)
+            var children = List[TreeRecord]()
+            if !tree_record_children(cache, rec, mut children) { return invalid_index }
+            if !frame.expanded {
+                (mut stack).push(DirtyFrame {
+                    rec_pos: frame.rec_pos,
+                    id_off: frame.id_off,
+                    first: frame.first,
+                    last: frame.last,
+                    start: frame.start,
+                    path: copy frame.path,
+                    c_lo: frame.c_lo,
+                    c_hi: frame.c_hi,
+                    expanded: true,
+                })
+                if rec.children > 0 {
+                    var k = frame.c_lo
+                    while k < frame.c_hi {
+                        let pos = changed_pos[k]
+                        let size = base.entries[pos].path.len
+                        var end = frame.start
+                        while end < size && base.entries[pos].path[end] != 47 as byte { end += 1 }
+                        if end == size { k += 1; continue }
+                        let c = tree_child_named(
+                            cache,
+                            children,
+                            base.entries[pos].path,
+                            frame.start,
+                            end,
+                        )
+                        if c < 0 || children[c].count <= 0 { return invalid_index }
+                        var prefix = owned_path(base.entries[pos].path[0..end])
+                        (mut prefix).push(47 as byte)
+                        let child_first = first_from(base.entries, prefix)
+                        let child_last = child_first + children[c].count
+                        if child_first < frame.first || child_last > frame.last {
+                            return invalid_index
+                        }
+                        var next_k = k + 1
+                        while next_k < frame.c_hi && changed_pos[next_k] < child_last {
+                            next_k += 1
+                        }
+                        (mut stack).push(DirtyFrame {
+                            rec_pos: children[c].pos,
+                            id_off: children[c].id,
+                            first: child_first,
+                            last: child_last,
+                            start: end + 1,
+                            path: owned_path(base.entries[pos].path[0..end]),
+                            c_lo: k,
+                            c_hi: next_k,
+                            expanded: false,
+                        })
+                        k = next_k
+                    }
+                }
+            } else {
+                var data = List[byte]()
+                (mut data).reserve(rec.children * 36 + 256)
+                var i = frame.first, cursor = 0, ci = frame.c_lo
+                while i < frame.last {
+                    let size = base.entries[i].path.len
+                    var end = frame.start
+                    while end < size && base.entries[i].path[end] != 47 as byte { end += 1 }
+                    if end == size {
+                        while ci < frame.c_hi && changed_pos[ci] < i { ci += 1 }
+                        if ci < frame.c_hi && changed_pos[ci] == i {
+                            push_tree_mode(mut data, changed_modes[ci])?
+                            for j in frame.start..end { (mut data).push(base.entries[i].path[j]) }
+                            (mut data).push(0 as byte)
+                            for b in changed_ids[ci].bytes { (mut data).push(b) }
+                            ci += 1
+                        } else {
+                            push_tree_mode(mut data, base.entries[i].stat[6])?
+                            for j in frame.start..end { (mut data).push(base.entries[i].path[j]) }
+                            (mut data).push(0 as byte)
+                            for b in base.entries[i].id.bytes { (mut data).push(b) }
+                        }
+                        i += 1
+                    } else {
+                        var c = cursor
+                        if c >= children.len ||
+                            !tree_child_matches(
+                                cache,
+                                children[c],
+                                base.entries[i].path,
+                                frame.start,
+                                end,
+                            ) {
+                            c = tree_child_named(
+                                cache,
+                                children,
+                                base.entries[i].path,
+                                frame.start,
+                                end,
+                            )
+                        }
+                        if c < 0 || children[c].count <= 0 { return invalid_index }
+                        for b in "40000 ".bytes() { (mut data).push(b) }
+                        for j in frame.start..end { (mut data).push(base.entries[i].path[j]) }
+                        (mut data).push(0 as byte)
+                        for j in 0..20 { (mut data).push(cache[children[c].id + j]) }
+                        cursor = c + 1
+                        i += children[c].count
+                    }
+                }
+                let id = object.identify("tree", data)?
+                for j in 0..20 { cache[frame.id_off + j] = id.bytes[j] }
+                (mut dirty_id_offsets).push(frame.id_off)
+                push_tree_object(mut objects, frame.path, copy id, take data)
+            }
+        }
+    }
+    var root_dir = directory(List[byte](), List[byte](), -1, -1)
+    root_dir.id = cache[top.id..top.id + 20]
+    finish_tree_assembly([root_dir], take objects, take cache)?
+}
+
 // Whether directory is path's first n bytes, which end where path has a slash.
 fn leads(directory: List[byte], path: List[byte], n: int) -> bool {
     if directory.len != n { return false }
@@ -244,7 +425,7 @@ fn build_trees_impl(
             serialize_dir(dirs[at].entries, mut data)?
             let id = object.identify("tree", data)?
             dirs[at].id = copy id.bytes
-            (mut objects).push(TreeObject { path: copy dirs[at].path, id: copy id, data: data })
+            push_tree_object(mut objects, dirs[at].path, copy id, take data)
             if parent >= 0 && dirs[at].count > 0 {
                 dirs[parent].entries[dirs[at].slot].id = id
             }
@@ -284,5 +465,5 @@ fn build_trees_impl(
         var child = dirs[index].children.len
         while child > 0 { child -= 1; (mut pending).push(dirs[index].children[child]) }
     }
-    TreeAssembly { root: oid.from_bytes("sha1", dirs[0].id)?, objects: objects, cache: cache }
+    finish_tree_assembly(dirs, take objects, take cache)?
 }

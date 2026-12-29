@@ -349,10 +349,11 @@ fn tree_list(
     ctx: worktree.Context,
     files: List[diff.File],
     supplied: List[bool],
-    trusted: List[oid.Oid],
+    base: index.Index,
+    proven_base: bool,
     inside: List[oid.Oid],
 ) -> List[index.TreeAssembly] ! commit.CommitErrors {
-    [tree_objects(ctx, files, supplied, trusted, inside)?]
+    [tree_objects(ctx, files, supplied, base, proven_base, inside)?]
 }
 
 /// A true merge's one scan of the work tree before its writes, pushed onto out
@@ -391,25 +392,74 @@ fn tree_objects(
     ctx: worktree.Context,
     files: List[diff.File],
     supplied: List[bool],
-    trusted: List[oid.Oid],
+    base: index.Index,
+    proven_base: bool,
     inside: List[oid.Oid],
 ) -> index.TreeAssembly ! commit.CommitErrors {
-    var value = index.empty(2)?
     // One reader answers which objects are stored already (most trees of a
     // merged tree are): each pack index is parsed once.
     var reader = object.reader_batch(ctx.repo)
     defer object.release(mut reader)
-    for file in files {
-        var entry = index.conflict_entry(file.path, file.mode, file.id, 1)?
-        entry.flags -= 4096
-        (mut value.entries).push(entry)
+    var tree = index.TreeAssembly {
+        root: oid.Oid { algorithm: "", bytes: [] },
+        objects: [],
+        cache: [],
     }
-    let tree = index.build_trees(value)?
+    var incremental = false
+    if proven_base &&
+        base.entries.len == files.len &&
+        base.extensions.len == 1 &&
+        base.extensions[0].signature == "TREE" {
+        var aligned = true
+        var changed_pos = List[int](), changed_modes = List[int](), changed_ids = List[oid.Oid]()
+        for i in 0..files.len {
+            let mode = files[i].mode
+            if mode != 0o100644 && mode != 0o100755 && mode != 0o120000 && mode != 0o160000 ||
+                files[i].id.algorithm != "sha1" ||
+                files[i].id.bytes.len != 20 ||
+                compare_bytes(base.entries[i].path, files[i].path) != 0 {
+                aligned = false
+                break
+            }
+            if base.entries[i].stat[6] != mode || !oid.equal(base.entries[i].id, files[i].id) {
+                (mut changed_pos).push(i)
+                (mut changed_modes).push(mode)
+                (mut changed_ids).push(copy files[i].id)
+            }
+        }
+        if aligned {
+            var dirty_offsets = List[int]()
+            let updated = index.update_trees_same_paths(
+                base,
+                changed_pos,
+                changed_modes,
+                changed_ids,
+                mut dirty_offsets,
+            )?
+            if index.tree_oids_present_except(updated.cache, dirty_offsets, mut reader)? {
+                tree = updated
+                incremental = true
+            }
+        }
+    }
+    var trusted = List[oid.Oid]()
+    if !incremental {
+        trusted = index.cached_trees(base) else |_| List[oid.Oid]()
+        var value = index.empty(2)?
+        (mut value.entries).reserve(files.len)
+        for file in files {
+            var entry = index.conflict_entry(file.path, file.mode, file.id, 1)?
+            entry.flags -= 4096
+            (mut value.entries).push(take entry)
+        }
+        tree = index.build_trees(value)?
+    }
     // The stored trees the merged trees name (most of them) are looked up
     // together and, but for those trusted (the valid TREE records of the index
     // the command read) or inside (the trees of the merged commits), secured
     // as one set before any object is written.
     var ids = List[oid.Oid]()
+    (mut ids).reserve(tree.objects.len)
     for obj in tree.objects { (mut ids).push(copy obj.id) }
     let stored = object.stored_secured_inside(mut reader, ids, trusted, inside)?
     // Only the content merge's own bodies are written. Every other file is an
@@ -938,8 +988,6 @@ fn merge_command_with(
         }
     }
     let compared_count = held.value.entries.len
-    // The index as read: its valid TREE records name trees den wrote durable.
-    let trusted = index.cached_trees(held.value) else |_| List[oid.Oid]()
     var parses = 0
     var tx = index_start_from(ctx, take held, mut parses) else |e| match e {
         Fatal(text) => {
@@ -1000,7 +1048,9 @@ fn merge_command_with(
     }
     var assembled = List[WrittenRoot]()
     if !fast {
-        (mut assembled).push(assembled_root(ctx, plan.files, plan.supplied, trusted, inside)?)
+        (mut assembled).push(
+            assembled_root(ctx, plan.files, plan.supplied, tx.value, pass.recorded, inside)?,
+        )
     }
     if !fast { read_changed_trees(ctx, head.commits[0], assembled[0].root)? }
     // Nothing writes the work tree between the safety check and the transition
