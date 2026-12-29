@@ -302,7 +302,13 @@ fn assembled_root(
 /// The index a replay's commit reads: whether it has unmerged entries (found,
 /// not printed: replay_unmerged prints them outside any region), and the root
 /// of its trees.
-fn index_root(ctx: worktree.Context) -> IndexRoot ! commit.CommitErrors {
+fn index_root(ctx: worktree.Context, pass: worktree.ReplayPass) -> IndexRoot ! commit.CommitErrors {
+    if pass.recorded &&
+        pass.held.present &&
+        index.file_holds(ctx.repo, 1000000000, pass.held.bytes) {
+        let roots = index.parsed_root(pass.held.value)?
+        if roots.len == 1 { return IndexRoot { unmerged: false, root: [copy roots[0]] } }
+    }
     let value = worktree.read_index(ctx)?
     for entry in value.entries {
         if index.stage(entry) != 0 { return IndexRoot { unmerged: true, root: [] } }
@@ -311,11 +317,14 @@ fn index_root(ctx: worktree.Context) -> IndexRoot ! commit.CommitErrors {
 }
 
 /// index_root in a region: the index read and its trees are released.
-fn index_root_released(ctx: worktree.Context) -> IndexRoot ! commit.CommitErrors {
+fn index_root_released(
+    ctx: worktree.Context,
+    pass: worktree.ReplayPass,
+) -> IndexRoot ! commit.CommitErrors {
     var raised = 0, error_payload = ""
     var out = IndexRoot { unmerged: false, root: [] }
     region reading {
-        let found = index_root(ctx) else |e| {
+        let found = index_root(ctx, pass) else |e| {
             match e {
                 invalid_index => { return invalid_index },
                 unmerged => { return unmerged },
@@ -582,7 +591,7 @@ fn pick_commit(
     let read = if pass.tree.len == 1 && same_file {
         IndexRoot { unmerged: false, root: [copy pass.tree[0]] }
     } else {
-        index_root_released(ctx)?
+        index_root_released(ctx, pass)?
     }
     if read.unmerged && replay_unmerged(ctx, worktree.read_index(ctx)?, false)? {
         eprint(
@@ -746,7 +755,7 @@ fn pick_replay(
     if !rebasing && plan.stages.len == 0 && (pass.count > 0 || pass.recorded) {
         pass.held = index.held_after(mut tx)?
         pass.has_installed = pass.held.present
-        if pass.recorded { pass.tree = [copy assembled.root] }
+        if pass.count > 0 && pass.recorded { pass.tree = [copy assembled.root] }
         out.pass = pass
     }
     var message = str_from_utf8(item.headers.message)?
