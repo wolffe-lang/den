@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### restore and checkout refuse before they change anything
+
+- `restore --source=HEAD~ z`, with `z` a file then and a directory now, removed the
+  tracked files in `z` and then refused, because an untracked file was in there
+  too. Unstaged edits went with them (den#510). `checkout HEAD~ -- a z` wrote `a`
+  over its edits before it refused `z`. den now looks at every path of the command
+  before the first change.
+- The refusal names what is in the way. Git deletes an untracked or ignored file
+  there without a word, and its content is stored nowhere: den keeps it and
+  refuses, on purpose.
+- A path below what is a file now is refused in words, where it was `fatal: io`.
+
 ### mv and add leave an index that can be committed when a path changes its kind
 
 - `mv a sub`, with `sub` a submodule, `mv k gone`, with `gone` a tracked file that

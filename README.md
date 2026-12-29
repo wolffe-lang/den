@@ -495,6 +495,12 @@ their commits are made from the index and would include it. Git completes them
 when the change is in a file they do not touch
 ([review](tests/review/hidden-edit.json)).
 
+`restore` and `checkout` of paths look at every path before they change the first
+one. Where a file is to be written and a directory stands in its place, an
+untracked or ignored file in that directory makes them refuse and name it. Git
+deletes that file without a word, and its content is stored nowhere: den keeps it,
+on purpose ([review](tests/review/refuse-first.json)).
+
 An index is read as Git reads it: its structure is checked, but its trailing
 checksum is not. An index Git wrote with `index.skipHash` (twenty zero bytes in
 place of the checksum) reads like any other. A damaged index whose structure
