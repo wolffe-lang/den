@@ -13,17 +13,16 @@ Also checks 24 v2/v3/v4 validity, malformed-entry, stage-order, padding, and
 error-precedence cases (extension-before-entry and entry-before-span).
 """
 import argparse
-import hashlib
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import struct
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-GIT_SHA256 = 'c4848492938c4ebfffbefe1fbbaa68b9af90c86d1f6a20e76816c5ff37fcfa60'
 
 
 def find_fn_span(text, sig):
@@ -184,7 +183,7 @@ def main():
     ap.add_argument('--work')
     a = ap.parse_args()
     git = os.environ['DEN_GIT']
-    assert hashlib.sha256(Path(git).read_bytes()).hexdigest() == GIT_SHA256, 'unexpected DEN_GIT'
+    runpy.run_path(str(ROOT / 'tools/work-oracle.py'))['require_git'](git)
     work = Path(a.work) if a.work else ROOT / 'target/runs' / f'index-parse-work-{a.tier}'
     if work.exists():
         shutil.rmtree(work)

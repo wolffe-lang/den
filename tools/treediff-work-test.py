@@ -15,16 +15,15 @@ object read (kind and inflated byte length) and runs beside pinned Git 2.56.0:
   treediff-full-small     `diff HEAD~ HEAD` (no pathspec, add/del/mod/mode/link): matches Git
 """
 import argparse
-import hashlib
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-GIT_SHA256 = 'c4848492938c4ebfffbefe1fbbaa68b9af90c86d1f6a20e76816c5ff37fcfa60'
 
 
 def mark(dst):
@@ -98,7 +97,7 @@ def main():
     ap.add_argument('--work')
     a = ap.parse_args()
     git = os.environ['DEN_GIT']
-    assert hashlib.sha256(Path(git).read_bytes()).hexdigest() == GIT_SHA256, 'unexpected DEN_GIT'
+    runpy.run_path(str(ROOT / 'tools/work-oracle.py'))['require_git'](git)
     work = Path(a.work) if a.work else ROOT / 'target/runs' / f'treediff-work-{a.tier}'
     if work.exists():
         shutil.rmtree(work)
