@@ -293,7 +293,7 @@ fn index_root(ctx: worktree.Context) -> IndexRoot ! commit.CommitErrors {
     for entry in value.entries {
         if index.stage(entry) != 0 { return IndexRoot { unmerged: true, root: [] } }
     }
-    IndexRoot { unmerged: false, root: [copy index.build_trees(value)?.root] }
+    IndexRoot { unmerged: false, root: [copy index.build_tree_root_cache(value)?.root] }
 }
 
 /// index_root in a region: the index read and its trees are released.
