@@ -219,6 +219,19 @@
 - `tools/push-missing-test.py` compares the exit status, refs and received objects
   with Git's over file, ssh, HTTP and HTTPS.
 
+### A push over HTTP has no size limit
+
+- A push over HTTP or HTTPS whose pack was larger than 140,000,000 bytes stopped with
+  `push: limit` before anything was sent (den#516). den held the whole request in
+  memory. It now reads the finished pack file as it sends it, in pieces of 64 KiB.
+- Before a push of more than 1 MiB den sends an empty one, as Git does. A server that
+  wants credentials asks for them then, not after the pack. If it had closed the
+  connection while den made the pack, den connects again for the empty push. The push
+  itself is still sent once.
+- A server that refuses a push before it has read all of it (`413`) is named by its
+  answer.
+- `tools/push-large-test.py` holds these beside Git.
+
 ### check-progress runs every step after a red one
 
 - `tools/check-progress` stopped at its first failing step, so one red row hid

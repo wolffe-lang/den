@@ -281,8 +281,9 @@ summed by reading the file back. `wiregit.write_plan` orders a plan as
 `pack.encode` orders (type, then size descending) and writes it; `pack_file`
 plans and writes; `upload` sends the file in band-1 windows. Push plans with
 `pack_missing_observed`, less what `held_by(repo, roots, haves)` names from the
-advertised refs; it streams the file to a stream peer and sends it whole over
-HTTP. Receive-pack finds
+advertised refs; it streams the file to a stream peer, and over HTTP
+`transport.exchange_file` ends its one request with it (`http.Tail`).
+Receive-pack finds
 the pack's end with `pack.scan_begin`/`scan_more` (each entry inflated once)
 and installs it through the streamed indexer (`receive_import`), falling back
 to `import_pack` for a thin pack. `zlib.Tables`/`tables`/`deflate_with` keep deflate's match tables
