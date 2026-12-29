@@ -1,9 +1,11 @@
 use std.fs
 use fsync
+use hash
 use oid
 use pack
 use refs
 use repository
+use zlib
 
 /// Storage errors include repository configuration and filesystem outcomes.
 pub error StoreErrors = {
@@ -66,6 +68,141 @@ fn decoded(input: List[byte], id: oid.Oid, max_output: int) -> Object ! StoreErr
     }
 }
 
+// The type, size and header length a loose object names, from what the start of
+// its file inflates to, and how many bytes that start made of each it read.
+struct Front { kind: str, size: int, head: int, rate: int }
+
+fn front(fd: int, count: int) -> Front {
+    var out = Front { kind: "", size: -1, head: 0, rate: 1 }
+    region peek {
+        var first = List[byte]()
+        (mut first).reserve(count)
+        while first.len < count {
+            let more = fs_read_at(fd, first.len, count - first.len) else |_| { List[byte]() }
+            if more.len == 0 { break }
+            for b in more { (mut first).push(b) }
+        }
+        let shown = zlib.inflate_diagnosed(first, 8388608) else |_| { return out }
+        let raw = shown.data
+        var pos = 0
+        while pos < raw.len && pos < 40 && raw[pos] != 0 as byte { pos += 1 }
+        if pos < raw.len && pos < 40 {
+            let words = (str_from_utf8(raw[0..pos]) else "").split(" ")
+            if words.len == 2 {
+                out.size = words[1].to_int() else |_| { -1 }
+                // Literals: the words die with this region.
+                out.kind = match words[0] {
+                    "blob" => "blob",
+                    "tree" => "tree",
+                    "commit" => "commit",
+                    "tag" => "tag",
+                    _ => "",
+                }
+                out.head = pos + 1
+                if first.len > 0 { out.rate = raw.len / first.len + 1 }
+            }
+        }
+    }
+    out
+}
+
+// The file's bytes from start, at most count of them; fewer at its end.
+fn span(fd: int, start: int, count: int) -> List[byte] {
+    var out = List[byte]()
+    (mut out).reserve(count)
+    while out.len < count {
+        region piece {
+            let want = if count - out.len > 65536 then 65536 else count - out.len
+            let bytes = fs_read_at(fd, start + out.len, want) else |_| { List[byte]() }
+            if bytes.len == 0 { return out }
+            for b in bytes { (mut out).push(b) }
+        }
+    }
+    out
+}
+
+// A loose object of more than 64 KiB into data, which is reserved once and is
+// the only copy (den#530): the file is read and inflated a MiB at a time, its
+// identity taken over what it made, and the header removed in place. Its type,
+// or "" when anything about it is not as it should be.
+fn loose_large(fd: int, length: int, id: oid.Oid, cap: int, mut data: List[byte]) -> str {
+    // A stored block shows nothing until it is there whole, up to 65,535 bytes.
+    var named = front(fd, 1024)
+    if named.kind == "" { named = front(fd, 131072) }
+    if named.kind == "" || named.size < 0 || named.size > cap { return "" }
+    let total = named.head + named.size
+    // The size is the object's own claim: no more is reserved for it than four
+    // times what the file would make at the rate it begins with. Past that the
+    // list grows as bytes are made.
+    if total <= length * named.rate * 4 { (mut data).reserve(total) }
+    var st = zlib.resume_start(), start = 0, window = 1048576, used = -1, reserved = 0
+    while used < 0 {
+        let at = st.at, bit = st.bit
+        region slide {
+            let bytes = span(fd, start, if length - start < window then length - start else window)
+            used = zlib.inflate_resume(
+                bytes,
+                0,
+                start,
+                total,
+                mut st,
+                mut data,
+                mut reserved,
+            ) else |e| match e {
+                truncated => {
+                    if start + bytes.len >= length || bytes.len == 0 { return "" }
+                    -1
+                },
+                _ => { return "" },
+            }
+        }
+        start = st.at
+        // A block longer than the window: the next window is twice as long.
+        if used < 0 && st.at == at && st.bit == bit { window = 2 * window }
+    }
+    if used != length || data.len != total { return "" }
+    var same = false
+    region digest {
+        var state = hash.new1()
+        hash.update1(mut state, data)
+        same = oid.equal(oid.Oid { algorithm: "sha1", bytes: hash.final1(take state) }, id)
+    }
+    if !same { return "" }
+    for i in 0..named.size { data[i] = data[i + named.head] }
+    for _ in 0..named.head { let _ = (mut data).pop() else 0 as byte }
+    named.kind
+}
+
+// The loose object at a path into out: 0 there is none, 1 it is read and
+// sound, 2 anything else, which the whole read then names.
+fn loose_into(at: str, id: oid.Oid, cap: int, mut out: Object) -> int {
+    if cap < 0 || cap > 1000000000 { return 2 }
+    var f = fs.open(at) else |e| match e {
+        not_found => { return 0 },
+        _ => { return 2 },
+    }
+    defer fs.close(take f) else |_| {}
+    let info = fs_fstat_record(f.fd) else |_| { return 2 }
+    let length = info[1]
+    if length > cap + cap / 100 + 65536 { return 2 }
+    if length > 65536 {
+        let kind = loose_large(f.fd, length, id, cap, mut out.data)
+        if kind == "" { return 2 }
+        out.kind = kind
+        return 1
+    }
+    var state = 1
+    region reading {
+        let raw = span(f.fd, 0, length)
+        let value = decode(raw, id, cap) else |_| {
+            state = 2
+            Object { kind: "", data: List[byte]() }
+        }
+        if state == 1 { out = copy value }
+    }
+    state
+}
+
 /// repo with its packs' indexes loaded once, for a command that reads objects
 /// (den#101): read_object and every reader made from the result look names up
 /// in these indexes instead of parsing every index again for each object.
@@ -87,16 +224,23 @@ pub fn opened(repo: repository.Repo) -> repository.Repo {
 /// blob kept two to three times its size until its command ended (den#145).
 pub fn read_object(repo: repository.Repo, id: oid.Oid, max_output: int) -> Object ! StoreErrors {
     var out = Object { kind: "", data: List[byte]() }, failed = false
-    region reading {
-        let value = read_object_whole(repo, id, max_output) else |_| {
-            failed = true
-            Object { kind: "", data: List[byte]() }
+    let loose = loose_into(path(repo, id)?, id, max_output, mut out)
+    if loose == 1 { return out }
+    if loose == 0 {
+        region reading {
+            let value = pack.session_find(repo.packs, oid.hex(id)?, max_output) else |_| {
+                failed = true
+                pack.Body { kind: "", data: List[byte]() }
+            }
+            if !failed {
+                out.kind = copy value.kind
+                out.data = copy value.data
+            }
         }
-        if !failed { out = copy value }
+        if !failed { return out }
     }
-    // A failed read runs again here, where its error's message can leave.
-    if failed { return read_object_whole(repo, id, max_output)? }
-    out
+    // A failed read runs again here, whole, where its error's message can leave.
+    read_object_whole(repo, id, max_output)?
 }
 
 fn read_object_whole(repo: repository.Repo, id: oid.Oid, max_output: int) -> Object ! StoreErrors {
@@ -223,15 +367,23 @@ pub fn reader_batch(repo: repository.Repo) -> Reader {
 /// Its scratch is reclaimed as read_object's is.
 pub fn read_loaded(r: Reader, id: oid.Oid, max_output: int) -> Object ! StoreErrors {
     var out = Object { kind: "", data: List[byte]() }, failed = false
-    region reading {
-        let value = read_loaded_whole(r, id, max_output) else |_| {
-            failed = true
-            Object { kind: "", data: List[byte]() }
+    let loose = loose_into(path(r.repo, id)?, id, max_output, mut out)
+    if loose == 1 { return out }
+    if loose == 0 {
+        region reading {
+            let value = pack.session_peek(r.packs, oid.hex(id)?, max_output) else |_| {
+                failed = true
+                pack.Body { kind: "", data: List[byte]() }
+            }
+            if !failed {
+                out.kind = copy value.kind
+                out.data = copy value.data
+            }
         }
-        if !failed { out = copy value }
+        if !failed { return out }
     }
-    if failed { return read_loaded_whole(r, id, max_output)? }
-    out
+    // A failed read runs again here, whole, where its error's message can leave.
+    read_loaded_whole(r, id, max_output)?
 }
 
 fn read_loaded_whole(r: Reader, id: oid.Oid, max_output: int) -> Object ! StoreErrors {
@@ -265,15 +417,23 @@ fn read_loaded_whole(r: Reader, id: oid.Oid, max_output: int) -> Object ! StoreE
 /// reader, so a caller may read inside its own region.
 pub fn read_cached(mut r: Reader, id: oid.Oid, max_output: int) -> Object ! StoreErrors {
     var out = Object { kind: "", data: List[byte]() }, failed = false
-    region reading {
-        let value = read_cached_whole(mut r, id, max_output) else |_| {
-            failed = true
-            Object { kind: "", data: List[byte]() }
+    let loose = loose_into(path(r.repo, id)?, id, max_output, mut out)
+    if loose == 1 { return out }
+    if loose == 0 {
+        region reading {
+            let value = pack.session_cached(mut r.packs, oid.hex(id)?, max_output) else |_| {
+                failed = true
+                pack.Body { kind: "", data: List[byte]() }
+            }
+            if !failed {
+                out.kind = copy value.kind
+                out.data = copy value.data
+            }
         }
-        if !failed { out = copy value }
+        if !failed { return out }
     }
-    if failed { return read_cached_whole(mut r, id, max_output)? }
-    out
+    // A failed read runs again here, whole, where its error's message can leave.
+    read_cached_whole(mut r, id, max_output)?
 }
 
 fn read_cached_whole(mut r: Reader, id: oid.Oid, max_output: int) -> Object ! StoreErrors {
