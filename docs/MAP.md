@@ -433,7 +433,7 @@ auto-identity mode remains a named non-parity limit. No hostname is synthesized.
 |---|---|
 | `src/http/url.lu` | RFC 3986 `http`/`https` origins: host, port, path; refuses userinfo, queries, fragments, bad escapes and control bytes without echoing them; plain `http` only for literal loopback |
 | `src/http/framing.lu` | RFC 9112 response heads (status line, fields, obs-fold unfolding, Content-Length and chunked framing, chunk sizes and extensions), each bound named |
-| `src/http/client.lu` | one owned connection: request writing, response reading, persistent connections, informational responses, trailers, the single Basic challenge retry; one long-lived read buffer refilled per read |
+| `src/http/client.lu` | one owned connection: request writing, response reading, persistent connections, informational responses, trailers, the single Basic challenge retry, one new connection when a kept one ended before a read's answer began; one long-lived read buffer refilled per read |
 | `src/http/tls.lu` | the standard library's TLS 1.3 client: roots from `--tls-roots`/`DEN_TLS_ROOTS`, `/dev/urandom` entropy, the UTC clock; each record read in its own region |
 | `src/http/auth.lu` | Basic credentials from `DEN_HTTP_USER`/`DEN_HTTP_TOKEN` or a no-echo prompt; diagnostic redaction |
 | `src/http/redirect.lu` | initial same-scheme discovery redirects, at most five, rebased on the discovery suffix |

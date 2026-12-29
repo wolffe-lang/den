@@ -1376,6 +1376,13 @@ reused 64 KiB buffer, with no whole-body cap. A close-delimited HTTPS body is re
 standard library can tell a clean close from truncation (wolf-std#133).
 A failed clone removes the directory it created, as Git does.
 
+A server may close a kept connection between two requests. When a read (the
+advertisement, the ref listing, a fetch) goes out on a connection that carried an
+answer before and not one byte of its own answer comes, den connects once more
+and asks again, as Git does. It does not when the answer had begun, when the new
+connection ends the same way, or for a push, which den never sends twice; Git
+asks again in the first and the last of these.
+
 A remote that stops sending is bounded (den#118). Every read of a connection,
 plain or TLS, waits at most 30 seconds. A fetch's pack stream also needs pack
 data: once the pack has begun, 30 seconds with none ends the fetch even while

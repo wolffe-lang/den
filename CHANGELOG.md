@@ -156,6 +156,16 @@
 - `tools/http-progress-test.py` holds ten such answers, and three slow ones that
   must still clone as Git does.
 
+### A connection the server closed between two requests is opened again
+
+- A clone or fetch over HTTP failed with `den: wire: truncated` when the server
+  closed the kept connection after an answer (#503). den now connects once more
+  and asks again when not one byte of the answer has come, as Git does.
+- It never does so once an answer has begun, a second time, or for a push. Git
+  repeats a push whose connection closed without an answer; den does not.
+- `tools/http-reconnect-test.py` counts connections and requests beside Git, over
+  HTTP and TLS.
+
 ### check-progress runs every step after a red one
 
 - `tools/check-progress` stopped at its first failing step, so one red row hid
