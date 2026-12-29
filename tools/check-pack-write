@@ -15,6 +15,10 @@ for tier in native release; do
     # native and release only (the checked machine's step budget).
     "$WOLF" build $flag --deny-warnings src/pack_scale_test.lu -o "target/$tier/pack-scale-test"
     "target/$tier/pack-scale-test"
+    # den#530: what the writer holds, and the packs it makes, by digest.
+    "$WOLF" build $flag --deny-warnings src/pack_memory_test.lu -o "target/$tier/pack-memory-test"
+    "$WOLF" build $flag --deny-warnings src/den.lu -o "target/$tier/den"
+    tools/env python3 -I tools/pack-memory-test.py --tier "$tier"
     "$WOLF" build $flag --deny-warnings probes/pack-write-client/main.lu -o "target/$tier/pack-write-client"
     "$WOLF" build $flag --deny-warnings probes/pack-client/main.lu -o "target/$tier/pack-client"
     tools/env python3 -I tools/pack-write-test.py --tier "$tier"

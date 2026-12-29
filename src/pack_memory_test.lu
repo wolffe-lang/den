@@ -1,0 +1,116 @@
+//! member: false
+
+// What the pack writer holds. With no setting, by count: a delta window that has
+// taken ten objects of 256 KiB keeps their bytes and little more; then a pack
+// written and indexed entry by entry is installed, which reads every entry back
+// with its CRC and identity. With PACK_MEMORY_BYTES and PACK_MEMORY_KIND, one
+// object of that size is made in memory and written: tools/pack-memory-test.py
+// reads the peak of that process.
+use object
+use oid
+use pack
+use std.fs
+
+// size bytes: text of numbered lines, or bytes that do not compress.
+fn sample(size: int, text: bool, seed: int) -> List[byte] {
+    var out = List[byte](), state = 88172645 + seed, n = 0
+    (mut out).reserve(size)
+    while out.len < size {
+        if text {
+            region line {
+                for b in "{n} a line of text that repeats\n".bytes() {
+                    if out.len < size { (mut out).push(b) }
+                }
+            }
+            n += 1
+        } else {
+            state = (state * 1103515245 + 12345) % 2147483648
+            (mut out).push((state >> 16 & 255) as byte)
+        }
+    }
+    out
+}
+
+fn named(data: List[byte]) -> str {
+    let id = object.identify("blob", data) else |_| { assert(false, "identity"); return "" }
+    oid.hex(id) else |_| { "" }
+}
+
+fn one(dir: str, size: int, text: bool) -> int {
+    let data = sample(size, text, 1)
+    let name = named(data)
+    var w = pack.writer_begin(dir, 1, "ofs") else |_| { return 3 }
+    pack.writer_add(mut w, pack.Body { kind: "blob", data: data }, name) else |_| { return 4 }
+    let (path, length) = pack.writer_finish(mut w) else |_| { return 5 }
+    fs.remove(path) else |_| { return 6 }
+    print("WROTE object={size} pack={length}")
+    0
+}
+
+fn window(dir: str) -> int {
+    let size = 262144
+    var kept = 0
+    region held {
+        var w = pack.writer_begin(dir, 20, "ofs") else |_| { return 3 }
+        for n in 0..20 {
+            region object_read {
+                let data = sample(size, false, n)
+                let name = named(data)
+                pack.writer_add(mut w, pack.Body { kind: "blob", data: data }, name) else |_| {
+                    return 4
+                }
+            }
+            if n == 0 { kept = region_bytes(held) }
+        }
+        kept = region_bytes(held) - kept
+        pack.writer_discard(mut w)
+    }
+    // The first object is in the window before the count begins: nine more
+    // slots are filled, and every slot is then used again.
+    let bytes = 9 * size
+    print("WINDOW kept={kept} objects={bytes}")
+    if kept > bytes + 65536 {
+        print("FAIL pack-memory-window {kept} bytes kept for {bytes} of objects")
+        return 1
+    }
+    print("PASS pack-memory-window")
+    0
+}
+
+fn installed(gitdir: str) -> int {
+    let sizes = [0, 1, 32767, 32768, 32769, 65535, 65536, 65537, 300000]
+    var f = pack.file_begin(gitdir, sizes.len * 2, "ofs") else |_| { return 3 }
+    for text in [false, true] {
+        for size in sizes {
+            region object_read {
+                let data = sample(size, text, size + (if text then 1 else 2))
+                // An empty object has one name, whichever way it is made.
+                let kind = if size == 0 && text then "tree" else "blob"
+                let id = object.identify(kind, data) else |_| { return 4 }
+                let name = oid.hex(id) else |_| { return 4 }
+                pack.file_add(mut f, pack.Body { kind: kind, data: data }, name) else |_| {
+                    return 5
+                }
+            }
+        }
+    }
+    let _ = pack.file_install(gitdir, mut f) else |e| {
+        print("FAIL pack-memory-installed {e}")
+        return 1
+    }
+    print("PASS pack-memory-installed")
+    0
+}
+
+fn main() -> int {
+    let dir = env_get("PACK_MEMORY_DIR") else { return 2 }
+    let size = env_get("PACK_MEMORY_BYTES") else { "" }
+    if size != "" {
+        let kind = env_get("PACK_MEMORY_KIND") else { "random" }
+        return one(dir, size.to_int() else |_| { return 2 }, kind == "text")
+    }
+    let kept = window(dir)
+    let whole = installed(dir)
+    if kept != 0 { return kept }
+    whole
+}
