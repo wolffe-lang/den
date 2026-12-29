@@ -97,8 +97,67 @@ fn merge_publish(
 
 fn flat_files(files: List[diff.File]) -> List[worktree.FlatEntry] {
     var out = List[worktree.FlatEntry]()
+    (mut out).reserve(files.len)
     for file in files { (mut out).push(worktree.FlatEntry { path: copy file.path, mode: file.mode, id: copy file.id }) }
     out
+}
+
+fn files_ordered(files: List[diff.File]) -> bool {
+    for i in 1..files.len {
+        if compare_bytes(files[i - 1].path, files[i].path) >= 0 { return false }
+    }
+    true
+}
+
+fn diff_row_files(before: List[diff.File], after: List[diff.File]) -> (
+    List[worktree.FlatEntry],
+    List[worktree.FlatEntry],
+) {
+    if !files_ordered(before) || !files_ordered(after) {
+        return (flat_files(before), flat_files(after))
+    }
+    var left = List[worktree.FlatEntry](), right = List[worktree.FlatEntry]()
+    var i = 0, j = 0
+    while i < before.len || j < after.len {
+        let cmp = if i == before.len {
+            1
+        } else if j == after.len {
+            -1
+        } else {
+            compare_bytes(before[i].path, after[j].path)
+        }
+        if cmp == 0 {
+            if before[i].mode != after[j].mode {
+                (mut left).push(worktree.FlatEntry {
+                    path: copy before[i].path,
+                    mode: before[i].mode,
+                    id: copy before[i].id,
+                })
+                (mut right).push(worktree.FlatEntry {
+                    path: copy after[j].path,
+                    mode: after[j].mode,
+                    id: copy after[j].id,
+                })
+            }
+            i += 1
+            j += 1
+        } else if cmp < 0 {
+            (mut left).push(worktree.FlatEntry {
+                path: copy before[i].path,
+                mode: before[i].mode,
+                id: copy before[i].id,
+            })
+            i += 1
+        } else {
+            (mut right).push(worktree.FlatEntry {
+                path: copy after[j].path,
+                mode: after[j].mode,
+                id: copy after[j].id,
+            })
+            j += 1
+        }
+    }
+    (left, right)
 }
 
 /// One of the merge's transitions, in a region of its own. A transition scans
@@ -190,29 +249,18 @@ fn transition_either(
     }
 }
 
-/// tree_objects in its own region, the assembly copied out (see
-/// merge_command_with); a failure is raised by a second run outside it.
-fn assembled_trees(
-    ctx: worktree.Context,
-    files: List[diff.File],
-    supplied: List[bool],
-    trusted: List[oid.Oid],
-    inside: List[oid.Oid],
-) -> index.TreeAssembly ! commit.CommitErrors {
-    var failed = false
-    var out = List[index.TreeAssembly]()
-    region assembling {
-        let found = tree_list(ctx, files, supplied, trusted, inside) else |_| {
-            failed = true
-            List[index.TreeAssembly]()
-        }
-        out = copy found
-    }
-    if failed || out.len != 1 { return tree_objects(ctx, files, supplied, trusted, inside)? }
-    copy out[0]
-}
-
 struct TreePair { ours: oid.Oid, has_ours: bool, theirs: oid.Oid }
+
+fn tree_entry_compare(a: object.TreeEntry, b: object.TreeEntry) -> int {
+    var i = 0
+    while i < a.name.len && i < b.name.len {
+        if a.name[i] != b.name[i] { return a.name[i] as int - b.name[i] as int }
+        i += 1
+    }
+    let x = if i < a.name.len then a.name[i] as int else if a.mode == 0o40000 then 47 else 0
+    let y = if i < b.name.len then b.name[i] as int else if b.mode == 0o40000 then 47 else 0
+    x - y
+}
 
 // Git's checkout of a merge reads the result's trees where they differ from
 // HEAD's, HEAD's beside them, so a stored result tree that does not inflate,
@@ -255,21 +303,26 @@ fn read_changed_trees(
                 }
             }
             if !failed {
+                var o = 0
                 for entry in theirs {
                     if entry.mode != 0o40000 { continue }
-                    var pair = TreePair {
-                        ours: copy entry.id,
-                        has_ours: false,
-                        theirs: copy entry.id,
-                    }
-                    for other in ours {
-                        if other.mode == 0o40000 && same_name(other.name, entry.name) {
-                            pair.ours = copy other.id
-                            pair.has_ours = true
-                            break
+                    while o < ours.len && tree_entry_compare(ours[o], entry) < 0 { o += 1 }
+                    if o < ours.len && tree_entry_compare(ours[o], entry) == 0 {
+                        if !oid.equal(ours[o].id, entry.id) {
+                            (mut pairs).push(TreePair {
+                                ours: copy ours[o].id,
+                                has_ours: true,
+                                theirs: copy entry.id,
+                            })
                         }
+                        o += 1
+                    } else {
+                        (mut pairs).push(TreePair {
+                            ours: copy entry.id,
+                            has_ours: false,
+                            theirs: copy entry.id,
+                        })
                     }
-                    (mut pairs).push(pair)
                 }
                 found = copy pairs
             }
@@ -281,12 +334,6 @@ fn read_changed_trees(
         }
         for pair in found { (mut pending).push(copy pair) }
     }
-}
-
-fn same_name(a: List[byte], b: List[byte]) -> bool {
-    if a.len != b.len { return false }
-    for i in 0..a.len { if a[i] != b[i] { return false } }
-    true
 }
 
 fn read_tree_entries(
@@ -509,13 +556,17 @@ fn merge_stat(
     // The rows below the stat; the stat above already counted every line.
     var rows = List[byte](), rows_failed = false
     region detail {
-        let found = commit.change_rows(ctx, flat_files(before), flat_files(after)) else |_| {
+        let (left, right) = diff_row_files(before, after)
+        let found = commit.change_rows(ctx, left, right) else |_| {
             rows_failed = true
             List[byte]()
         }
         if !rows_failed { rows = copy found }
     }
-    if rows_failed { rows = commit.change_rows(ctx, flat_files(before), flat_files(after))? }
+    if rows_failed {
+        let (left, right) = diff_row_files(before, after)
+        rows = commit.change_rows(ctx, left, right)?
+    }
     fs.write_chunk(mut stdout, rows)?
 }
 
@@ -947,9 +998,9 @@ fn merge_command_with(
             )?
         }
     }
-    var assembled = List[index.TreeAssembly]()
+    var assembled = List[WrittenRoot]()
     if !fast {
-        (mut assembled).push(assembled_trees(ctx, plan.files, plan.supplied, trusted, inside)?)
+        (mut assembled).push(assembled_root(ctx, plan.files, plan.supplied, trusted, inside)?)
     }
     if !fast { read_changed_trees(ctx, head.commits[0], assembled[0].root)? }
     // Nothing writes the work tree between the safety check and the transition
@@ -1010,7 +1061,7 @@ fn merge_command_with(
     // validated the first transition's index, and a fast-forward's held
     // index.begin's parse.
     if pass.count != 0 {
-        worktree.replay_transition(ctx, mut tx.value, flat, mut pass, assembled[0].cache)?
+        worktree.replay_transition(ctx, mut tx.value, flat, mut pass, assembled[0].record)?
     } else {
         transition_released(ctx, mut tx.value, flat, scanned, true, mut work.scans)?
     }
