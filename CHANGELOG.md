@@ -14,6 +14,14 @@
   refuses, on purpose.
 - A path below what is a file now is refused in words, where it was `fatal: io`.
 
+### mv looks at every file before the first rename
+
+- `mv k z`, with a tracked file of `k` gone from the disk or not readable, renamed
+  `k` and then failed with `fatal: not a git repository` or `fatal: denied`, with the
+  index still naming `k`. A missing file is now refused first, in Git's words, and
+  nothing moves; with `-k` the others move. A file that cannot be read moves, as in
+  Git. No content was lost.
+
 ### mv and add leave an index that can be committed when a path changes its kind
 
 - `mv a sub`, with `sub` a submodule, `mv k gone`, with `gone` a tracked file that
