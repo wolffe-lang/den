@@ -388,6 +388,26 @@ fn staged_paths(snapshot: worktree.Snapshot) -> str ! worktree.WorkErrors {
     staged
 }
 
+fn filter_inside(ids: List[oid.Oid], inside: List[oid.Oid]) -> List[oid.Oid] {
+    if ids.len == 0 || inside.len == 0 || ids.len > 64 { return copy inside }
+    var matched = List[bool]()
+    (mut matched).reserve(ids.len)
+    for _ in 0..ids.len { (mut matched).push(false) }
+    var out = List[oid.Oid](), left = ids.len
+    for cand in inside {
+        for i in 0..ids.len {
+            if !matched[i] && oid.equal(cand, ids[i]) {
+                matched[i] = true
+                (mut out).push(copy cand)
+                left -= 1
+                break
+            }
+        }
+        if left == 0 { break }
+    }
+    out
+}
+
 fn tree_objects(
     ctx: worktree.Context,
     files: List[diff.File],
@@ -463,7 +483,8 @@ fn tree_objects(
     var ids = List[oid.Oid]()
     (mut ids).reserve(tree.objects.len)
     for obj in tree.objects { (mut ids).push(copy obj.id) }
-    let stored = object.stored_secured_inside(mut reader, ids, trusted, inside)?
+    let relevant_inside = filter_inside(ids, inside)
+    let stored = object.stored_secured_inside(mut reader, ids, trusted, relevant_inside)?
     // Only the content merge's own bodies are written. Every other file is an
     // entry of HEAD, theirs or the base, taken whole: stored, and secured with
     // the commit that holds it, so it is neither written nor fenced again. A
