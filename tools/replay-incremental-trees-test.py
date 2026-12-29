@@ -22,6 +22,7 @@ import os
 from pathlib import Path
 import runpy
 import shutil
+import struct
 import subprocess
 import tempfile
 
@@ -60,6 +61,20 @@ def mark(dst):
     enter('refcmd/pick.lu', 'assembled_root', '    eprint("ITREE asm_begin")\n')
     line = '    (mut out).pop() else |_| { return invalid_index }\n'
     change('refcmd/pick.lu', line, '    eprint("ITREE asm_end")\n' + line)
+
+
+def tree_ext(raw):
+    assert raw[:8] == b'DIRC' + struct.pack('>I', 2)
+    at = 12
+    for _ in range(struct.unpack('>I', raw[8:12])[0]):
+        end = raw.index(b'\0', at + 62) + 1
+        at += (end - at + 7) // 8 * 8
+    while at < len(raw) - 20:
+        size = struct.unpack('>I', raw[at + 4:at + 8])[0]
+        if raw[at:at + 4] == b'TREE':
+            return raw[at + 8:at + 8 + size]
+        at += 8 + size
+    return None
 
 
 def rows(git, den, root):
@@ -139,18 +154,24 @@ def rows(git, den, root):
         return got, asm_hashes, cached, bytes(err)
 
     for name, (kind, args) in CASES.items():
-        expected = oracle['capture']([git, *args], prepare(kind, 'git-' + name), index_proof=True)
+        git_repo = prepare(kind, 'git-' + name)
+        expected = oracle['capture']([git, *args], git_repo, index_proof=True)
         assert expected['status'] == (0 if kind == 'clean' else 1), (name, expected['stderr'])
-        got, asm_hashes, cached, err = act(prepare(kind, 'den-' + name), args)
+        want_tree = tree_ext((git_repo / '.git/index').read_bytes())
+        den_repo = prepare(kind, 'den-' + name)
+        got, asm_hashes, cached, err = act(den_repo, args)
+        got_tree = tree_ext((den_repo / '.git/index').read_bytes())
         report(
             'itree-work-' + name,
             asm_hashes <= 6 and cached == 0,
             f'asm_hashes={asm_hashes} cached_trees={cached}; want <= 6, 0',
         )
+        same_state = oracle['equivalent'](expected, got, 'index-stat-proven')
+        same_tree = got_tree == want_tree
         report(
             'itree-state-' + name,
-            oracle['equivalent'](expected, got, 'index-stat-proven'),
-            f'exit={got["status"]} {err[:160]!r}',
+            same_state and same_tree,
+            f'exit={got["status"]} state={same_state} tree={same_tree} {err[:160]!r}',
         )
 
     # Missing unchanged loose tree object: must detect absence and rebuild/write it.
