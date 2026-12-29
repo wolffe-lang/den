@@ -56,6 +56,18 @@ PAUSE seconds (DEN_LIVE_UNREACHABLE_PAUSE) before it reruns:
                          RETRY line, and FAIL http-live-self on the
                          process difference.
 
+Two more hold what the row says when den runs out of time (WHY_LIMIT
+seconds here) while its clone still grows:
+
+  http-live-stall-slow-server  after half its body the server sends den's
+                         fetch response SLOW_BYTES every SLOW_EVERY seconds:
+                         FAIL http-live-self, `den did not finish within
+                         WHY_LIMIT s: network slow`, and the last WHY line
+                         names it with its numbers.
+  http-live-stall-den-sleeps  tools/slow-reader.c makes den sleep before each
+                         read of a socket, so the answer waits unread: the
+                         same, named `den not reading`.
+
 A client is told apart by its User-Agent header (den sends none). Each
 scenario must reach its verdict within BOUND seconds; the row stops its own
 child, the live row's process, at that bound. Loopback only, no github.com.
@@ -68,6 +80,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import re
 import shutil
 import socket
 import subprocess
@@ -83,10 +96,18 @@ BOUND = 240
 HOLD = 200
 BACK = 2
 PAUSE = 4
+WHY_LIMIT = 10
+SLOW_BYTES = 16384
+SLOW_EVERY = 0.25
+SLEEP_MS = 500
 SCENARIOS = (('none', 0, None, None), ('once', 1, None, None), ('twice', 2, None, None),
              ('moved-branch', 0, 'branch', None), ('moved-head', 0, 'head', None),
              ('unreachable-once', 0, None, 'once'), ('unreachable-twice', 0, None, 'twice'),
-             ('den-refused', 0, None, 'den'))
+             ('den-refused', 0, None, 'den'),
+             ('slow-server', 0, None, 'slow'), ('den-sleeps', 0, None, 'sleeps'))
+WHY_LINE = re.compile(r'WHY http-live-self den: (?P<name>network slow|den not reading|unknown) samples=(?P<samples>\d+) '
+                      r'waiting=(?P<waiting>\d+) unread=(?P<unread>\d+) neither=\d+ seconds=\d+ grew_kib=\d+ cpu_s=[\d.]+')
+WHY = {'slow': 'network slow', 'sleeps': 'den not reading'}
 
 http_git = runpy.run_path(str(R / 'tools/http-git-test.py'), run_name='http_git')
 Server, Reader, Stopped = http_git['Server'], http_git['Reader'], http_git['Stopped']
@@ -97,7 +118,8 @@ class StallServer(Server):
     first `stalls` fetch responses halfway through their bodies. With an
     outage, 'once' or 'twice', it stops listening right after it sends the
     first fetch response, and listens again BACK s later ('once') or never
-    ('twice'); with 'den', it closes den's fetch requests unanswered."""
+    ('twice'); with 'den', it closes den's fetch requests unanswered; with
+    'slow', it sends the second half of den's fetch response slowly."""
 
     def __init__(self, root, git, env, stalls, mover=None, outage=None):
         self.stalls = stalls
@@ -159,6 +181,9 @@ class StallServer(Server):
                     with self.guard:
                         self.refused_den += 1
                     return
+                if fetch and self.outage == 'slow' and agent == '(none)':
+                    self.trickle(peer, reply)
+                    return
                 if not stall:
                     peer.sendall(reply)
                     if fetch and self.outage in ('once', 'twice'):
@@ -190,6 +215,18 @@ class StallServer(Server):
                     self.errors.append(type(exc).__name__ + ': ' + str(exc))
             finally:
                 reader.close()
+
+    def trickle(self, peer, reply):
+        """Half the response at once, the rest a little at a time, until it
+        ends or the client leaves."""
+        at = len(reply) // 2
+        try:
+            peer.sendall(reply[:at])
+            while at < len(reply) and not self.stop.wait(SLOW_EVERY):
+                peer.sendall(reply[at:at + SLOW_BYTES])
+                at += SLOW_BYTES
+        except OSError:
+            pass
 
     def hold(self, peer, agent, sent, size):
         """Send nothing more; note when the client closes the connection."""
@@ -270,6 +307,15 @@ def mover(kind, srv, git, env):
     return move, restore, lambda: g('rev-parse', 'refs/heads/main')
 
 
+def slow_reader(srv):
+    """The library that makes den sleep before each read of a socket."""
+    built = srv / 'slow-reader.so'
+    if not built.exists():
+        subprocess.run(['cc', '-shared', '-fPIC', '-O1', '-Wall', '-Werror', '-o', str(built),
+                        str(R / 'tools/slow-reader.c'), '-ldl'], check=True, timeout=120)
+    return built
+
+
 def scenario(label, stalls, move, outage, tier, srv, git, env):
     name = 'http-live-stall-' + label
     out = R / 'target/runs' / ('http-live-stall-%s-%s' % (tier, label))
@@ -279,12 +325,13 @@ def scenario(label, stalls, move, outage, tier, srv, git, env):
     main = tip() if move else None
     server = StallServer(srv, git, env, stalls, moving, outage)
     argv = [sys.executable, '-I', str(R / 'tools/http-live-test.py'), '--tier', tier, '--rows', 'self',
-            '--self-url', server.url, '--self-seconds', str(LIMIT), '--output', str(out)]
+            '--self-url', server.url, '--self-seconds', str(WHY_LIMIT if outage in WHY else LIMIT), '--output', str(out)]
+    extra = dict(LD_PRELOAD=str(slow_reader(srv)), DEN_SLOW_READER_MS=str(SLEEP_MS)) if outage == 'sleeps' else {}
     started = time.monotonic()
     bounded = True
     try:
         child = subprocess.Popen(argv, env={**env, 'DEN_LIVE_STALL_SECONDS': str(STALL),
-                                            'DEN_LIVE_UNREACHABLE_PAUSE': str(PAUSE)},
+                                            'DEN_LIVE_UNREACHABLE_PAUSE': str(PAUSE), **extra},
                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         try:
             output, _ = child.communicate(timeout=BOUND)
@@ -325,12 +372,17 @@ def scenario(label, stalls, move, outage, tier, srv, git, env):
         want_verdicts = [verdict for verdict in verdicts
                          if verdict.startswith('FAIL http-live-self process exit differs: den exit ')] or \
             ['FAIL http-live-self process exit differs: den exit ...']
+    elif outage in WHY:
+        # The verdict's end: what the row found, after the differences of a clone that was stopped.
+        ending = '; den did not finish within %d s: %s' % (WHY_LIMIT, WHY[outage])
+        want_verdicts = [verdict for verdict in verdicts if verdict.startswith('FAIL http-live-self ') and
+                         verdict.endswith(ending)] or ['FAIL http-live-self ...' + ending]
     elif stalls < 2:
         want_verdicts = ['PASS http-live-self']
     else:
         want_verdicts = ['FAIL http-live-self ' + '; '.join(
             '%s: the remote sent nothing for %d s twice' % (tool, STALL) for tool in ('den', 'git'))]
-    passes = stalls < 2 and outage not in ('twice', 'den')
+    passes = stalls < 2 and outage not in ('twice', 'den', *WHY)
     counts = (live[0].get('den_retries'), live[0].get('git_retries')) if len(live) == 1 else None
     problems = []
     if not bounded:
@@ -343,6 +395,18 @@ def scenario(label, stalls, move, outage, tier, srv, git, env):
         problems.append('the live row exited %d' % child.returncode)
     if counts != (min(stalls, 1), min(stalls, 1)):
         problems.append('LIVE retries den,git %r, not %r' % (counts, (min(stalls, 1), min(stalls, 1))))
+    if outage in WHY:
+        why = [line for line in lines if line.startswith('WHY http-live-self den')]
+        said = WHY_LINE.fullmatch(why[-1]) if why else None
+        if not said or said['name'] != WHY[outage]:
+            problems.append('the last WHY line %r does not name %s with its numbers' % (why[-1:], WHY[outage]))
+        else:
+            share = int(said['waiting' if outage == 'slow' else 'unread']) / int(said['samples'])
+            if share < 0.8:
+                problems.append('%s from %s' % (WHY[outage], why[-1]))
+        for part in ('minutes', 'socket', 'tcp', 'thread', 'stack'):
+            if not any(line.startswith('WHY http-live-self den %s ' % part) for line in why):
+                problems.append('no WHY line for ' + part)
     if narrowed != want_narrowed:
         problems.append('NARROWED lines %r, not %r' % (narrowed, want_narrowed))
     if excluded != want_excluded:
