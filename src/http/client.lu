@@ -1,6 +1,7 @@
 // Bounded request/response IO over std.net. HTTP bodies are not pkt-line
 // streams: all declared framing is consumed before the caller sees a body.
 use std.net
+use std.time
 use std.x.tls.client
 
 /// Owned connection, explicitly closed once. A response with close semantics
@@ -16,6 +17,9 @@ pub struct Connection {
     body_mode: int,
     body_left: int,
     body_close: bool,
+    bound: int,
+    due: int,
+    mark: int,
 }
 
 /// den#118: the longest a fetch waits on a remote that sends nothing, in
@@ -44,6 +48,37 @@ fn silent_remote() -> str {
     "fatal: the remote sent nothing for DEN_STALL_SECONDS seconds"
 }
 
+// The named failure of a unit that began and was not complete in stall_seconds.
+fn unfinished(bound: int) -> str {
+    if bound == 30 {
+        return "fatal: the remote sent part of its answer and not the rest for 30 seconds"
+    }
+    "fatal: the remote sent part of its answer and not the rest within DEN_STALL_SECONDS"
+}
+
+/// Begin a unit: a part of an answer that says nothing until it is whole (a
+/// header block, a chunk's size line, a trailer, a packet that is not pack
+/// data). A read's own deadline starts again with every byte, so a remote that
+/// sends a unit a byte at a time would hold it for hours. The unit's clock
+/// starts now; returns the outer unit's end, for unit_end. A unit inside
+/// another never ends later than it.
+pub fn unit_open(mut c: Connection) -> int {
+    let outer = c.due
+    let due = time.monotonic_ns() + c.bound * 1000000000
+    if outer == 0 || due < outer { c.due = due }
+    outer
+}
+
+// Begin a unit at its first byte: how long the remote thinks before it is
+// that read's deadline. Only for a unit that has at least one byte to come.
+fn unit_begin(mut c: Connection) -> int ! Errors {
+    if !refill(mut c)? { return truncated }
+    unit_open(mut c)
+}
+
+/// The unit is whole: the outer one's clock, if any, runs on.
+pub fn unit_end(mut c: Connection, outer: int) { c.due = outer }
+
 /// One complete response, with metadata separate from its binary body.
 pub struct Response { status: int, content_type: str, location: str, basic: bool, body: List[byte] }
 
@@ -54,16 +89,23 @@ fn dial(mut c: Connection) -> () ! Errors {
         "{c.endpoint.host}:{c.endpoint.port}"
     }
     var socket = net.connect(address) else |_| { return io }
-    net.set_deadline(mut socket, stall_seconds() * 1000) else |_| {
+    c.bound = stall_seconds()
+    net.set_deadline(mut socket, c.bound * 1000) else |_| {
         net.close(take socket) else |_| {}
         return io
     }
     c.fd = socket.fd
     var ready = false
     defer { if !ready { close(mut c) } }
-    if c.endpoint.scheme == "https" { c.tls = [secure(c.fd, c.endpoint.host)?] }
+    if c.endpoint.scheme == "https" {
+        c.tls = [secured(c.fd, c.endpoint.host, c.bound)?]
+        // handshake_end may have shortened it as the handshake ended.
+        var again = net.Socket { fd: c.fd }
+        net.set_deadline(mut again, c.bound * 1000) else |_| { return io }
+    }
     (mut c.buffer).reset()
     c.cursor = 0
+    c.due = 0
     ready = true
 }
 
@@ -81,6 +123,9 @@ pub fn open(url: str) -> Connection ! Errors {
         body_mode: 0,
         body_left: 0,
         body_close: false,
+        bound: 30,
+        due: 0,
+        mark: 0,
     }
     dial(mut c)?
     c
@@ -99,6 +144,9 @@ pub fn idle() -> Connection {
         body_mode: 0,
         body_left: 0,
         body_close: false,
+        bound: 30,
+        due: 0,
+        mark: 0,
     }
 }
 
@@ -137,6 +185,8 @@ fn fill_plain(mut c: Connection) -> int {
 /// connection's region ends.
 fn refill(mut c: Connection) -> bool ! Errors {
     if c.cursor < c.buffer.len { return true }
+    // Asked before the wait, never after it: the byte that completes a unit counts.
+    if c.due > 0 && time.monotonic_ns() > c.due { return Unsupported(unfinished(c.bound)) }
     (mut c.buffer).reset()
     c.cursor = 0
     let secure = c.tls.len == 1
@@ -147,6 +197,7 @@ fn refill(mut c: Connection) -> bool ! Errors {
     if code == 3 { return Unsupported("TLS decode_error") }
     if code == 4 { return Unsupported("TLS unexpected_message") }
     if code == 5 { return Unsupported("TLS io") }
+    if code == 6 { return Unsupported(silent_remote()) }
     c.buffer.len > 0
 }
 
@@ -176,6 +227,20 @@ fn line(mut c: Connection) -> List[byte] ! Errors {
 }
 
 fn headers(mut c: Connection) -> List[byte] ! Errors {
+    let outer = unit_begin(mut c)?
+    let out = header_block(mut c)?
+    unit_end(mut c, outer)
+    out
+}
+
+fn size_line(mut c: Connection) -> List[byte] ! Errors {
+    let outer = unit_begin(mut c)?
+    let out = line(mut c)?
+    unit_end(mut c, outer)
+    out
+}
+
+fn header_block(mut c: Connection) -> List[byte] ! Errors {
     var out = List[byte](), count = 0
     loop {
         let bytes = line(mut c)?
@@ -199,6 +264,30 @@ fn body_exact(mut c: Connection, mut out: List[byte], count: int, cap: int) -> (
         for i in c.cursor..c.cursor + amount { (mut out).push(c.buffer[i]) }
         c.cursor = c.cursor + amount
         left = left - amount
+        message_units(mut c, out)
+    }
+}
+
+// The units of a whole message body (an advertisement, a ref listing, a push
+// report): its pkt-lines. mark is where the unfinished one starts. A body that
+// is not pkt-lines is one unit.
+fn message_units(mut c: Connection, body: List[byte]) {
+    let from = c.mark
+    while c.mark >= 0 && body.len - c.mark >= 4 {
+        var size = 0
+        for i in c.mark..c.mark + 4 {
+            let digit = hex_digit(body[i])
+            size = if digit < 0 || size < 0 then -1 else size * 16 + digit
+        }
+        if size < 0 { c.mark = -1; break }
+        if size < 4 { size = 4 }
+        if body.len - c.mark < size { break }
+        c.mark += size
+    }
+    if c.mark == body.len {
+        c.due = 0
+    } else if c.due == 0 || c.mark > from {
+        c.due = time.monotonic_ns() + c.bound * 1000000000
     }
 }
 
@@ -234,13 +323,14 @@ fn receive(mut c: Connection, cap: int) -> Response ! Errors {
         h = head(headers(mut c)?, cap)?
     }
     var body = List[byte]()
+    c.mark = 0
     if h.chunked {
         var count = 0, metadata = 0
         loop {
-            let size_line = line(mut c)?
-            if size_line.len + 2 > 1048576 - metadata { return limit }
-            metadata = metadata + size_line.len + 2
-            let text = str_from_utf8(size_line) else |_| { return invalid }
+            let text_line = size_line(mut c)?
+            if text_line.len + 2 > 1048576 - metadata { return limit }
+            metadata = metadata + text_line.len + 2
+            let text = str_from_utf8(text_line) else |_| { return invalid }
             let size = chunk_size(text, cap - body.len)?
             if size == 0 { trailers(headers(mut c)?)?; break }
             count = count + 1
@@ -259,6 +349,7 @@ fn receive(mut c: Connection, cap: int) -> Response ! Errors {
             body_exact(mut c, mut body, amount, cap)?
         }
     }
+    c.due = 0
     // No pipelining: any already-buffered byte beyond this response is invalid,
     // never accepted as the next response to a request not yet written.
     if c.cursor != c.buffer.len { return Unsupported("HTTP trailing response bytes") }
@@ -379,8 +470,8 @@ pub fn body_read(mut c: Connection, max: int) -> List[byte] ! Errors {
     var out = List[byte]()
     if max < 1 || max > 65536 { return invalid }
     if c.body_mode == 2 && c.body_left == 0 {
-        let size_line = line(mut c)?
-        let text = str_from_utf8(size_line) else |_| { return invalid }
+        let text_line = size_line(mut c)?
+        let text = str_from_utf8(text_line) else |_| { return invalid }
         let size = chunk_size(text, stream_cap())?
         if size == 0 {
             trailers(headers(mut c)?)?
@@ -410,6 +501,12 @@ pub fn body_read(mut c: Connection, max: int) -> List[byte] ! Errors {
 /// Exactly count bytes of the current body (a pkt-line's header or payload).
 pub fn body_take(mut c: Connection, count: int) -> List[byte] ! Errors {
     var out = List[byte]()
+    body_fill(mut c, mut out, count)?
+    out
+}
+
+/// Read on until out holds count bytes.
+pub fn body_fill(mut c: Connection, mut out: List[byte], count: int) -> () ! Errors {
     if count < 0 || count > 65536 { return limit }
     while out.len < count {
         region part {
@@ -418,7 +515,6 @@ pub fn body_take(mut c: Connection, count: int) -> List[byte] ! Errors {
             for b in more { (mut out).push(b) }
         }
     }
-    out
 }
 
 /// After a streamed body: every byte consumed, nothing pipelined behind it,
@@ -431,6 +527,8 @@ pub fn body_end(mut c: Connection) -> () ! Errors {
 
 fn drain(mut c: Connection, cap: int) -> () ! Errors {
     var total = 0
+    let outer = unit_open(mut c)
+    defer unit_end(mut c, outer)
     loop {
         var more = 0
         region part {

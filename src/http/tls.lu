@@ -5,6 +5,7 @@ use std.net
 use std.time
 use std.x.tls.cert
 use std.x.tls.client
+use std.x.tls.record
 
 fn root_bundle() -> List[byte] ! Errors {
     let path = env_get("DEN_TLS_ROOTS") else {
@@ -69,7 +70,48 @@ fn secure(fd: int, host: str) -> client.Client ! Errors {
     ) else |e| {
         return Unsupported("TLS {e}")
     }
-    client.complete(take pending) else |e| { return Unsupported("TLS {e}") }
+    client.complete(take pending) else |e| match e {
+        timeout => { return Unsupported(unfinished(stall_seconds())) },
+        _ => { return Unsupported("TLS {e}") },
+    }
+}
+
+// The handshake is one unit too, but its reads are the library's, each with
+// its own deadline. This waits the bound out beside it and then leaves the
+// socket one millisecond a read, so the next one ends the handshake.
+fn handshake_end(fd: int, ms: int) -> int {
+    time.sleep(time.millis(ms))
+    var socket = net.Socket { fd: fd }
+    net.set_deadline(mut socket, 1) else |_| {}
+    0
+}
+
+fn secured(fd: int, host: str, bound: int) -> client.Client ! Errors {
+    let end = spawn proc handshake_end(fd, bound * 1000)
+    defer { end.kill(); let _ = end.join() else |_| 0 }
+    secure(fd, host)?
+}
+
+// One wire record (RFC 8446 5.1) appended to wire: 0 whole, 1 a read waited
+// out its deadline, 3 longer than a record may be, 5 a failed read, 7 the
+// peer closed.
+fn wire_record(fd: int, mut wire: List[byte]) -> int {
+    var want = 5
+    while wire.len < want {
+        var code = 0
+        let piece = net_read_bytes(fd, want - wire.len) else |e| match e {
+            closed => { code = 7; List[byte]() },
+            timeout => { code = 1; List[byte]() },
+            _ => { code = 5; List[byte]() },
+        }
+        if code != 0 { return code }
+        for b in piece { (mut wire).push(b) }
+        if wire.len == 5 {
+            want = 5 + wire[3] as int * 256 + wire[4] as int
+            if want > 16645 { return 3 }
+        }
+    }
+    0
 }
 
 /// One TLS application-data read appended to the connection's own buffer.
@@ -77,26 +119,49 @@ fn secure(fd: int, host: str) -> client.Client ! Errors {
 /// this read's scratch region and die with it (wolf's
 /// [mem.region.outer-write] rule); only plaintext bytes and a copy of the small
 /// cipher state reach the long-lived connection. 0 is data or the peer's
-/// close; otherwise a read_code naming the client's refusal.
+/// close; otherwise a read_code naming the client's refusal. A record may
+/// carry nothing (a ChangeCipherSpec, a ticket, empty data): client.read
+/// would wait for the next for ever, so the records are read here, and 6 says
+/// that nothing but such records came for the bound.
 fn fill_secure(mut c: Connection) -> int {
-    var code = -1
-    region scratch {
-        var tls = copy c.tls[0]
-        while code == -1 {
-            let data = client.read(mut tls) else |e| match e {
-                closed => { code = 0; List[byte]() },
-                timeout => { code = 1; List[byte]() },
-                bad_record_mac => { code = 2; List[byte]() },
-                decode_error => { code = 3; List[byte]() },
-                unexpected_message => { code = 4; List[byte]() },
-                io => { code = 5; List[byte]() },
+    var code = -1, empty_since = 0
+    while code == -1 {
+        region scratch {
+            var tls = copy c.tls[0], wire = List[byte](), kind = 0
+            let got = wire_record(tls.fd, mut wire)
+            if got != 0 {
+                code = if got == 7 then 0 else got
+            } else if wire[0] as int == 23 {
+                let inner = record.open(
+                    copy tls.read_key,
+                    copy tls.read_iv,
+                    tls.read_seq,
+                    wire,
+                ) else |e| match e {
+                    tag => { code = 2; List[byte]() },
+                    short => { code = 3; List[byte]() },
+                    unexpected => { code = 4; List[byte]() },
+                }
+                if code == -1 {
+                    tls.read_seq = tls.read_seq + 1
+                    kind = record.content_type_of(copy inner)
+                    if kind == record.content_type_alert() { code = 0 }
+                }
+                if kind == record.content_type_application_data() {
+                    let data = record.content_of(inner)
+                    for b in data { (mut c.buffer).push(b) }
+                    if data.len > 0 { code = 0 }
+                }
+            } else if wire[0] as int != 20 {
+                code = 4
             }
-            if data.len > 0 {
-                for b in data { (mut c.buffer).push(b) }
-                code = 0
-            }
+            c.tls[0] = copy tls
         }
-        c.tls[0] = copy tls
+        if code == -1 {
+            let now = time.monotonic_ns()
+            if empty_since == 0 { empty_since = now }
+            if now - empty_since > c.bound * 1000000000 { code = 6 }
+        }
     }
     code
 }

@@ -218,15 +218,29 @@ pub fn begin_stream(mut p: Peer, request: List[byte]) -> Stream ! Errors {
 /// The response's next packet; kind -1 is a clean end before a header.
 pub fn stream_packet(mut s: Stream) -> pktline.Packet ! Errors {
     if !s.http { return packet(s.channel)? }
-    let header = http.body_read(mut s.web, 4)?
-    if header.len == 0 { return pktline.Packet { kind: -1, data: List[byte](), next: 0 } }
-    var bytes = copy header
-    if bytes.len < 4 {
-        for b in http.body_take(mut s.web, 4 - bytes.len)? { (mut bytes).push(b) }
-    }
+    // A packet is one unit, except pack data (band 1): its bytes are what the
+    // caller waits for, so an honest remote may take as long as it needs.
+    let first = http.body_read(mut s.web, 4)?
+    if first.len == 0 { return pktline.Packet { kind: -1, data: List[byte](), next: 0 } }
+    let outer = if first.len < 4 then http.unit_open(mut s.web) else 0
+    var bytes = first
+    http.body_fill(mut s.web, mut bytes, 4)?
     let size = pktline.header(bytes)?
-    if size < 4 { return pktline.Packet { kind: size, data: List[byte](), next: 4 } }
-    pktline.Packet { kind: 4, data: http.body_take(mut s.web, size - 4)?, next: size }
+    if size < 5 {
+        http.unit_end(mut s.web, outer)
+        let kind = if size < 4 then size else 4
+        return pktline.Packet { kind: kind, data: List[byte](), next: 4 }
+    }
+    var data = http.body_take(mut s.web, 1)?
+    if data[0] == 1 as byte {
+        http.unit_end(mut s.web, outer)
+        http.body_fill(mut s.web, mut data, size - 4)?
+    } else {
+        let _ = http.unit_open(mut s.web)
+        http.body_fill(mut s.web, mut data, size - 4)?
+        http.unit_end(mut s.web, outer)
+    }
+    pktline.Packet { kind: 4, data: data, next: size }
 }
 
 /// After the response's last section: an HTTP body may hold only the
