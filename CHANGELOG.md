@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### mv and add leave an index that can be committed when a path changes its kind
+
+- `mv a sub`, with `sub` a submodule, `mv k gone`, with `gone` a tracked file that
+  was deleted, and `add w/new`, with `w` a tracked file that is now a directory,
+  left both names in the index, `w` and `w/new` (den#498). No tree can hold both:
+  the next `commit` failed until one was removed by hand. The entry whose place is
+  taken now leaves the index, as in Git. No file was lost before.
+
 ### A path that ends in a slash no longer overwrites a file
 
 - `checkout -- d/` and `restore d/`, with `d` a plain file, overwrote its unstaged
