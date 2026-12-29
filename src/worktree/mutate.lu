@@ -547,7 +547,7 @@ fn restore_checked(
         unmatched += "error: pathspec '{asked(options.words, paths, at)?}' did not match any file(s) known to git"
     }
     if unmatched != "" { return Failure(unmatched) }
-    if options.worktree { check_places(ctx, source, targets, indexed, options)? }
+    if options.worktree && paths.len == 1 { check_places(ctx, source, targets, indexed, options)? }
     // Verify every blob before deleting or replacing even one worktree file,
     // through one reader for the whole restore.
     var reader = object.reader_batch(ctx.repo)
