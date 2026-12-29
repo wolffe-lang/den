@@ -414,7 +414,9 @@ fn tree_objects(
         var changed_pos = List[int](), changed_modes = List[int](), changed_ids = List[oid.Oid]()
         for i in 0..files.len {
             let mode = files[i].mode
-            if mode != 0o100644 && mode != 0o100755 && mode != 0o120000 && mode != 0o160000 ||
+            if index.stage(base.entries[i]) != 0 ||
+                base.entries[i].extended & 0x2000 != 0 ||
+                mode != 0o100644 && mode != 0o100755 && mode != 0o120000 && mode != 0o160000 ||
                 files[i].id.algorithm != "sha1" ||
                 files[i].id.bytes.len != 20 ||
                 compare_bytes(base.entries[i].path, files[i].path) != 0 {

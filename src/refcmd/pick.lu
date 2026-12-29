@@ -669,7 +669,14 @@ fn pick_replay(
     // takes entries from it, or the pseudo-ref names it.
     if !rebasing { repository.secure(ctx.repo, [copy item.id])? }
     // Merge objects are observable even when dirty/untracked safety then fails.
-    let assembled = assembled_root(ctx, plan.files, plan.supplied, tx.value, pass.recorded, inside)?
+    let assembled = assembled_root(
+        ctx,
+        plan.files,
+        plan.supplied,
+        tx.value,
+        proven || pass.recorded,
+        inside,
+    )?
     if !worktree.replay_safe(ctx, tx.value, flat, mut pass) {
         worktree.merge_check(ctx, tx.value, flat) else |e| match e {
             Failure(text) => {
@@ -693,7 +700,7 @@ fn pick_replay(
     worktree.replay_transition(ctx, mut tx.value, flat, mut pass, assembled.record)?
     conflict_index(mut tx.value, plan.stages)?
     index.commit(mut tx)?
-    if pass.count > 0 && plan.stages.len == 0 {
+    if !rebasing && plan.stages.len == 0 && (pass.count > 0 || pass.recorded) {
         pass.held = index.held_after(mut tx)?
         pass.has_installed = pass.held.present
         if pass.recorded { pass.tree = [copy assembled.root] }

@@ -246,11 +246,25 @@ pub fn replay_transition(
     record: List[byte],
 ) -> () ! WorkErrors {
     if !replay_safe(ctx, value, target, mut pass) {
-        transition(ctx, mut value, target, "merge")?
+        var observer = observe.disabled()
+        transition_staged_observed(
+            ctx,
+            mut value,
+            target,
+            "merge",
+            false,
+            Map[str, List[byte]](),
+            false,
+            List[Snapshot](),
+            false,
+            record,
+            mut observer,
+        )?
+        pass.recorded = record.len > 0 && index.holds_record(value, record)
         return
     }
     replay_apply(ctx, mut value, target, pass, record)?
-    pass.recorded = index.holds_record(value, record)
+    pass.recorded = record.len > 0 && index.holds_record(value, record)
 }
 
 // Whether the changed entries in value match target's mode, id and path and

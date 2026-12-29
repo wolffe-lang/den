@@ -221,6 +221,7 @@ fn begin_commit_tx(
     let version = worktree.index_version(ctx)?
     if pass.held.present {
         var parses = 0
+        let held_count = pass.held.value.entries.len
         var held = pass.held
         pass.held = index.Held {
             value: index.Index { version: 2, entries: [], extensions: [] },
@@ -228,7 +229,7 @@ fn begin_commit_tx(
             bytes: [],
         }
         let tx = index.begin_from_counted(ctx.repo, 1000000000, version, take held, mut parses)?
-        matched = parses == 0 && tx.value.entries.len == pass.count
+        matched = parses == 0 && tx.value.entries.len == held_count && held_count > 0
         return tx
     }
     index.begin_matching(ctx.repo, 1000000000, version, pass.installed, mut matched)?
@@ -370,7 +371,12 @@ fn dispatch(
             worktree.replay_commit_snapshot(ctx, tx.value, recorded)?
         }
     } else if fast_revert {
-        worktree.scan_replay_commit_at(ctx, tx.value, false, true, written, mut warnings)?
+        recorded = matched && pass.recorded
+        if recorded {
+            worktree.scan_replay_commit_proven(ctx, tx.value, false, true, written, mut warnings)?
+        } else {
+            worktree.scan_replay_commit_at(ctx, tx.value, false, true, written, mut warnings)?
+        }
     } else {
         worktree.scan_commit_at(ctx, tx.value, false, true, written, mut warnings)?
     }
