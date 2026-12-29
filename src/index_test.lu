@@ -410,6 +410,21 @@ fn main() -> int ! index.IndexErrors {
         start.version = version
         check_replacements(start)?
     }
+    // What a new path cannot stand beside: a parent that is a file, and all below.
+    for (name, want) in [
+        ("a/b/c", ["a"]),
+        ("b", ["b/x", "b/y"]),
+        ("k/m/n", ["k/m"]),
+        ("b/z", []),
+        ("ab", []),
+        ("a", []),
+        ("z", ["z/q"]),
+    ] {
+        let found = index.displaced(base, name.bytes())
+        assert(found.len == want.len)
+        for i in 0..want.len { assert(same(found[i], want[i].bytes())) }
+    }
+    assert(index.displaced(conflicted, "c/d".bytes()).len == 0)
     let undone = index.stage_all(conflicted, edits, removals)?
     assert(undone.extensions.len == 2 && undone.extensions[1].signature == "REUC")
     var twice = false

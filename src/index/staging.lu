@@ -71,6 +71,31 @@ fn holds_any(paths: List[List[byte]], directory: List[byte]) -> bool {
     at < paths.len && parent_of(directory, paths[at])
 }
 
+/// The stage-zero paths of value that cannot stand beside path in a tree: a file
+/// where path needs a directory, and what is below path. An index holding both
+/// writes no tree; whoever adds path removes these, as Git does.
+pub fn displaced(value: Index, path: List[byte]) -> List[List[byte]] {
+    var out = List[List[byte]]()
+    for i in 0..path.len {
+        if path[i] != 47 as byte { continue }
+        let parent = path[0..i]
+        let at = first_from(value.entries, parent)
+        if at < value.entries.len &&
+            stage(value.entries[at]) == 0 &&
+            byte_compare(value.entries[at].path, parent) == 0 {
+            (mut out).push(owned_path(parent))
+        }
+    }
+    var below = owned_path(path)
+    (mut below).push(47 as byte)
+    var at = first_from(value.entries, below)
+    while at < value.entries.len && parent_of(path, value.entries[at].path) {
+        if stage(value.entries[at]) == 0 { (mut out).push(owned_path(value.entries[at].path)) }
+        at += 1
+    }
+    out
+}
+
 /// Stage `entries` (stage zero, one per path) and remove every stage of each
 /// path in `removed`, in one pass. The result is the index that applying,
 /// path by path, replace_entry then invalidate_tree to each entry (add's
