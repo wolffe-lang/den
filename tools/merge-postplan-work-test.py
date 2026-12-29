@@ -13,7 +13,6 @@ operations beside the pinned Git 2.56.0.
   merge-work-state-*          complete state equals Git's (edit, rename/mode, conflict)
 """
 import argparse
-import hashlib
 import os
 from pathlib import Path
 import runpy
@@ -148,8 +147,7 @@ def main():
     ap.add_argument('--wolf', required=True)
     args = ap.parse_args()
     git = os.environ['DEN_GIT']
-    assert hashlib.sha256(Path(git).read_bytes()).hexdigest() == \
-        'c4848492938c4ebfffbefe1fbbaa68b9af90c86d1f6a20e76816c5ff37fcfa60'
+    runpy.run_path(str(ROOT / 'tools/work-oracle.py'))['require_git'](git)
     (ROOT / 'target').mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT / 'target') as td:
         temp = Path(td)
