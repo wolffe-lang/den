@@ -184,6 +184,32 @@ fn kept_or_parsed(
     take held: Held,
     mut parses: int,
 ) -> Index ! IndexErrors {
+    if held.present {
+        var matched = false, missing = false, unsupported_msg = "", has_unsupported = false
+        region comparing {
+            let data = repository.read_bytes("{repo.gitdir}/index", cap) else |e| match e {
+                not_found => {
+                    missing = true
+                    List[byte]()
+                },
+                denied => { return denied },
+                io => { return io },
+                invalid => { return invalid },
+                exists => { return exists },
+                unsupported => { return unsupported },
+                limit => { return limit },
+                Unsupported(name) => {
+                    unsupported_msg = copy name
+                    has_unsupported = true
+                    List[byte]()
+                },
+            }
+            if !missing && !has_unsupported { matched = same_bytes(data, held.bytes) }
+        }
+        if has_unsupported { return Unsupported(unsupported_msg) }
+        if missing { return empty(version)? }
+        if matched { return held.value }
+    }
     let data = repository.read_bytes("{repo.gitdir}/index", cap) else |e| match e {
         not_found => { return empty(version)? },
         denied => { return denied },
@@ -194,7 +220,6 @@ fn kept_or_parsed(
         limit => { return limit },
         Unsupported(name) => { return Unsupported(name) },
     }
-    if held.present && same_bytes(data, held.bytes) { return held.value }
     parses += 1
     parse(data)?
 }
