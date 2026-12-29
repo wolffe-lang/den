@@ -225,8 +225,13 @@ fn push(
             if !same { (mut paths).push(copy item.path) }
         }
         if paths.len > 0 {
-            worktree.restore_paths(ctx, mut tx.value, paths, worktree.
-                RestoreOptions { staged: false, worktree: true, source: "", overlay: false })?
+            worktree.restore_paths(ctx, mut tx.value, paths, worktree.RestoreOptions {
+                staged: false,
+                worktree: true,
+                source: "",
+                overlay: false,
+                words: [],
+            })?
         }
     }
     index.commit(mut tx)?

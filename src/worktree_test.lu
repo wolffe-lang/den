@@ -78,6 +78,16 @@ fn main() -> int ! worktree.WorkErrors {
     assert(equal(worktree.normalize(ctx, "./x/../y")?, bytes("sub/y")))
     assert(equal(worktree.normalize(ctx, "/repo/a")?, bytes("a")))
     assert(worktree.normalize(ctx, ":/")?.len == 0)
+    // A last part that must be a directory keeps one slash, however it is written.
+    for word in ["d/", "d//", "./d/", "d/.", "d/x/..", "k/../d/", "/repo/sub/d/"] {
+        assert(equal(worktree.normalize_spec(ctx, word)?, bytes("sub/d/")))
+        assert(equal(worktree.normalize(ctx, word)?, bytes("sub/d")))
+    }
+    assert(equal(worktree.normalize_spec(ctx, ".")?, bytes("sub/")))
+    assert(equal(worktree.normalize_spec(ctx, "d")?, bytes("sub/d")))
+    for word in ["..", "../", "../.", "/repo", "/repo/", ":/"] {
+        assert(worktree.normalize_spec(ctx, word)?.len == 0)
+    }
     for bad in ["../../outside", "/other/file", "../.git/config", "a\0b", ":(glob)*", "*.c"] {
         var refused = false
         let _ = worktree.normalize(ctx, bad) else |_| { refused = true; [] }

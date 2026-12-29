@@ -2150,6 +2150,7 @@ pub fn scan_status_ignoring_observed(
 ) -> Snapshot ! WorkErrors {
     // read_index's parse validates exactly what serialize would re-check.
     let value = status_index(ctx)?
+    let chosen = settled(value, paths)
     let current_head = head(ctx)?
     var entries = List[FlatEntry]()
     var same = false
@@ -2162,7 +2163,7 @@ pub fn scan_status_ignoring_observed(
         ctx,
         value,
         include_untracked,
-        paths,
+        chosen,
         show_ignored,
         ignore_option,
         mut ignores,
@@ -2182,7 +2183,7 @@ pub fn scan_status_ignoring_observed(
         mut row_lookups,
         mut merge_counts,
         same,
-        paths,
+        chosen,
     )?
     Snapshot {
         context: copy ctx,
