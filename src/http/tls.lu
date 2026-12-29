@@ -82,7 +82,7 @@ fn secure(fd: int, host: str) -> client.Client ! Errors {
 fn handshake_end(fd: int, ms: int) -> int {
     time.sleep(time.millis(ms))
     var socket = net.Socket { fd: fd }
-    net.set_deadline(mut socket, 1) else |_| {}
+    net.set_deadline(mut socket, ms) else |_| {}
     0
 }
 
