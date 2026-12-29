@@ -33,6 +33,9 @@ for tier in native release; do
     tools/env python3 -I tools/index-parse-work-test.py --wolf "$WOLF" --tier "$tier"
     tools/env python3 -I tools/index-hotloop-work-test.py --wolf "$WOLF" --tier "$tier"
 done
+tools/env python3 -I tools/index-build-tree-work-test.py --wolf "$WOLF"
+tools/env python3 -I tools/index-held-compare-work-test.py --wolf "$WOLF"
+tools/env python3 -I tools/index-trees-alloc-work-test.py --wolf "$WOLF"
 for part in format flags trees malformed stat; do
     "$WOLF" conform-run "src/index_checked_$part.lu" --checked --json > "target/index-checked-$part.json"
     cat "target/index-checked-$part.json"

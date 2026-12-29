@@ -43,6 +43,7 @@ for tier in native release; do
     "$WOLF" build $flag --deny-warnings probes/pull-endpoint-client/main.lu -o "target/$tier/pull-endpoint-client"
     tools/env python3 -I tools/pull-ff-endpoint-test.py --tier "$tier"
 done
+tools/env python3 -I tools/merge-postplan-work-test.py --wolf "$WOLF"
 for unit in mergebase mergefile mergeundo; do
     "$WOLF" conform-run "src/${unit}_test.lu" --checked --json > "target/${unit}-checked.json"
     cat "target/${unit}-checked.json"
