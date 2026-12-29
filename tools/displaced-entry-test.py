@@ -31,7 +31,8 @@ ROWS = {
     'mv-file-onto': 'mv -f a gone', 'mv-two-into': 'mv a k w', 'mv-above': 'mv -f a v', 'mv-above-deep': 'mv -f a deep',
     'mv-submodule': 'mv a sub', 'mv-submodule-two': 'mv a k sub', 'mv-skip': 'mv -k a none w', 'mv-dry': 'mv -n a w', 'commit-all': 'commit -qam x',
     'checkout-below': 'checkout HEAD~ -- x/y', 'checkout-above': 'checkout HEAD~ -- z', 'restore-below': 'restore --source=HEAD~ --staged x/y'}
-KNOWN = {'checkout-below': (128, 'fatal: io'), 'checkout-above': (128, "fatal: cannot overwrite directory 'z'"), 'restore-below': (128, 'fatal: io')}
+KNOWN = {'checkout-below': (128, "fatal: cannot write 'x/y': 'x' is a file, not a directory"),
+         'checkout-above': (128, "fatal: cannot overwrite directory 'z': it holds 'z/q'"), 'restore-below': (128, 'fatal: io')}
 # Git also prints what it checks of each rename.
 OUTPUT_DIFFERS = {'mv-dry'}
 
