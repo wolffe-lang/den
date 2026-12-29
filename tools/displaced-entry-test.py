@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""A path that takes the place of a tracked one, beside the pinned Git: a directory where the index has a file, or the reverse.
+r"""A path that takes the place of a tracked one, beside the pinned Git: a directory where the index has a file, or the reverse.
 
   displaced-<name>  the command's exit and output, the files and the index it leaves, then `commit`:
                     its exit, the tree it wrote and what `git fsck` says of the repository
 
-An index with both `w` and `w/new` is no tree: commit fails until one is removed. KNOWN names the
+An index with both `w` and `w/new` is no tree: commit fails until one is removed. The raw rows
+have a second repository, whose index also names `v/r\377w`, which is not UTF-8. KNOWN names the
 commands den refuses where Git completes them; each must have changed nothing."""
 import argparse
 import hashlib
@@ -20,7 +21,10 @@ mkdir -p deep/in k v x; for f in a b deep/in/f gone k/f k/g v/f v/g w x/y z; do 
 "$G" add .; "$G" commit -qm one
 "$G" rm -rq x; echo x > x; "$G" rm -q z; mkdir z; echo q > z/q; "$G" add .; "$G" commit -qm two
 rm gone w; mkdir w; echo new > w/new; echo more > w/more; rm -r v deep; echo new > v; echo new > deep'''
+# The disk may not take such a name, so only the index and the commit hold it.
+RAW = r'''cd raw; id=$("$G" rev-parse :a); printf '100644 %s\tv/r\377w\n' $id | "$G" update-index --index-info; "$G" commit -qm raw'''
 ROWS = {
+    'raw-add-above': 'add v', 'raw-add-all': 'add -A', 'raw-mv-above': 'mv -f a v', 'raw-add-below': 'add w/new', 'raw-mv-submodule': 'mv a sub',
     'add-below': 'add w/new', 'add-two-below': 'add w/new w/more', 'add-directory': 'add w', 'add-slash': 'add w/', 'add-all': 'add -A',
     'add-force': 'add -f w/new', 'add-intent': 'add -N w/new', 'add-above': 'add v', 'add-above-deep': 'add deep', 'add-dry': 'add -n w/new',
     'mv-file-into': 'mv a w', 'mv-directory-into': 'mv k w', 'mv-directory-onto': 'mv k gone', 'mv-directory-onto-slash': 'mv k gone/',
@@ -57,6 +61,8 @@ def main():
         return h.hexdigest(), run(tree, git, 'ls-files', '-s').stdout
 
     run(top, 'sh', '-ec', SEED, G=git)
+    run(top, 'cp', '-Rp', 'seed', 'raw')
+    run(top, 'sh', '-ec', RAW, G=git)
     before, failed = state(top / 'seed'), 0
     for name, words in ROWS.items():
         seen = []
@@ -64,7 +70,7 @@ def main():
             work = top / 'work'
             if work.exists():
                 shutil.rmtree(work)
-            run(top, 'cp', '-Rp', 'seed', 'work')
+            run(top, 'cp', '-Rp', 'raw' if name.startswith('raw-') else 'seed', 'work')
             p = run(work, program, *words.split(), check=False)
             left = state(work)
             said = (p.returncode, p.stdout, p.stderr)
@@ -78,7 +84,7 @@ def main():
             good = first[1:] == second[1:] and (first[0] == second[0] or name in OUTPUT_DIFFERS and first[0][0] == second[0][0])
         failed += not good
         print('PASS' if good else 'FAIL', f'displaced-{name}', '' if good else [k for k, x, y in zip(('said', 'left', 'commit'), first, second) if x != y] + [
-            first[0], second[0], [x.split(b'\t')[1].decode() for x in second[1][1].splitlines()], second[2]], flush=True)
+            first[0], second[0], [x.split(b'\t')[1].decode(errors='backslashreplace') for x in second[1][1].splitlines()], second[2]], flush=True)
     print(f'displaced-entry {a.tier}: {len(ROWS) - failed} of {len(ROWS)} rows')
     raise SystemExit(bool(failed))
 
