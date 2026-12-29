@@ -19,6 +19,7 @@ struct Directory {
     path: List[byte],
     component: List[byte],
     parent: int,
+    slot: int,
     count: int,
     invalidated: bool,
     children: List[int],
@@ -26,16 +27,80 @@ struct Directory {
     id: List[byte],
 }
 
-fn directory(path: List[byte], component: List[byte], parent: int) -> Directory {
+fn directory(path: List[byte], component: List[byte], parent: int, slot: int) -> Directory {
     Directory {
         path: owned_path(path),
         component: owned_path(component),
         parent: parent,
+        slot: slot,
         count: 0,
         invalidated: false,
         children: List[int](),
         entries: List[object.TreeEntry](),
         id: List[byte](),
+    }
+}
+
+fn entry_before_key(a: object.TreeEntry, name: List[byte], end: int) -> bool {
+    var i = 0
+    while i < a.name.len && i < name.len {
+        if a.name[i] != name[i] { return a.name[i] as int < name[i] as int }
+        i += 1
+    }
+    let x = if i < a.name.len then a.name[i] as int else if a.mode == 0o40000 then 47 else 0
+    let y = if i < name.len then name[i] as int else end
+    x < y
+}
+
+fn has_prior_file(entries: List[object.TreeEntry], upto: int, name: List[byte]) -> bool {
+    var lo = 0, hi = upto
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if entry_before_key(entries[mid], name, 0) { lo = mid + 1 } else { hi = mid }
+    }
+    lo < upto &&
+        entries[lo].id.bytes.len > 0 &&
+        entries[lo].mode != 0o40000 &&
+        byte_compare(entries[lo].name, name) == 0
+}
+
+fn push_tree_mode(mut out: List[byte], mode: int) -> () ! {invalid_tree} {
+    if mode == 0o100644 {
+        for b in "100644 ".bytes() { (mut out).push(b) }
+    } else if mode == 0o40000 {
+        for b in "40000 ".bytes() { (mut out).push(b) }
+    } else if mode == 0o100755 {
+        for b in "100755 ".bytes() { (mut out).push(b) }
+    } else if mode == 0o120000 {
+        for b in "120000 ".bytes() { (mut out).push(b) }
+    } else if mode == 0o160000 {
+        for b in "160000 ".bytes() { (mut out).push(b) }
+    } else {
+        return invalid_tree
+    }
+}
+
+// Serialize entries already placed in canonical Git tree order by full-path
+// index order, rejecting any file/directory name collision in O(1)/O(log k).
+fn serialize_dir(entries: List[object.TreeEntry], mut out: List[byte]) -> () ! {
+    invalid_tree,
+    duplicate_name,
+} {
+    (mut out).reserve(entries.len * 36)
+    var last = -1
+    for i in 0..entries.len {
+        if entries[i].id.bytes.len == 0 { continue }
+        if entries[i].mode == 0o40000 &&
+            last >= 0 &&
+            !entry_before_key(entries[last], entries[i].name, 0) &&
+            has_prior_file(entries, i, entries[i].name) {
+            return duplicate_name
+        }
+        push_tree_mode(mut out, entries[i].mode)?
+        for b in entries[i].name { (mut out).push(b) }
+        (mut out).push(0 as byte)
+        for b in entries[i].id.bytes { (mut out).push(b) }
+        last = i
     }
 }
 
@@ -61,6 +126,13 @@ pub fn build_trees(value: Index) -> TreeAssembly ! IndexErrors {
     build_trees_counted(value, mut compares)?
 }
 
+/// build_trees for callers that read only root and cache, discarding every
+/// directory's tree body inside its own region as soon as it is hashed.
+pub fn build_tree_root_cache(value: Index) -> TreeAssembly ! IndexErrors {
+    var compares = 0, moves = 0
+    build_trees_impl(value, mut compares, mut moves, false)?
+}
+
 /// build_trees, adding to compares each comparison of a directory's path that
 /// finding an entry's directories makes. probes/index-client trees-compares
 /// prints it for a generated index; a row bounds it per file and depth.
@@ -83,11 +155,20 @@ pub fn build_trees_work(
     mut compares: int,
     mut moves: int,
 ) -> TreeAssembly ! IndexErrors {
+    build_trees_impl(value, mut compares, mut moves, true)?
+}
+
+fn build_trees_impl(
+    value: Index,
+    mut compares: int,
+    mut moves: int,
+    keep_objects: bool,
+) -> TreeAssembly ! IndexErrors {
     check_version(value.version)?
     validate_entries(value.entries)?
     validate_extensions(value.extensions)?
     var dirs = List[Directory]()
-    (mut dirs).push(directory(List[byte](), List[byte](), -1))
+    (mut dirs).push(directory(List[byte](), List[byte](), -1, -1))
     var open = List[int]()
     for entry in value.entries {
         if stage(entry) != 0 { return unmerged }
@@ -113,9 +194,15 @@ pub fn build_trees_work(
                 if found < 0 {
                     let path = entry.path[0..i]
                     let component = entry.path[component_start..i]
+                    let slot = dirs[parent].entries.len
+                    (mut dirs[parent].entries).push(object.TreeEntry {
+                        mode: 0o40000,
+                        name: owned_path(component),
+                        id: oid.Oid { algorithm: "sha1", bytes: List[byte]() },
+                    })
                     found = dirs.len
                     (mut open).push(found)
-                    (mut dirs).push(directory(path, component, parent))
+                    (mut dirs).push(directory(path, component, parent, slot))
                     // Cache children sort by component (cache_before), not by
                     // the index's slash-aware position among full path strings.
                     // Append in place. In index order, equal-width siblings
@@ -147,22 +234,39 @@ pub fn build_trees_work(
         })
     }
     var objects = List[TreeObject]()
-    (mut objects).reserve(dirs.len)
+    if keep_objects { (mut objects).reserve(dirs.len) }
     var at = dirs.len
     while at > 0 {
         at -= 1
-        let data = object.build_tree(dirs[at].entries, "sha1")?
-        let id = object.identify("tree", data)?
-        dirs[at].id = copy id.bytes
-        (mut objects).push(TreeObject { path: copy dirs[at].path, id: copy id, data: data })
         let parent = dirs[at].parent
-        if parent >= 0 && dirs[at].count > 0 {
-            let component = copy dirs[at].component
-            (mut dirs[parent].entries).push(object.
-                TreeEntry { mode: 0o40000, name: component, id: id })
+        if keep_objects {
+            var data = List[byte]()
+            serialize_dir(dirs[at].entries, mut data)?
+            let id = object.identify("tree", data)?
+            dirs[at].id = copy id.bytes
+            (mut objects).push(TreeObject { path: copy dirs[at].path, id: copy id, data: data })
+            if parent >= 0 && dirs[at].count > 0 {
+                dirs[parent].entries[dirs[at].slot].id = id
+            }
+        } else {
+            var id_bytes = List[byte]()
+            region one_tree {
+                var data = List[byte]()
+                serialize_dir(dirs[at].entries, mut data)?
+                let id = object.identify("tree", data)?
+                id_bytes = copy id.bytes
+            }
+            dirs[at].id = copy id_bytes
+            if parent >= 0 && dirs[at].count > 0 {
+                dirs[parent].entries[dirs[at].slot].id = oid.Oid {
+                    algorithm: "sha1",
+                    bytes: id_bytes,
+                }
+            }
         }
     }
     var cache = List[byte]()
+    (mut cache).reserve(dirs.len * 32)
     var pending = List[int]()
     (mut pending).push(0)
     while pending.len > 0 {

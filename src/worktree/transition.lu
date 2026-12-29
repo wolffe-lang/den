@@ -424,7 +424,7 @@ fn replay_apply(
     var cache = List[List[byte]]()
     region tree { cache = copy built_cache(value) }
     if cache.len != 1 {
-        let tree = index.build_trees(value)?
+        let tree = index.build_tree_root_cache(value)?
         cache = [copy tree.cache]
     }
     value.extensions = [index.Extension { signature: "TREE", data: copy cache[0] }]
@@ -716,7 +716,7 @@ fn transition_staged_observed(
     var cache = List[List[byte]]()
     region tree { cache = copy built_cache(value) }
     if cache.len != 1 {
-        let tree = index.build_trees(value)?
+        let tree = index.build_tree_root_cache(value)?
         cache = [copy tree.cache]
     }
     value.extensions = [index.Extension { signature: "TREE", data: copy cache[0] }]
@@ -730,7 +730,7 @@ fn transition_staged_observed(
 
 // The index's cache-tree bytes, or nothing when the build fails.
 fn built_cache(value: index.Index) -> List[List[byte]] {
-    let tree = index.build_trees(value) else |_| { return List[List[byte]]() }
+    let tree = index.build_tree_root_cache(value) else |_| { return List[List[byte]]() }
     [copy tree.cache]
 }
 
