@@ -297,7 +297,16 @@ fn beside(entries: List[Entry], path: List[byte]) -> int {
 /// Returns false if any record is invalidated, malformed or absent from the store.
 pub fn tree_oids_present(value: Index, mut reader: object.Reader) -> bool ! IndexErrors {
     if value.extensions.len != 1 || value.extensions[0].signature != "TREE" { return false }
-    let data = value.extensions[0].data
+    tree_oids_present_except(value.extensions[0].data, [], mut reader)?
+}
+
+/// Check that every record in a TREE payload whose id offset is not in
+/// skip_id_offsets is valid (count >= 0) and present in reader.
+pub fn tree_oids_present_except(
+    data: List[byte],
+    skip_id_offsets: List[int],
+    mut reader: object.Reader,
+) -> bool ! IndexErrors {
     let size = data.len
     var id_bytes = List[byte]()
     (mut id_bytes).reserve(20)
@@ -307,8 +316,14 @@ pub fn tree_oids_present(value: Index, mut reader: object.Reader) -> bool ! Inde
     while remaining > 0 {
         let r = record_at(data, pos)
         if r.body < 0 || r.count < 0 || r.id < 0 { return false }
-        for j in 0..20 { id.bytes[j] = data[r.id + j] }
-        if !object.contains(mut reader, id)? { return false }
+        var skip = false
+        for off in skip_id_offsets {
+            if off == r.id { skip = true; break }
+        }
+        if !skip {
+            for j in 0..20 { id.bytes[j] = data[r.id + j] }
+            if !object.contains(mut reader, id)? { return false }
+        }
         pos = r.body
         remaining += r.children - 1
     }

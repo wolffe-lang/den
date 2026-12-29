@@ -216,13 +216,14 @@ fn assembled_root(
     ctx: worktree.Context,
     files: List[diff.File],
     supplied: List[bool],
-    trusted: List[oid.Oid],
+    base: index.Index,
+    proven_base: bool,
     inside: List[oid.Oid],
 ) -> WrittenRoot ! commit.CommitErrors {
     var error_payload = "", raised = 0
     var out = List[WrittenRoot]()
     region assembling {
-        let found = tree_list(ctx, files, supplied, trusted, inside) else |e| {
+        let found = tree_list(ctx, files, supplied, base, proven_base, inside) else |e| {
             match e {
                 invalid_index => { return invalid_index },
                 unmerged => { return unmerged },
@@ -636,8 +637,6 @@ fn pick_replay(
         proven = false
         plan = replay_planned(ctx, tx.value, head.commits[0], item, mut inside, mut proven)?
     }
-    // The index as read: its valid TREE records name trees den wrote durable.
-    let trusted = index.cached_trees(tx.value) else |_| List[oid.Oid]()
     var unmerged = false, changed = false
     var pass = worktree.no_replay_pass()
     if !rebasing { pass = worktree.replay_pass(ctx, tx.value, head, proven) }
@@ -670,7 +669,7 @@ fn pick_replay(
     // takes entries from it, or the pseudo-ref names it.
     if !rebasing { repository.secure(ctx.repo, [copy item.id])? }
     // Merge objects are observable even when dirty/untracked safety then fails.
-    let assembled = assembled_root(ctx, plan.files, plan.supplied, trusted, inside)?
+    let assembled = assembled_root(ctx, plan.files, plan.supplied, tx.value, pass.recorded, inside)?
     if !worktree.replay_safe(ctx, tx.value, flat, mut pass) {
         worktree.merge_check(ctx, tx.value, flat) else |e| match e {
             Failure(text) => {
