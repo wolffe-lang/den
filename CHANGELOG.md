@@ -185,6 +185,20 @@
 - `src/http_records_test.lu` sends a request of 20 records and one of 80 and wants
   the connection to keep the same: 17,604,512 and 70,379,552 bytes before.
 
+### A push leaves out what the remote has
+
+- `push` sent every object the pushed commit reaches, on every push and over every
+  transport (den#522): one small commit after a file of 8 MB sent the 8 MB again. It
+  now leaves out what the remote's advertised refs reach, as Git does. A ref that is
+  not here is passed over, and so is anything of one that is missing here: the push
+  is then larger, never short of an object.
+- A push to a shallow repository, or to one that borrows its objects from another
+  (`clone --shared`), stopped with an error, because den did not know the lines that
+  these add to the list of refs. Both work now. To a shallow repository den sends
+  everything.
+- `tools/push-missing-test.py` compares the exit status, refs and received objects
+  with Git's over file, ssh, HTTP and HTTPS.
+
 ### check-progress runs every step after a red one
 
 - `tools/check-progress` stopped at its first failing step, so one red row hid
