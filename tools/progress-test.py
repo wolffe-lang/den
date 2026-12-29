@@ -589,6 +589,9 @@ class Rows:
         """An owned repository for the repack rows, built by the fixture Git."""
         p = self.root / name
         self.g(['init', '-q', '-b', 'main', str(p)])
+        # Git would start maintenance after a commit here, and its lock file could be copied with the fixture.
+        for key, value in (('gc.auto', '0'), ('maintenance.auto', 'false')):
+            self.g(['config', key, value], cwd=p)
         if shape == 'empty':
             return p
         if shape == 'orphan':
