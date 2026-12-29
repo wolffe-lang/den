@@ -4,6 +4,7 @@ use std.fs
 use index
 use object
 use oid
+use repository
 
 /// A checked index held by one command. A nonzero count means all entries
 /// matched HEAD and the worktree. changed holds positions, never path copies.
@@ -55,6 +56,39 @@ fn replay_policy(ctx: Context) -> bool ! WorkErrors {
     absent_attributes(ctx.root, mut work)? && !fs.exists("{ctx.repo.gitdir}/info/attributes")
 }
 
+// Read a commit's tree OID without inflating the root tree itself; fall back
+// to tree_id for anything other than a direct commit object.
+fn commit_tree_oid(repo: repository.Repo, id: oid.Oid) -> oid.Oid ! WorkErrors {
+    var found = List[oid.Oid]()
+    region peek {
+        var ok = true
+        let stored = object.read_object(repo, id, 1000000000) else |_| {
+            ok = false
+            object.Object { kind: "", data: [] }
+        }
+        if ok && stored.kind == "commit" {
+            let headers = object.parse_commit(stored.data, "sha1") else |_| {
+                ok = false
+                object.Headers { fields: [], message: [] }
+            }
+            if ok {
+                for field in headers.fields {
+                    if field.key == "tree" {
+                        let parsed = oid.parse("sha1", text(field.value) else "") else |_| {
+                            ok = false
+                            oid.Oid { algorithm: "", bytes: [] }
+                        }
+                        if ok && parsed.bytes.len == 20 { (mut found).push(copy parsed) }
+                        break
+                    }
+                }
+            }
+        }
+    }
+    if found.len == 1 { return copy found[0] }
+    tree_id(repo, id)?
+}
+
 fn replay_entries(
     ctx: Context,
     value: index.Index,
@@ -82,7 +116,7 @@ fn replay_entries(
         if !index.holds_record(value, tree.cache) { return false }
         (mut root).push(copy tree.root)
     }
-    if root.len != 1 || !oid.equal(root[0], tree_id(ctx.repo, expected.commits[0])?) {
+    if root.len != 1 || !oid.equal(root[0], commit_tree_oid(ctx.repo, expected.commits[0])?) {
         return false
     }
     var misses = List[int](), policy = false, work = refresh_work()
@@ -453,8 +487,9 @@ pub fn replay_commit_diff(ctx: Context, value: index.Index) -> ReplayCommitDiff 
     if top.body < 0 || top.end != 0 || top.count != value.entries.len || top.id < 0 {
         return invalid_index
     }
-    let head_root = tree_id(ctx.repo, current.commits[0])?
+    let head_root = commit_tree_oid(ctx.repo, current.commits[0])?
     if oid_matches_slice(head_root.bytes, data, top.id) {
+        let _ = tree_id(ctx.repo, current.commits[0])?
         return ReplayCommitDiff { head: current, before: [], after: [] }
     }
     var reader = object.reader_batch(ctx.repo)
