@@ -4,7 +4,8 @@
 /// Invalid limit, unsupported compression level, or output cap reached.
 pub error DeflateErrors = {invalid, unsupported_level, limit}
 
-struct Writer {
+/// Bytes made, and the bits after them that do not fill one yet.
+pub struct Writer {
     data: List[byte],
     pending: int,
     used: int,
@@ -200,6 +201,32 @@ fn reset_heads(src: List[byte], mut heads: List[int]) {
     for pos in 0..src.len - 2 { heads[hash3(src, pos)] = -1 }
 }
 
+// One block of level 1, in the cheapest of its three forms.
+fn matched(
+    mut w: Writer,
+    src: List[byte],
+    start: int,
+    end: int,
+    final_block: int,
+    bases: List[int],
+    mut heads: List[int],
+    mut links: List[int],
+) -> () ! {limit} {
+    region block {
+        let ts = tokens(src, start, end, mut heads, mut links)
+        let stored_cost = 3 + (8 - (w.used + 3) % 8) % 8 + 32 + (end - start) * 8
+        let fixed = fixed_cost(ts, bases)
+        let plan = dynamic_plan(ts, bases)
+        if plan.cost < fixed && plan.cost < stored_cost {
+            emit_dynamic(mut w, ts, bases, plan, final_block)?
+        } else if fixed <= stored_cost {
+            emit_fixed(mut w, ts, bases, final_block)?
+        } else {
+            stored(mut w, src, start, end, final_block)?
+        }
+    }
+}
+
 fn encode(
     src: List[byte],
     level: int,
@@ -222,19 +249,7 @@ fn encode(
             if level == 0 {
                 stored(mut w, src, start, end, final_block)?
             } else {
-                region block {
-                    let ts = tokens(src, start, end, mut heads, mut links)
-                    let stored_cost = 3 + (8 - (w.used + 3) % 8) % 8 + 32 + n * 8
-                    let fixed = fixed_cost(ts, bases)
-                    let plan = dynamic_plan(ts, bases)
-                    if plan.cost < fixed && plan.cost < stored_cost {
-                        emit_dynamic(mut w, ts, bases, plan, final_block)?
-                    } else if fixed <= stored_cost {
-                        emit_fixed(mut w, ts, bases, final_block)?
-                    } else {
-                        stored(mut w, src, start, end, final_block)?
-                    }
-                }
+                matched(mut w, src, start, end, final_block, bases, mut heads, mut links)?
             }
             start = end
             if final_block == 1 { break }
@@ -286,4 +301,42 @@ pub fn deflate_with(
     }
     reset_heads(src, mut t.heads)
     out
+}
+
+/// A zlib stream made a block at a time, so that a caller can pass its bytes on
+/// and never hold them all: out.data is what the steps have made since the
+/// caller last reset it, start where the next block of the input begins, done
+/// that the checksum has been made too.
+pub struct Deflating { out: Writer, bases: List[int], start: int, done: bool }
+
+/// A stream before its first step, its bytes to follow those of head.
+pub fn deflating(head: List[byte]) -> Deflating {
+    var data = List[byte]()
+    (mut data).reserve(131072)
+    for b in head { (mut data).push(b) }
+    (mut data).push(120 as byte)
+    (mut data).push(1 as byte)
+    Deflating {
+        out: Writer { data: data, pending: 0, used: 0, cap: 9223372036854775807 },
+        bases: length_base(),
+        start: 0,
+        done: false,
+    }
+}
+
+/// Make the next block of at most 32 KiB of src. All steps together make
+/// deflate_with's stream at level 1, bit for bit; src is the same at each, and t
+/// is as it was before the first once done is set.
+pub fn deflate_step(mut t: Tables, src: List[byte], mut d: Deflating) -> () ! DeflateErrors {
+    if d.done || t.heads.len != 32768 || t.links.len != 32768 { return invalid }
+    let end = if src.len - d.start < 32768 then src.len else d.start + 32768
+    let final_block = if end == src.len then 1 else 0
+    matched(mut d.out, src, d.start, end, final_block, d.bases, mut t.heads, mut t.links)?
+    d.start = end
+    if final_block == 0 { return }
+    finish_byte(mut d.out)?
+    let sum = adler32(src)
+    for n in 0..4 { octet(mut d.out, sum >> (3 - n) * 8 & 255)? }
+    reset_heads(src, mut t.heads)
+    d.done = true
 }

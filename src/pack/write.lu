@@ -353,8 +353,59 @@ pub fn writer_add(mut w: Writer, body: Body, name: str) -> () ! PackErrors {
     let _ = write_entry(mut w, body, name, false)?
 }
 
-fn write_entry(mut w: Writer, body: Body, name: str, indexed: bool) -> int ! PackErrors {
+// Write one whole entry as it is deflated: neither the entry nor its deflated
+// bytes are ever held, only what a few blocks make. Returns its CRC.
+fn write_whole(mut w: Writer, code: int, data: List[byte], indexed: bool) -> int ! PackErrors {
     var crc = 0
+    region streamed {
+        var d = zlib.deflating(entry_header(code, data.len))
+        while !d.done {
+            zlib.deflate_step(mut w.tables, data, mut d) else |e| match e {
+                invalid => { return Unsupported("pack writer compression invalid") },
+                unsupported_level => {
+                    return Unsupported("pack writer compression unsupported_level")
+                },
+                limit => { return Unsupported("pack writer compression limit") },
+            }
+            if !d.done && d.out.data.len < 65536 { continue }
+            fs_write_chunk(w.fd, d.out.data) else |_| { return Unsupported("pack write failed") }
+            if indexed { crc = crc_part(crc, d.out.data, 0, d.out.data.len) }
+            w.offset += d.out.data.len
+            (mut d.out.data).reset()
+        }
+    }
+    crc
+}
+
+// The window's candidate with the shortest raw delta (den#73: deflating every
+// candidate was most of a serve's CPU), or -1, and that delta's length.
+fn nearest(w: Writer, data: List[byte]) -> (int, int) ! PackErrors {
+    var best = -1, best_len = data.len, error_payload = "", failed = false
+    for prior in 0..w.filled {
+        region delta_candidate {
+            if w.depths[prior] >= 50 { continue }
+            // Empty once it cannot beat best_len: never chosen.
+            let delta = instructions_within(w.data[prior], data, best_len) else |e| match e {
+                Unsupported(message) => {
+                    error_payload = copy message
+                    failed = true
+                    break
+                },
+                not_found => { return not_found },
+                denied => { return denied },
+                io => { return io },
+            }
+            if delta.len > 0 && delta.len < best_len {
+                best = prior
+                best_len = delta.len
+            }
+        }
+    }
+    if failed { return Unsupported(error_payload) }
+    (best, best_len)
+}
+
+fn write_entry(mut w: Writer, body: Body, name: str, indexed: bool) -> int ! PackErrors {
     if w.fd < 0 { return Unsupported("pack writer closed") }
     if w.written >= w.count { return Unsupported("pack writer object count") }
     let code = kind_number(body.kind)?
@@ -369,16 +420,22 @@ fn write_entry(mut w: Writer, body: Body, name: str, indexed: bool) -> int ! Pac
         w.filled = 0
         w.next = 0
     }
-    var depth = 0
+    var depth = 0, crc = 0, best = -1, best_len = 0
     let start = w.offset
-    // An entry's diagnostic is built in its scratch region: it is copied out
-    // and raised once the region is freed, and nothing after it runs.
-    var error_payload = "", failed = false
-    region entry {
-        var encoded = List[byte](), whole = false
-        if w.mode == "none" || w.filled == 0 {
-            encoded = entry_header(code, body.data.len)
-            let compressed = deflated_any(mut w.tables, body.data) else |e| match e {
+    if w.mode != "none" && w.filled > 0 {
+        let (place, length) = nearest(w, body.data)?
+        best = place
+        best_len = length
+    }
+    if best < 0 {
+        crc = write_whole(mut w, code, body.data, indexed)?
+    } else {
+        // An entry's diagnostic is built in its scratch region: it is copied out
+        // and raised once the region is freed, and nothing after it runs.
+        var error_payload = "", failed = false
+        region entry {
+            var encoded = List[byte]()
+            let delta = instructions(w.data[best], body.data) else |e| match e {
                 Unsupported(message) => {
                     error_payload = copy message
                     failed = true
@@ -388,40 +445,14 @@ fn write_entry(mut w: Writer, body: Body, name: str, indexed: bool) -> int ! Pac
                 denied => { return denied },
                 io => { return io },
             }
-            append_write(mut encoded, compressed)
-            whole = true
-        }
-        if !whole {
-            // The candidate with the shortest raw delta is the one deflated
-            // and weighed against the whole object (den#73: deflating every
-            // candidate was most of a serve's CPU).
-            var best = -1, best_len = body.data.len
-            for prior in 0..w.filled {
-                region delta_candidate {
-                    if w.depths[prior] >= 50 { continue }
-                    // Empty once it cannot beat best_len: never chosen.
-                    let delta = instructions_within(
-                        w.data[prior],
-                        body.data,
-                        best_len,
-                    ) else |e| match e {
-                        Unsupported(message) => {
-                            error_payload = copy message
-                            failed = true
-                            break
-                        },
-                        not_found => { return not_found },
-                        denied => { return denied },
-                        io => { return io },
-                    }
-                    if delta.len > 0 && delta.len < best_len {
-                        best = prior
-                        best_len = delta.len
-                    }
+            if !failed {
+                encoded = entry_header(if w.mode == "ofs" then 6 else 7, delta.len)
+                if w.mode == "ofs" {
+                    append_write(mut encoded, offset_bytes(start - w.offsets[best]))
+                } else {
+                    append_write(mut encoded, raw_id(window_name(w, best)?)?)
                 }
-            }
-            if !failed && best >= 0 {
-                let delta = instructions(w.data[best], body.data) else |e| match e {
+                let compressed = deflated_any(mut w.tables, delta) else |e| match e {
                     Unsupported(message) => {
                         error_payload = copy message
                         failed = true
@@ -431,31 +462,12 @@ fn write_entry(mut w: Writer, body: Body, name: str, indexed: bool) -> int ! Pac
                     denied => { return denied },
                     io => { return io },
                 }
-                if !failed {
-                    var trial = entry_header(if w.mode == "ofs" then 6 else 7, delta.len)
-                    if w.mode == "ofs" {
-                        append_write(mut trial, offset_bytes(start - w.offsets[best]))
-                    } else {
-                        append_write(mut trial, raw_id(window_name(w, best)?)?)
-                    }
-                    let compressed = deflated_any(mut w.tables, delta) else |e| match e {
-                        Unsupported(message) => {
-                            error_payload = copy message
-                            failed = true
-                            List[byte]()
-                        },
-                        not_found => { return not_found },
-                        denied => { return denied },
-                        io => { return io },
-                    }
-                    append_write(mut trial, compressed)
-                    encoded = copy trial
-                    depth = w.depths[best] + 1
-                }
+                append_write(mut encoded, compressed)
+                depth = w.depths[best] + 1
             }
             // A delta under half the object is taken unweighed; otherwise
             // the whole object is deflated too and the smaller one kept.
-            if !failed && (best < 0 || best_len * 2 >= body.data.len) {
+            if !failed && best_len * 2 >= body.data.len {
                 var plain = entry_header(code, body.data.len)
                 let compressed = deflated_any(mut w.tables, body.data) else |e| match e {
                     Unsupported(message) => {
@@ -468,25 +480,29 @@ fn write_entry(mut w: Writer, body: Body, name: str, indexed: bool) -> int ! Pac
                     io => { return io },
                 }
                 append_write(mut plain, compressed)
-                if best < 0 || plain.len <= encoded.len {
-                    encoded = copy plain
+                if plain.len <= encoded.len {
+                    encoded = plain
                     depth = 0
                 }
             }
+            if !failed {
+                if indexed { crc = crc32(encoded) }
+                fs_write_chunk(w.fd, encoded) else |_| {
+                    return Unsupported("pack write failed")
+                }
+                w.offset += encoded.len
+            }
         }
-        if !failed {
-            if indexed { crc = crc32(encoded) }
-            fs_write_chunk(w.fd, encoded) else |_| { return Unsupported("pack write failed") }
-            w.offset += encoded.len
-        }
+        if failed { return Unsupported(error_payload) }
     }
-    if failed { return Unsupported(error_payload) }
-    // The window keeps the last 10 objects of this type, as a ring of
-    // buffers the writer owns.
+    // The window keeps the last 10 objects of this type, as a ring of buffers
+    // the writer owns, each reserved for its object: grown a byte at a time, a
+    // buffer leaves every smaller one behind until the writer ends.
     w.written += 1
     if large || w.mode == "none" { return crc }
     let k = w.next
-    (mut w.data[k]).clear()
+    (mut w.data[k]).reset()
+    (mut w.data[k]).reserve(body.data.len)
     for b in body.data { (mut w.data[k]).push(b) }
     for i in 0..40 { w.names[k * 40 + i] = raw[i] }
     w.offsets[k] = start
