@@ -547,6 +547,7 @@ fn restore_checked(
         unmatched += "error: pathspec '{asked(options.words, paths, at)?}' did not match any file(s) known to git"
     }
     if unmatched != "" { return Failure(unmatched) }
+    if options.worktree { check_places(ctx, source, targets, options)? }
     // Verify every blob before deleting or replacing even one worktree file,
     // through one reader for the whole restore.
     var reader = object.reader_batch(ctx.repo)
@@ -626,6 +627,132 @@ fn restore_checked(
     restore_selected(ctx, reader, mut value, mut edits, source, targets, options)?
     finished = true
     index.finish_replacements(mut edits, mut value)?
+}
+
+/// Refuse before the first change what a restore could not finish: a path to
+/// remove that is a directory or lies beyond a link, and a path to write that
+/// has a file for a parent, or a directory in its place which the removals of
+/// this same command do not empty.
+fn check_places(
+    ctx: Context,
+    source: List[FlatEntry],
+    targets: List[List[byte]],
+    options: RestoreOptions,
+) -> () ! WorkErrors {
+    var verified = List[List[byte]](), work = path_work()
+    for path in targets {
+        let at = flat_at(source, path), removed = at < 0
+        if removed && options.overlay { continue }
+        if !removed && source[at].mode == 0o160000 { return Unsupported("submodule restore") }
+        // -2: a parent is missing or no directory; -1: nothing is there.
+        var kind = -1, failed = false
+        parents_verified(ctx, path, mut verified, mut work) else |e| match e {
+            not_found => { kind = -2 },
+            _ => { failed = true },
+        }
+        if kind == -1 && !failed {
+            region looking {
+                let full = absolute(ctx, path) else |_| { failed = true; "" }
+                if !failed {
+                    let info = fs_lstat(full) else |e| match e {
+                        not_found => { List[int]() },
+                        _ => {
+                            failed = true
+                            List[int]()
+                        },
+                    }
+                    if info.len > 0 { kind = info[0] }
+                }
+            }
+        }
+        if failed { place_error(ctx, path, removed)? }
+        if removed {
+            if kind == 1 { return Fatal("cannot remove '{text(path)?}': is a directory") }
+        } else if kind == -2 {
+            // A parent is missing, which is made, or is a file.
+            let file = file_above(ctx, path)?
+            if file.len > 0 && !taken_away(source, targets, options, file) {
+                return Fatal(
+                    "cannot write '{text(path)?}': '{text(file)?}' is a file, not a directory",
+                )
+            }
+        } else if kind == 1 {
+            let kept = first_kept(ctx, path, source, targets, options)?
+            if kept.len > 0 {
+                return Fatal("cannot overwrite directory '{text(path)?}': it holds '{text(kept)?}'")
+            }
+        }
+    }
+}
+
+// A failed look, raised in the words the change itself would have used.
+fn place_error(ctx: Context, path: List[byte], removed: bool) -> () ! WorkErrors {
+    safe_parents(ctx, path, false) else |e| match e {
+        not_found => { return },
+        Fatal(message) => {
+            if removed { return Fatal("cannot remove '{text(path)?}': unsafe parent") }
+            return Fatal(message)
+        },
+        denied => { return denied },
+        _ => { return io },
+    }
+    let _ = fs_lstat(absolute(ctx, path)?)?
+}
+
+/// The first parent of path that is there and is no directory, or none.
+fn file_above(ctx: Context, path: List[byte]) -> List[byte] ! WorkErrors {
+    for i in 0..path.len {
+        if path[i] != 47 as byte { continue }
+        let info = fs_lstat(absolute(ctx, path[0..i])?) else |e| match e {
+            not_found => { return List[byte]() },
+            denied => { return denied },
+            io => { return io },
+        }
+        if info[0] != 1 { return owned_bytes(path[0..i]) }
+    }
+    List[byte]()
+}
+
+/// Whether this restore removes the file at path.
+fn taken_away(
+    source: List[FlatEntry],
+    targets: List[List[byte]],
+    options: RestoreOptions,
+    path: List[byte],
+) -> bool {
+    if options.overlay || flat_at(source, path) >= 0 { return false }
+    for target in targets { if compare(target, path) == 0 { return true } }
+    false
+}
+
+/// What in the directory at path outlasts this restore, or none. A directory
+/// with nothing in it, or whose files all go, leaves its place.
+fn first_kept(
+    ctx: Context,
+    path: List[byte],
+    source: List[FlatEntry],
+    targets: List[List[byte]],
+    options: RestoreOptions,
+) -> List[byte] ! WorkErrors {
+    var found = List[List[byte]]()
+    for entry in fs.entries(absolute(ctx, path)?)? {
+        var name = owned_bytes(path)
+        (mut name).push(47 as byte)
+        bytes_add(mut name, entry.name)
+        (mut found).push(name)
+    }
+    // An empty directory is no file's to remove: den keeps it, as before.
+    if found.len == 0 { return owned_bytes(path) }
+    for i in path_order(found) {
+        let info = fs_lstat(absolute(ctx, found[i])?)?
+        if info[0] == 1 {
+            let below = first_kept(ctx, found[i], source, targets, options)?
+            if below.len > 0 { return below }
+        } else if !taken_away(source, targets, options, found[i]) {
+            return copy found[i]
+        }
+    }
+    List[byte]()
 }
 
 fn restore_selected(
