@@ -166,6 +166,16 @@
 - `tools/http-reconnect-test.py` counts connections and requests beside Git, over
   HTTP and TLS.
 
+### A connection keeps nothing for the TLS records it has read
+
+- After every TLS record den stored a new copy of the connection's keys and
+  counters, 224 bytes that stayed until the connection ended. A server that sends
+  small records made den's memory grow with their number, without a bound. den
+  now stores the count alone.
+- `src/http_records_test.lu` counts the bytes a connection keeps after 1,000 and
+  after 10,000 records and wants them equal: 224,880 and 2,240,880 before, 880 and
+  880 now.
+
 ### check-progress runs every step after a red one
 
 - `tools/check-progress` stopped at its first failing step, so one red row hid
