@@ -97,6 +97,14 @@ pub fn names_value(s: NameSet, name: str) -> str {
     code_value(s.codes[at])
 }
 
+/// The place of name in the order the names were added, or -1.
+pub fn names_place(s: NameSet, name: str) -> int { s.slots[slot_for(s, name.bytes())] }
+
+/// The name at a place in the order the names were added.
+pub fn names_at(s: NameSet, place: int) -> str {
+    str_from_utf8(s.bytes[s.starts[place]..s.starts[place + 1]]) else ""
+}
+
 /// The number of names in the set.
 pub fn names_len(s: NameSet) -> int { s.codes.len }
 

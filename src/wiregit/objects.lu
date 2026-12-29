@@ -1,4 +1,3 @@
-use std.fs
 use std.time
 use object
 use observe
@@ -280,6 +279,19 @@ pub fn pack_file_observed(
     write_plan_observed(repo, planned, mode, mut observer)?
 }
 
+/// The pack of roots for a remote whose advertised refs are haves: less what
+/// held_by finds the remote to have, which needs no have to be whole here.
+pub fn pack_missing_observed(
+    repo: repository.Repo,
+    roots: List[str],
+    haves: List[str],
+    mode: str,
+    mut observer: observe.Observer,
+) -> PackFile ! object.StoreErrors {
+    let planned = walk_plan_observed(repo, roots, held_by(repo, roots, haves), mut observer)?
+    write_plan_observed(repo, planned, mode, mut observer)?
+}
+
 /// A planned closure written as pack_file writes it.
 pub fn write_plan(repo: repository.Repo, plan: Plan, mode: str) -> PackFile ! object.StoreErrors {
     var observer = observe.disabled()
@@ -365,31 +377,6 @@ pub fn plan_more(
 fn write_one(mut w: pack.Writer, mut reader: object.Reader, name: str) -> () ! object.StoreErrors {
     let body = object.read_cached(mut reader, oid.parse("sha1", name)?, pack.object_limit())?
     pack.writer_add(mut w, pack.Body { kind: body.kind, data: body.data }, name)?
-}
-
-/// pack_file's bytes, for a transport that sends a request whole (HTTP);
-/// the temporary is removed.
-pub fn pack_for(
-    repo: repository.Repo,
-    roots: List[str],
-    haves: List[str],
-    mode: str,
-) -> List[byte] ! object.StoreErrors {
-    var observer = observe.disabled()
-    pack_for_observed(repo, roots, haves, mode, mut observer)?
-}
-
-/// The result and failures of `pack_for`, with caller-owned observation.
-pub fn pack_for_observed(
-    repo: repository.Repo,
-    roots: List[str],
-    haves: List[str],
-    mode: str,
-    mut observer: observe.Observer,
-) -> List[byte] ! object.StoreErrors {
-    let file = pack_file_observed(repo, roots, haves, mode, mut observer)?
-    defer fs.remove(file.path) else |_| {}
-    repository.read_bytes(file.path, file.size)?
 }
 
 /// Decode and validate the whole stream before any object is published. Loose

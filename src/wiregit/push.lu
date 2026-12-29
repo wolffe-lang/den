@@ -32,12 +32,25 @@ fn ids(text: str) -> List[oid.Oid] ! object.StoreErrors {
     [oid.parse("sha1", text)?]
 }
 
-fn receive_advertisement(data: List[byte]) -> (List[wire.Ref], List[str]) ! object.StoreErrors {
+// What a push reads first. haves: what the remote has, its refs and the .have
+// lines of the repositories it borrows objects from; none from a shallow remote,
+// where a ref does not mean that its history is there.
+struct Advertised { refs: List[wire.Ref], caps: List[str], haves: List[str] }
+
+fn receive_advertisement(data: List[byte]) -> Advertised ! object.StoreErrors {
     var pos = 0, out = List[wire.Ref](), caps = List[str](), first = true, seen = Map[str, bool]()
+    var haves = List[str](), shallow = false
     while pos < data.len {
         let p = pktline.decode(data, pos)?
         pos = p.next
-        if p.kind == 0 { if pos != data.len { return invalid }; return (out, caps) }
+        if p.kind == 0 {
+            if pos != data.len { return invalid }
+            return Advertised {
+                refs: out,
+                caps: caps,
+                haves: if shallow then List[str]() else haves,
+            }
+        }
         if p.kind != 4 { return invalid }
         let text = str_from_utf8(p.data) else |_| {
             return Unsupported("non-UTF-8 push advertisement")
@@ -52,10 +65,20 @@ fn receive_advertisement(data: List[byte]) -> (List[wire.Ref], List[str]) ! obje
         first = false
         let fields = pktline.text(nul[0].bytes())?.split(" ")
         if fields.len != 2 { return invalid }
+        if fields[0] == "shallow" {
+            let _ = oid.parse("sha1", fields[1])?
+            shallow = true
+            continue
+        }
         let id = oid.hex(oid.parse("sha1", fields[0])?)?
         if fields[1] == "capabilities^{{}}" && id == zero() { continue }
+        if fields[1] == ".have" {
+            (mut haves).push(id)
+            continue
+        }
         if !refs.valid(fields[1]) || (seen[fields[1]] else false) { return invalid }
         seen[fields[1]] = true
+        (mut haves).push(copy id)
         (mut out).push(wire.Ref { name: copy fields[1], id: id, target: "", peeled: "" })
     }
     truncated
@@ -241,7 +264,8 @@ pub fn push_plans_observed(
     if advertisement.len == 0 { return Unsupported("remote service unavailable") }
     let remote_message = remote_error(advertisement)?
     if remote_message != "" { return Unsupported(remote_message) }
-    let (remote, caps) = receive_advertisement(advertisement)?
+    let peer = receive_advertisement(advertisement)?
+    let remote = peer.refs, caps = peer.caps
     advertised = true
     if !wire.supports(caps, "report-status") {
         return Unsupported("push server lacks report-status")
@@ -378,14 +402,16 @@ pub fn push_plans_observed(
     // read whole.
     var response = List[byte]()
     if roots.len > 0 && p.stream.len == 1 {
-        let file = pack_file_observed(repo, roots, [], "ofs", mut observer)?
+        let file = pack_missing_observed(repo, roots, peer.haves, "ofs", mut observer)?
         defer fs.remove(file.path) else |_| {}
         transport.write(p.stream[0], request)?
         send_raw_pack(p.stream[0], file, mut observer)?
         response = transport.message(p.stream[0], 2097152)?
     } else {
         if roots.len > 0 {
-            wire.append(mut request, pack_for_observed(repo, roots, [], "ofs", mut observer)?)
+            let file = pack_missing_observed(repo, roots, peer.haves, "ofs", mut observer)?
+            defer fs.remove(file.path) else |_| {}
+            wire.append(mut request, repository.read_bytes(file.path, file.size)?)
         }
         observe.event(mut observer, observe.writing(), 0, -1, 0)
         response = transport.exchange(mut p, request, 2097152)?
