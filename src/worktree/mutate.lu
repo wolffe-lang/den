@@ -910,7 +910,7 @@ pub fn move_paths(ctx: Context, mut value: index.Index, plans: List[MovePlan]) -
             }
             index.omit(mut changes, value, value.entries[at].path)?
             var taken = List[List[byte]]()
-            region looking { taken = copy index.displaced(value, moved.path) }
+            region looking { taken = copy List[List[byte]]() }
             for path in taken {
                 let place = index_at(value.entries, path)
                 if displaced[place] else false { continue }
