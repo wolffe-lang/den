@@ -309,10 +309,13 @@ pub fn deflate_with(
 /// that the checksum has been made too.
 pub struct Deflating { out: Writer, bases: List[int], start: int, done: bool }
 
-/// A stream before its first step, its bytes to follow those of head.
-pub fn deflating(head: List[byte]) -> Deflating {
+/// The stream of count bytes before its first step, its bytes to follow those of
+/// head. No block is larger than stored, 5 bytes more than its input; a caller
+/// that resets out.data before it holds 96 KiB never makes it grow.
+pub fn deflating(head: List[byte], count: int) -> Deflating {
     var data = List[byte]()
-    (mut data).reserve(131072)
+    let whole = head.len + count + count / 4096 + 16
+    (mut data).reserve(if whole < 131072 then whole else 131072)
     for b in head { (mut data).push(b) }
     (mut data).push(120 as byte)
     (mut data).push(1 as byte)

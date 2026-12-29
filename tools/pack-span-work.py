@@ -21,7 +21,7 @@ def mark(dest, wolf):
             ('inflate', '    if src.len < 2 { return truncated }', '    eprint("WORK loose")'),
             ('deflate', '    if t.heads.len != 32768 || t.links.len != 32768', '    eprint("WORK deflate")'),
             # A pack entry's stream, made in steps, counts once, as it begins.
-            ('deflate', '    (mut data).reserve(131072)', '    eprint("WORK deflate")')):
+            ('deflate', '    let whole = head.len + count + count / 4096 + 16', '    eprint("WORK deflate")')):
         source = dest / f'src/zlib/{name}.lu'
         text = source.read_text()
         check(text.count(anchor) == 1, anchor)
