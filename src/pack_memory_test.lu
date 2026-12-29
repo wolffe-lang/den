@@ -4,11 +4,13 @@
 // taken ten objects of 256 KiB keeps their bytes and little more; then a pack
 // written and indexed entry by entry is installed, which reads every entry back
 // with its CRC and identity. With PACK_MEMORY_BYTES and PACK_MEMORY_KIND, one
-// object of that size is made in memory and written: tools/pack-memory-test.py
-// reads the peak of that process.
+// object of that size is made in memory and written; with PACK_MEMORY_READ, a
+// name, that object is read from the repository at PACK_MEMORY_DIR, as the pack
+// writer reads it. tools/pack-memory-test.py reads the peak of those processes.
 use object
 use oid
 use pack
+use repository
 use std.fs
 
 // size bytes: text of numbered lines, or bytes that do not compress.
@@ -44,6 +46,19 @@ fn one(dir: str, size: int, text: bool) -> int {
     let (path, length) = pack.writer_finish(mut w) else |_| { return 5 }
     fs.remove(path) else |_| { return 6 }
     print("WROTE object={size} pack={length}")
+    0
+}
+
+fn read(gitdir: str, name: str) -> int {
+    let repo = repository.open(gitdir) else |_| { return 3 }
+    var reader = object.reader_batch(object.opened(repo))
+    defer object.release(mut reader)
+    let id = oid.parse("sha1", name) else |_| { return 4 }
+    let found = object.read_cached(mut reader, id, pack.object_limit()) else |e| {
+        print("REFUSED {e}")
+        return 5
+    }
+    print("READ {found.kind} {found.data.len}")
     0
 }
 
@@ -104,6 +119,8 @@ fn installed(gitdir: str) -> int {
 
 fn main() -> int {
     let dir = env_get("PACK_MEMORY_DIR") else { return 2 }
+    let name = env_get("PACK_MEMORY_READ") else { "" }
+    if name != "" { return read(dir, name) }
     let size = env_get("PACK_MEMORY_BYTES") else { "" }
     if size != "" {
         let kind = env_get("PACK_MEMORY_KIND") else { "random" }
