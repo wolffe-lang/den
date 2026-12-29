@@ -585,6 +585,100 @@ fn unpack(
     result
 }
 
+/// A large entry that is no delta, inflated in windows into the list its reader
+/// keeps, so that it is in memory once (den#530): unpack, whose lists die with
+/// its caller's region, holds it and copies it. Every check of unpack's is made;
+/// the result is the kind's code, or 0 for whatever unpack is to answer: a delta,
+/// an entry up to 64 KiB, and any fault, which unpack names.
+fn plain_into(
+    fd: int,
+    end: int,
+    index: Index,
+    slot: int,
+    cap: int,
+    mut data: List[byte],
+    mut read_bytes: int,
+    mut reserved: int,
+    mut window: int,
+    mut cache: Cache,
+    pack_no: int,
+) -> int ! PackErrors {
+    let offset = slot_offset(index, slot, end)?
+    let avail = end - offset
+    let head = read_window(fd, offset, if avail > 32 then 32 else avail)?
+    read_bytes += head.len
+    if head.len == 0 { return 0 }
+    let code = head[0] as int >> 4 & 7
+    if code < 1 || code > 4 { return 0 }
+    let (size, pos) = object_header(head)?
+    if size <= 65536 || size > cap || size > object_limit() { return 0 }
+    // The size is the entry's own claim: no more is reserved for it than four
+    // times what the bytes left would make at the rate the entry begins with.
+    var rate = 1
+    region peek {
+        let first = read_window(fd, offset + pos, if avail - pos > 1024 then 1024 else avail - pos)?
+        read_bytes += first.len
+        let shown = zlib.inflate_diagnosed(first, 8388608) else |_| { return 0 }
+        if first.len > 0 { rate = shown.data.len / first.len + 1 }
+    }
+    if size <= avail * rate * 4 {
+        (mut data).reserve(size)
+        reserved += size
+    }
+    let hint = pos + size + size / 16 + 64
+    let most = if hint < avail then hint else avail
+    var st = zlib.resume_start(), start = 0, span = 1048576, used = -1, crc = 0, more = 0
+    while used < 0 {
+        let at = st.at, bit = st.bit
+        region slide {
+            let n = if most - start < span then most - start else span
+            let w = if n > 1048576 {
+                range_bytes(fd, offset + start, n)?
+            } else {
+                read_window(fd, offset + start, n)?
+            }
+            read_bytes += w.len
+            if w.len > window { window = w.len }
+            let skip = if start < pos then pos - start else 0
+            used = zlib.inflate_resume(
+                w,
+                skip,
+                start + skip - pos,
+                size,
+                mut st,
+                mut data,
+                mut more,
+            ) else |e| match e {
+                truncated => {
+                    if start + w.len >= most { return 0 }
+                    -1
+                },
+                _ => { return 0 },
+            }
+            let edge = if used >= 0 then pos + used else pos + st.at
+            crc = crc_part(crc, w, 0, edge - start)
+            start = edge
+        }
+        if used < 0 && st.at == at && st.bit == bit { span = 2 * span }
+    }
+    if data.len != size || crc != slot_crc(index, slot)? { return 0 }
+    var same = false
+    region digest {
+        var state = hash.new1()
+        hash.update1(mut state, "{kind_label(code)} {size}\0".bytes())
+        hash.update1(mut state, data)
+        let id = oid.from_bytes("sha1", hash.final1(take state)) else |_| { return 0 }
+        same = name_cmp(index, slot, id.bytes)? == 0
+    }
+    if !same { return 0 }
+    cache.header_pack = pack_no
+    cache.header_at = offset
+    cache.header_size = size
+    cache.header_kind = code
+    cache.header_base = -1
+    code
+}
+
 /// unpack for a read that may order its index: a read that needs a slot by
 /// its offset (an offset delta's base) from an index not yet ordered orders it
 /// (index.lu's order) and reads again. sorted and resolved count the order.
@@ -1325,7 +1419,25 @@ pub fn session_peek(s: Session, name: str, cap: int) -> Body ! PackErrors {
 /// Packs are tried most recently answering first (Session.order), so a name
 /// stored in several packs may be answered by any of its copies.
 pub fn session_cached(mut s: Session, name: str, cap: int) -> Body ! PackErrors {
-    if !s.loaded { return read_object(s.gitdir, name, cap)? }
+    var data = List[byte]()
+    let kind = session_cached_into(mut s, name, cap, mut data)?
+    Body { kind: kind, data: data }
+}
+
+/// session_cached into the caller's list, which gets the only copy of a large
+/// entry that is no delta (plain_into). Returns the kind, a literal, so a caller
+/// may read inside its own region. After an error data is worth nothing.
+pub fn session_cached_into(
+    mut s: Session,
+    name: str,
+    cap: int,
+    mut data: List[byte],
+) -> str ! PackErrors {
+    if !s.loaded {
+        let whole = read_object(s.gitdir, name, cap)?
+        data = copy whole.data
+        return kind_label(kind_code(whole.kind))
+    }
     // A read's diagnostic is built in candidate: it is copied out and raised
     // once the region is freed.
     var error_payload = "", failed = false
@@ -1337,40 +1449,58 @@ pub fn session_cached(mut s: Session, name: str, cap: int) -> Body ! PackErrors 
         hold_index(mut s, i)?
         let slot = slot_named_cached(s.indexes[i], raw, mut s.windows)?
         if slot < 0 { continue }
-        var result = Body { kind: "", data: List[byte]() }
+        var kind = 0
         region candidate {
             let fd = open_pack("{s.paths[i][0..s.paths[i].len - 4]}.pack")?
             defer fs_close(fd) else |_| {}
             let end = rebound(fd, s.indexes[i], s.ends[i])?
-            var seen = Map[int, bool](), total: int = 0
-            let value = unpack_ordered(
+            kind = plain_into(
                 fd,
                 end,
-                mut s.indexes[i],
+                s.indexes[i],
                 slot,
-                mut seen,
-                mut total,
+                cap,
+                mut data,
                 mut s.read,
                 mut s.reserved,
                 mut s.window,
                 mut s.cache,
-                mut s.windows,
                 i,
-                mut s.sorted,
-                mut s.resolved,
-            ) else |e| match e {
-                Unsupported(message) => {
-                    error_payload = copy message
-                    failed = true
-                    break
-                },
-                not_found => { return not_found },
-                denied => { return denied },
-                io => { return io },
+            ) else |_| { 0 }
+            if kind == 0 {
+                // Anything else, damage too, is read, and refused, as it always was.
+                (mut data).clear()
+                var seen = Map[int, bool](), total: int = 0
+                let value = unpack_ordered(
+                    fd,
+                    end,
+                    mut s.indexes[i],
+                    slot,
+                    mut seen,
+                    mut total,
+                    mut s.read,
+                    mut s.reserved,
+                    mut s.window,
+                    mut s.cache,
+                    mut s.windows,
+                    i,
+                    mut s.sorted,
+                    mut s.resolved,
+                ) else |e| match e {
+                    Unsupported(message) => {
+                        error_payload = copy message
+                        failed = true
+                        break
+                    },
+                    not_found => { return not_found },
+                    denied => { return denied },
+                    io => { return io },
+                }
+                data = copy value.data
+                kind = kind_code(value.kind)
             }
-            result = copy value
         }
-        if result.data.len > cap {
+        if data.len > cap {
             return Unsupported(capped(cap))
         }
         var j = k
@@ -1379,7 +1509,7 @@ pub fn session_cached(mut s: Session, name: str, cap: int) -> Body ! PackErrors 
             j -= 1
         }
         s.order[0] = i
-        return result
+        return kind_label(kind)
     }
     if failed { return Unsupported(error_payload) }
     if s.incomplete { return Unsupported("pack missing index") }

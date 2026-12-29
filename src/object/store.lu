@@ -421,14 +421,16 @@ pub fn read_cached(mut r: Reader, id: oid.Oid, max_output: int) -> Object ! Stor
     if loose == 1 { return out }
     if loose == 0 {
         region reading {
-            let value = pack.session_cached(mut r.packs, oid.hex(id)?, max_output) else |_| {
+            let kind = pack.session_cached_into(
+                mut r.packs,
+                oid.hex(id)?,
+                max_output,
+                mut out.data,
+            ) else |_| {
                 failed = true
-                pack.Body { kind: "", data: List[byte]() }
+                ""
             }
-            if !failed {
-                out.kind = copy value.kind
-                out.data = copy value.data
-            }
+            out.kind = copy kind
         }
         if !failed { return out }
     }
