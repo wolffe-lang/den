@@ -10,6 +10,11 @@
                            the object and at most 8 MiB more
   pack-memory-read-*       the peak of a process that reads one loose object of 32 MiB
                            above the peak of one that reads 1 byte: the same bound
+  pack-memory-packed-*     the same for an object of 32 MiB in a pack, no delta
+  pack-memory-broken-*     an entry above 64 KiB in a pack, no delta, broken in one
+                           place: what the pack writer's reader says is what
+                           tests/packed-refusals.json recorded, from before the entry
+                           was read into its reader's own list
   pack-memory-damaged-*    a loose object above 64 KiB, broken in one place: what
                            cat-file -p and the pack writer's reader say is what
                            tests/loose-refusals.json recorded, from before the object
@@ -21,7 +26,7 @@
                            of the pinned Git for the same push. No verdict.
 
 A digest changes when den makes another pack of the same objects. That is allowed
-only on purpose: --record writes both files anew.
+only on purpose: --record writes the three files anew.
 
 Run through tools/env with the pinned Git.
 """
@@ -83,6 +88,25 @@ def stored(raw):
     return out + struct.pack('>I', zlib.adler32(raw))
 
 
+def packed(directory, name, kind, size, stream, crc=None):
+    """A pack of one entry and its index (gitformat-pack(5)); crc: the one the index claims."""
+    first, rest = kind << 4 | size & 15, size >> 4
+    entry = b''
+    while rest:
+        entry, first, rest = entry + bytes([first | 128]), rest & 127, rest >> 7
+    entry += bytes([first]) + stream
+    pack = b'PACK' + struct.pack('>II', 2, 1) + entry
+    pack += hashlib.sha1(pack).digest()
+    oid = bytes.fromhex(name)
+    index = b'\xfftOc' + struct.pack('>I', 2) + b''.join(struct.pack('>I', n >= oid[0]) for n in range(256))
+    index += oid + struct.pack('>II', zlib.crc32(entry) if crc is None else crc, 12) + pack[-20:]
+    shutil.rmtree(directory, ignore_errors=True)
+    directory.mkdir()
+    (directory / 'pack-one.pack').write_bytes(pack)
+    (directory / 'pack-one.idx').write_bytes(index + hashlib.sha1(index).digest())
+    return zlib.crc32(entry)
+
+
 class Test:
     def __init__(self, args):
         self.args = args
@@ -142,14 +166,21 @@ class Test:
         self.run(self.git, 'init', '-q', '--bare', gitdir)
         small = self.store(gitdir, b'x')
         r = random.Random(531)
-        for kind, data in (('random', r.randbytes(32 * MIB)), ('text', lines(r, 32 * MIB))):
-            floor, full = (self.measured([self.probe], PACK_MEMORY_READ=name, PACK_MEMORY_DIR=str(gitdir))
-                           for name in (small, self.store(gitdir, data)))
-            more = (full['peak'] - floor['peak']) / MIB
-            problems = ['exit %d: %s' % (m['exit'], m['said']) for m in (floor, full) if m['exit']]
-            if more > 40:
-                problems.append('%.1f MiB for an object of 32' % more)
-            self.verdict('read-' + kind, problems, ' above=%.1f MiB cpu=%.2f' % (more, full['cpu']))
+        large = [(kind, self.store(gitdir, data)) for kind, data in (
+            ('random', r.randbytes(32 * MIB)), ('text', lines(r, 32 * MIB)))]
+        for row in ('read-', 'packed-'):
+            if row == 'packed-':
+                names = '\n'.join([small] + [name for _, name in large])
+                subprocess.run([self.git, '--git-dir', str(gitdir), 'pack-objects', '-q', '--window=0', str(gitdir / 'objects/pack/pack')],
+                               input=names.encode(), env=self.env, stdout=subprocess.DEVNULL, check=True, timeout=600)
+                self.run(self.git, '--git-dir', gitdir, 'prune-packed', '-q')
+            for kind, name in large:
+                floor, full = (self.measured([self.probe], PACK_MEMORY_READ=n, PACK_MEMORY_DIR=str(gitdir)) for n in (small, name))
+                more = (full['peak'] - floor['peak']) / MIB
+                problems = ['exit %d: %s' % (m['exit'], m['said']) for m in (floor, full) if m['exit']]
+                if more > 40:
+                    problems.append('%.1f MiB for an object of 32' % more)
+                self.verdict(row + kind, problems, ' above=%.1f MiB cpu=%.2f' % (more, full['cpu']))
         shutil.rmtree(gitdir)
 
     def damaged(self):
@@ -191,6 +222,43 @@ class Test:
                 if (got[0] == 0) != (case == 'sound') or (got[3] == 0) != (case == 'sound') or case == 'sound' and q.stdout != data:
                     differ.append('%s: exit %d' % (case, got[0]))
             self.verdict('damaged-' + kind, differ[:4], ' %d cases' % len(cases))
+        if self.args.record:
+            held.write_text(json.dumps(made, indent=1, sort_keys=True) + '\n')
+        shutil.rmtree(gitdir)
+
+    def broken(self):
+        """The same for an entry of a pack, its index made to fit where the damage is to be found past the CRC."""
+        held = R / 'tests/packed-refusals.json'
+        known = json.loads(held.read_text()) if held.exists() else {}
+        made, gitdir, r = {}, self.out / 'broken.git', random.Random(533)
+        self.run(self.git, 'init', '-q', '--bare', gitdir)
+        folder = gitdir / 'objects/pack'
+        for kind, data in (('random', r.randbytes(300000)), ('text', lines(r, 3000000))):
+            note = self.out / 'object'
+            note.write_bytes(data)
+            name = self.run(self.den, 'hash-object', note, cwd=gitdir)
+            # Stored blocks: another zlib may deflate otherwise, these are the same everywhere.
+            sound, size = stored(data), len(data)
+            crc = packed(folder, name, 3, size, sound)
+            flip = lambda at: sound[:at] + bytes([sound[at] ^ 0x41]) + sound[at + 1:]
+            cases = {'sound': (3, size, sound), 'cut': (3, size, sound[:-1000]), 'cut-in-sum': (3, size, sound[:-2]),
+                     'half': (3, size, sound[:len(sound) // 2]), 'empty': (3, size, b''), 'crc': (3, size, sound, crc ^ 1),
+                     'size-more': (3, size + 1, sound), 'size-less': (3, size - 1, sound), 'size-huge': (3, 999999999999, sound),
+                     'other-kind': (2, size, sound), 'no-kind': (5, size, sound), 'other-bytes': (3, size, stored(data[:-1] + b'!')),
+                     'sum': (3, size, flip(len(sound) - 1))}
+            for at in (0, 1, 2, 3, 40, 5000, 65535, len(sound) // 2, len(sound) - 1):
+                cases['byte%d' % (at if at < len(sound) // 2 else at - len(sound))] = (3, size, flip(at), crc)
+            differ = []
+            for case, entry in cases.items():
+                packed(folder, name, *entry)
+                q = subprocess.run([str(self.probe)], env=dict(self.env, PACK_MEMORY_READ=name, PACK_MEMORY_DIR=str(gitdir)),
+                                   capture_output=True, text=True, timeout=120)
+                got = made[kind + '-' + case] = [q.returncode, q.stdout + q.stderr]
+                if not self.args.record and known.get(kind + '-' + case) != got:
+                    differ.append('%s: %r, recorded %r' % (case, got, known.get(kind + '-' + case)))
+                if (got[0] == 0) != (case == 'sound'):
+                    differ.append('%s: exit %d' % (case, got[0]))
+            self.verdict('broken-' + kind, differ[:4], ' %d cases' % len(cases))
         if self.args.record:
             held.write_text(json.dumps(made, indent=1, sort_keys=True) + '\n')
         shutil.rmtree(gitdir)
@@ -249,11 +317,12 @@ class Test:
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--tier', choices=('native', 'release'), default='native')
-    parser.add_argument('--record', action='store_true', help='write tests/pack-digests.json from this den')
+    parser.add_argument('--record', action='store_true', help='write the digests and refusals from this den')
     test = Test(parser.parse_args())
     test.counted()
     test.read()
     test.damaged()
+    test.broken()
     test.same()
     if test.failed:
         raise SystemExit('FAIL pack-memory: %d of %d rows: %s' % (
