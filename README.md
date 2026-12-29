@@ -1373,6 +1373,10 @@ refused.
 
 Responses are HTTP/1.0 or 1.1 with Content-Length or chunked framing.
 Header blocks are capped at 64 KiB, header lines at 8 KiB and fields at 256.
+A push is one request with a Content-Length: the commands, then the pack, read
+from its file in windows of 64 KiB, so its size has no bound. One of more than
+1 MiB is preceded by an empty push, as Git's is, for a server to ask for
+credentials.
 Discovery, `ls-refs` and push responses keep their caps (140,000,000 bytes at
 most), and each read's buffers and TLS records are freed when the read ends.
 A fetch response streams a pkt-line at a time through the connection's one
@@ -1384,7 +1388,8 @@ A server may close a kept connection between two requests. When a read (the
 advertisement, the ref listing, a fetch) goes out on a connection that carried an
 answer before and not one byte of its own answer comes, den connects once more
 and asks again, as Git does. It does not when the answer had begun, when the new
-connection ends the same way, or for a push, which den never sends twice; Git
+connection ends the same way, or for a push, which den never sends twice (the empty
+push before a large one, which changes nothing, counts as a read); Git
 asks again in the first and the last of these.
 
 A remote that stops sending is bounded (den#118). Every read of a connection,
