@@ -20,6 +20,8 @@ pub struct Connection {
     bound: int,
     due: int,
     mark: int,
+    used: bool,
+    partial: bool,
 }
 
 /// den#118: the longest a fetch waits on a remote that sends nothing, in
@@ -106,6 +108,8 @@ fn dial(mut c: Connection) -> () ! Errors {
     (mut c.buffer).reset()
     c.cursor = 0
     c.due = 0
+    c.used = false
+    c.partial = false
     ready = true
 }
 
@@ -126,6 +130,8 @@ pub fn open(url: str) -> Connection ! Errors {
         bound: 30,
         due: 0,
         mark: 0,
+        used: false,
+        partial: false,
     }
     dial(mut c)?
     c
@@ -147,6 +153,8 @@ pub fn idle() -> Connection {
         bound: 30,
         due: 0,
         mark: 0,
+        used: false,
+        partial: false,
     }
 }
 
@@ -350,6 +358,7 @@ fn receive(mut c: Connection, cap: int) -> Response ! Errors {
         }
     }
     c.due = 0
+    c.used = true
     // No pipelining: any already-buffered byte beyond this response is invalid,
     // never accepted as the next response to a request not yet written.
     if c.cursor != c.buffer.len { return Unsupported("HTTP trailing response bytes") }
@@ -393,8 +402,59 @@ fn send_request(
     if body.len != 0 { write_bytes(mut c, body)? }
 }
 
-/// Complete one bounded HTTP transaction. No implicit retries, including POST;
-/// failure closes the connection before returning. No protocol status is hidden.
+// Send a request and wait for the first byte of its answer. A server may close
+// an idle connection at any time, also just as the next request leaves. So
+// when a connection that has carried an answer before ends with not one byte
+// of this one, den connects once more and asks again. That is safe only for a
+// request that changes nothing: a read of git-upload-pack. A push is never
+// sent twice, and a new connection that ends the same way is an answer.
+fn ask(mut c: Connection, method: str, target: str, service: str, body: List[byte]) -> () ! Errors {
+    if c.fd < 0 { dial(mut c)? }
+    let again = c.used && service == "git-upload-pack"
+    // What ended the connection: 0 nothing did, 1 its close, 2 a failed read or
+    // write, 3 one that TLS names in text.
+    var ended = 0, text = ""
+    send_request(mut c, method, target, service, body) else |e| match e {
+        io => { ended = 2 },
+        Unsupported(message) => {
+            if !message.starts_with("TLS ") { return Unsupported(message) }
+            ended = 3
+            text = copy message
+        },
+        invalid => { return invalid },
+        limit => { return limit },
+        truncated => { return truncated },
+    }
+    if ended == 0 {
+        let begun = refill(mut c) else |e| match e {
+            io => { ended = 2; false },
+            Unsupported(message) => {
+                if message != "TLS io" { return Unsupported(message) }
+                ended = 3
+                text = copy message
+                false
+            },
+            invalid => { return invalid },
+            limit => { return limit },
+            truncated => { return truncated },
+        }
+        if begun { return }
+        if ended == 0 { ended = 1 }
+    }
+    if again && !c.partial {
+        close(mut c)
+        dial(mut c)?
+        send_request(mut c, method, target, service, body)?
+        return
+    }
+    if ended == 1 { return truncated }
+    if ended == 2 { return io }
+    Unsupported(text)
+}
+
+/// Complete one bounded HTTP transaction. The only retry is ask's: never of a
+/// push, and never once a byte of the answer has come. Failure closes the
+/// connection before returning. No protocol status is hidden.
 pub fn request_capped(
     mut c: Connection,
     method: str,
@@ -404,17 +464,15 @@ pub fn request_capped(
     cap: int,
 ) -> Response ! Errors {
     if cap < 0 || cap > 140000000 { return limit }
-    if c.fd < 0 { dial(mut c)? }
     var complete = false
     defer { if !complete { close(mut c) } }
-    send_request(mut c, method, target, service, body)?
+    ask(mut c, method, target, service, body)?
     var response = receive(mut c, cap)?
     if response.status == 401 && c.authorization == "" {
         if !c.credentials_allowed { return Unsupported("HTTP cross-origin authentication refused") }
         if !response.basic { return Unsupported("HTTP authentication scheme") }
         c.authorization = credentials()?
-        if c.fd < 0 { dial(mut c)? }
-        send_request(mut c, method, target, service, body)?
+        ask(mut c, method, target, service, body)?
         response = receive(mut c, cap)?
     }
     complete = true
@@ -522,6 +580,7 @@ pub fn body_fill(mut c: Connection, mut out: List[byte], count: int) -> () ! Err
 pub fn body_end(mut c: Connection) -> () ! Errors {
     if c.body_mode != 0 { return Unsupported("HTTP body not consumed") }
     if c.cursor != c.buffer.len { return Unsupported("HTTP trailing response bytes") }
+    c.used = true
     if c.body_close { close(mut c) }
 }
 
@@ -550,10 +609,9 @@ pub fn request_streamed(
     service: str,
     body: List[byte],
 ) -> Streamed ! Errors {
-    if c.fd < 0 { dial(mut c)? }
     var complete = false
     defer { if !complete { close(mut c) } }
-    send_request(mut c, method, target, service, body)?
+    ask(mut c, method, target, service, body)?
     var h = stream_head(mut c)?
     if h.status == 401 && c.authorization == "" {
         if !c.credentials_allowed { return Unsupported("HTTP cross-origin authentication refused") }
@@ -561,8 +619,7 @@ pub fn request_streamed(
         drain(mut c, 1048576)?
         body_end(mut c)?
         c.authorization = credentials()?
-        if c.fd < 0 { dial(mut c)? }
-        send_request(mut c, method, target, service, body)?
+        ask(mut c, method, target, service, body)?
         h = stream_head(mut c)?
     }
     complete = true

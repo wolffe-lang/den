@@ -120,7 +120,8 @@ pub fn advertisement(mut p: Peer, cap: int) -> List[byte] ! Errors {
 
 /// Send a complete command (including the raw pack for receive-pack), then
 /// receive exactly one HTTP RPC response or one stream message. Never redirect
-/// or retry an RPC except the HTTP client's single explicit 401 challenge.
+/// an RPC. The HTTP client answers one explicit 401 challenge, and asks a read
+/// again once when a kept connection ended before its answer began (http.ask).
 pub fn exchange(mut p: Peer, request: List[byte], cap: int) -> List[byte] ! Errors {
     if p.stream.len == 1 {
         write(p.stream[0], request)?

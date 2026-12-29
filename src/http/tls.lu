@@ -131,6 +131,7 @@ fn fill_secure(mut c: Connection) -> int {
             let got = wire_record(tls.fd, mut wire)
             if got != 0 {
                 code = if got == 7 then 0 else got
+                if wire.len > 0 { c.partial = true }
             } else if wire[0] as int == 23 {
                 let inner = record.open(
                     copy tls.read_key,
