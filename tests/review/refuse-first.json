@@ -1,0 +1,12 @@
+{
+  "name": "untracked-file-in-the-way",
+  "issue": "den#510",
+  "reason": "restore --source and checkout of a path that was a file and is a directory now. Git deletes an untracked or ignored file in that directory without a word; its content is stored nowhere. den keeps the file, names it and refuses before it changes anything. A directory with nothing in it is kept in the same way.",
+  "reproducer": "tools/env python3 -I tools/refuse-first-test.py --tier native   (rows refuse-tree-* and refuse-both-*)",
+  "rows": {
+    "untracked": {"git": {"status": 0, "file": "deleted"}, "den": {"status": 128, "stderr": "fatal: cannot overwrite directory 'z': it holds 'z/u'\n", "file": "kept"}},
+    "below": {"git": {"status": 0, "file": "deleted"}, "den": {"status": 128, "stderr": "fatal: cannot overwrite directory 'z': it holds 'z/deep/u'\n", "file": "kept"}},
+    "ignored": {"git": {"status": 0, "file": "deleted"}, "den": {"status": 128, "stderr": "fatal: cannot overwrite directory 'z': it holds 'z/n.o'\n", "file": "kept"}},
+    "empty": {"git": {"status": 0, "file": "deleted"}, "den": {"status": 128, "stderr": "fatal: cannot overwrite directory 'z': it holds 'z/hollow'\n", "file": "kept"}}
+  }
+}
