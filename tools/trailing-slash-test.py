@@ -48,7 +48,7 @@ COMMANDS = ['checkout -- P', 'checkout -- a P', 'checkout HEAD~ -- P', 'restore 
 # A tracked file `w` that is now a directory and a tracked directory `v` that is now a file.
 SWAP = 'rm w; mkdir w; echo new > w/new; rm -r v; echo new > v'
 SWAP_OPERANDS = ['w/', 'v/', 'w', 'v']
-SWAP_COMMANDS = ['checkout -- w/ P', 'rm -r --cached P', 'add -n P', 'add d/ P', 'add -u P', 'mv P e', 'mv P uk', 'mv -f a P', 'mv -k P uk', 'ls-files -- P']
+SWAP_COMMANDS = ['checkout -- w/ P', 'rm -r --cached P', 'add -n P', 'add P', 'add d/ P', 'add -u P', 'mv P e', 'mv P uk', 'mv -f a P', 'mv -k P uk', 'ls-files -- P']
 READS = ('status', 'diff', 'ls-files')
 BELOW = ['../d/', 'f/', '../k/', './', '.', '../sub/', '../none/', 'none/', '../l/', '../none']
 BELOW_COMMANDS = ['checkout -- P', 'restore --staged P', 'rm -rf P', 'rm P', 'add P', 'mv -f f P', 'status --porcelain -- P', 'diff --name-only -- P']
@@ -64,8 +64,6 @@ KNOWN = [
     # says "error:" for an untracked directory given to add -u.
     (r'add a ig/', 1, 'The following paths are ignored by one of your .gitignore files:\nig\n.*'),
     (r'(swap-)?add -u (uk|er|ed|ig|w)/', 128, r"fatal: pathspec '\w+/' did not match any files"),
-    # Moving onto a name that is another kind in the index leaves both entries.
-    (r'(k-)?mv (-k )?(-f )?(a|k|l|lt|f|a k/f) (\.\./)?sub/?|mv k gone/|swap-mv -f a (w/|w|v)', 0, ''),
     # Git takes the words after `:(top)` as they are: `k//` is no directory's name.
     (r'diff --name-only -- :\(top\)k/[/.]', 0, 'k/f'),
     # A refusal in other words.

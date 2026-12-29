@@ -524,6 +524,24 @@ fn stage_placed(
     observe.clear(mut observer)
     if raised == 3 { return Fatal("unable to write loose object") }
     if raised == 1 { return Unsupported(error_payload) }
+    // What a new path takes the place of leaves the index with it.
+    var taken = List[List[byte]]()
+    for entry in staged {
+        if index_at(current.entries, entry.path) >= 0 { continue }
+        region looking {
+            for path in index.displaced(current, entry.path) { (mut taken).push(copy path) }
+        }
+    }
+    if taken.len > 0 {
+        var gone = Map[str, bool]()
+        for path in removed { gone[text(path)?] = true }
+        for path in taken {
+            let name = text(path)?
+            if gone[name] else false { continue }
+            gone[name] = true
+            (mut removed).push(copy path)
+        }
+    }
     if staged.len > 0 || removed.len > 0 { value = index.stage_all(value, staged, removed)? }
     changed
 }
