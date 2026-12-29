@@ -16,52 +16,71 @@ pub struct TreeAssembly {
 }
 
 struct Directory {
-    path: List[byte],
-    component: List[byte],
-    parent: int,
-    slot: int,
+    first: int,
+    last: int,
+    path_len: int,
+    comp_start: int,
     count: int,
     invalidated: bool,
     children: List[int],
-    entries: List[object.TreeEntry],
+    order_children: List[int],
     id: List[byte],
 }
 
-fn directory(path: List[byte], component: List[byte], parent: int, slot: int) -> Directory {
+fn directory(first: int, path_len: int, comp_start: int) -> Directory {
     Directory {
-        path: owned_path(path),
-        component: owned_path(component),
-        parent: parent,
-        slot: slot,
+        first: first,
+        last: first,
+        path_len: path_len,
+        comp_start: comp_start,
         count: 0,
         invalidated: false,
         children: List[int](),
-        entries: List[object.TreeEntry](),
+        order_children: List[int](),
         id: List[byte](),
     }
 }
 
-fn entry_before_key(a: object.TreeEntry, name: List[byte], end: int) -> bool {
+fn file_name_cmp_span(
+    file_path: List[byte],
+    start: int,
+    dir_path: List[byte],
+    d_start: int,
+    d_end: int,
+) -> int {
+    let f_len = file_path.len - start, d_len = d_end - d_start
     var i = 0
-    while i < a.name.len && i < name.len {
-        if a.name[i] != name[i] { return a.name[i] as int < name[i] as int }
+    while i < f_len && i < d_len {
+        let x = file_path[start + i] as int
+        let y = dir_path[d_start + i] as int
+        if x != y { return x - y }
         i += 1
     }
-    let x = if i < a.name.len then a.name[i] as int else if a.mode == 0o40000 then 47 else 0
-    let y = if i < name.len then name[i] as int else end
-    x < y
+    f_len - d_len
 }
 
-fn has_prior_file(entries: List[object.TreeEntry], upto: int, name: List[byte]) -> bool {
-    var lo = 0, hi = upto
+fn has_prior_file_span(
+    entries: List[Entry],
+    direct_files: List[int],
+    start: int,
+    dir_path: List[byte],
+    d_start: int,
+    d_end: int,
+) -> bool {
+    var lo = 0, hi = direct_files.len
     while lo < hi {
         let mid = (lo + hi) / 2
-        if entry_before_key(entries[mid], name, 0) { lo = mid + 1 } else { hi = mid }
+        let cmp = file_name_cmp_span(
+            entries[direct_files[mid]].path,
+            start,
+            dir_path,
+            d_start,
+            d_end,
+        )
+        if cmp == 0 { return true }
+        if cmp < 0 { lo = mid + 1 } else { hi = mid }
     }
-    lo < upto &&
-        entries[lo].id.bytes.len > 0 &&
-        entries[lo].mode != 0o40000 &&
-        byte_compare(entries[lo].name, name) == 0
+    false
 }
 
 fn push_tree_mode(mut out: List[byte], mode: int) -> () ! {invalid_tree} {
@@ -80,27 +99,81 @@ fn push_tree_mode(mut out: List[byte], mode: int) -> () ! {invalid_tree} {
     }
 }
 
-// Serialize entries already placed in canonical Git tree order by full-path
-// index order, rejecting any file/directory name collision in O(1)/O(log k).
-fn serialize_dir(entries: List[object.TreeEntry], mut out: List[byte]) -> () ! {
-    invalid_tree,
-    duplicate_name,
-} {
-    (mut out).reserve(entries.len * 36)
-    var last = -1
-    for i in 0..entries.len {
-        if entries[i].id.bytes.len == 0 { continue }
-        if entries[i].mode == 0o40000 &&
-            last >= 0 &&
-            !entry_before_key(entries[last], entries[i].name, 0) &&
-            has_prior_file(entries, i, entries[i].name) {
-            return duplicate_name
+fn push_decimal(mut out: List[byte], value: int) {
+    var n = value
+    if n < 0 {
+        (mut out).push(45 as byte)
+        n = -n
+    }
+    var div = 1
+    while div <= n / 10 { div = div * 10 }
+    while div > 0 {
+        (mut out).push((48 + n / div % 10) as byte)
+        div = div / 10
+    }
+}
+
+// Serialize a directory's canonical Git tree body directly from its contiguous
+// index span without copying per-file TreeEntries, names or OIDs, rejecting any
+// file/directory name collision in O(1)/O(log k).
+fn serialize_dir_span(
+    entries: List[Entry],
+    dirs: List[Directory],
+    at: int,
+    mut out: List[byte],
+) -> () ! {invalid_tree, duplicate_name} {
+    let first = dirs[at].first
+    let last = dirs[at].last
+    let path_len = dirs[at].path_len
+    let start = if path_len == 0 then 0 else path_len + 1
+    let child_count = dirs[at].order_children.len
+    (mut out).reserve((child_count + 8) * 36)
+    var direct_files = List[int]()
+    var i = first, ci = 0
+    while i < last {
+        if ci < child_count && i == dirs[dirs[at].order_children[ci]].first {
+            let child = dirs[at].order_children[ci]
+            ci += 1
+            if dirs[child].count > 0 {
+                let c_first = dirs[child].first
+                let c_start = dirs[child].comp_start
+                let c_end = dirs[child].path_len
+                if direct_files.len > 0 &&
+                    file_name_cmp_span(
+                        entries[direct_files[direct_files.len - 1]].path,
+                        start,
+                        entries[c_first].path,
+                        c_start,
+                        c_end,
+                    ) >=
+                        0 &&
+                    has_prior_file_span(
+                        entries,
+                        direct_files,
+                        start,
+                        entries[c_first].path,
+                        c_start,
+                        c_end,
+                    ) {
+                    return duplicate_name
+                }
+                for b in "40000 ".bytes() { (mut out).push(b) }
+                for j in c_start..c_end { (mut out).push(entries[c_first].path[j]) }
+                (mut out).push(0 as byte)
+                for b in dirs[child].id { (mut out).push(b) }
+            }
+            i = dirs[child].last
+        } else {
+            if entries[i].extended & 0x2000 == 0 {
+                (mut direct_files).push(i)
+                push_tree_mode(mut out, entries[i].stat[6])?
+                let end = entries[i].path.len
+                for j in start..end { (mut out).push(entries[i].path[j]) }
+                (mut out).push(0 as byte)
+                for b in entries[i].id.bytes { (mut out).push(b) }
+            }
+            i += 1
         }
-        push_tree_mode(mut out, entries[i].mode)?
-        for b in entries[i].name { (mut out).push(b) }
-        (mut out).push(0 as byte)
-        for b in entries[i].id.bytes { (mut out).push(b) }
-        last = i
     }
 }
 
@@ -276,18 +349,29 @@ pub fn update_trees_same_paths(
     TreeAssembly { root: oid.from_bytes("sha1", root_id)?, objects: objects, cache: cache }
 }
 
-// Whether directory is path's first n bytes, which end where path has a slash.
-fn leads(directory: List[byte], path: List[byte], n: int) -> bool {
-    if directory.len != n { return false }
-    for i in 0..n { if directory[i] != path[i] { return false } }
+// Whether a[0..a_len] equals b[0..n], which ends where b has a slash.
+fn leads_span(a: List[byte], a_len: int, b: List[byte], n: int) -> bool {
+    if a_len != n { return false }
+    for i in 0..n { if a[i] != b[i] { return false } }
     true
 }
 
 // den#123: the pinned Git writes a directory's TREE subtrees shorter name
 // first, and names of the same length by unsigned bytes.
-fn cache_before(left: List[byte], right: List[byte]) -> bool {
-    if left.len != right.len { return left.len < right.len }
-    byte_compare(left, right) < 0
+fn cache_before_span(
+    a: List[byte],
+    a_start: int,
+    a_end: int,
+    b: List[byte],
+    b_start: int,
+    b_end: int,
+) -> bool {
+    let a_len = a_end - a_start, b_len = b_end - b_start
+    if a_len != b_len { return a_len < b_len }
+    for i in 0..a_len {
+        if a[a_start + i] != b[b_start + i] { return a[a_start + i] as int < b[b_start + i] as int }
+    }
+    false
 }
 
 /// Pure nested tree assembly; validates before returning any publication work.
@@ -340,52 +424,60 @@ fn build_trees_impl(
     validate_entries(value.entries)?
     validate_extensions(value.extensions)?
     var dirs = List[Directory]()
-    (mut dirs).push(directory(List[byte](), List[byte](), -1, -1))
+    (mut dirs).push(directory(0, 0, 0))
     var open = List[int]()
-    for entry in value.entries {
-        if stage(entry) != 0 { return unmerged }
+    for entry_idx in 0..value.entries.len {
+        if stage(value.entries[entry_idx]) != 0 { return unmerged }
         // Intent-to-add is not a staged object. Its placeholder oid is not read.
-        let intent = entry.extended & 0x2000 != 0
+        let intent = value.entries[entry_idx].extended & 0x2000 != 0
         var parent = 0
         if intent { dirs[0].invalidated = true } else { dirs[0].count += 1 }
         var component_start = 0
         var depth = 0
-        for i in 0..entry.path.len {
-            if entry.path[i] == 47 as byte {
+        let path_size = value.entries[entry_idx].path.len
+        for i in 0..path_size {
+            if value.entries[entry_idx].path[i] == 47 as byte {
                 var found = -1
                 if depth < open.len {
                     compares += 1
-                    if leads(dirs[open[depth]].path, entry.path, i) {
-                        found = open[depth]
+                    let d = open[depth]
+                    if leads_span(
+                        value.entries[dirs[d].first].path,
+                        dirs[d].path_len,
+                        value.entries[entry_idx].path,
+                        i,
+                    ) {
+                        found = d
                     } else {
                         while open.len > depth {
-                            let _ = (mut open).pop() else |_| { return invalid_index }
+                            let closed = (mut open).pop() else |_| { return invalid_index }
+                            dirs[closed].last = entry_idx
                         }
                     }
                 }
                 if found < 0 {
-                    let path = entry.path[0..i]
-                    let component = entry.path[component_start..i]
-                    let slot = dirs[parent].entries.len
-                    (mut dirs[parent].entries).push(object.TreeEntry {
-                        mode: 0o40000,
-                        name: owned_path(component),
-                        id: oid.Oid { algorithm: "sha1", bytes: List[byte]() },
-                    })
                     found = dirs.len
                     (mut open).push(found)
-                    (mut dirs).push(directory(path, component, parent, slot))
-                    // Cache children sort by component (cache_before), not by
-                    // the index's slash-aware position among full path strings.
-                    // Append in place. In index order, equal-width siblings
-                    // never shift; copying the prefix on every append moved
-                    // half a million positions for 1,000 root directories.
+                    (mut dirs).push(directory(entry_idx, i, component_start))
+                    (mut dirs[parent].order_children).push(found)
+                    // Cache children sort by component (cache_before_span), not
+                    // by the index's slash-aware position among full path
+                    // strings. Append in place; equal-width siblings never shift.
                     (mut dirs[parent].children).push(found)
                     moves += 1
                     var at = dirs[parent].children.len - 1
                     while at > 0 {
                         let previous = dirs[parent].children[at - 1]
-                        if !cache_before(component, dirs[previous].component) { break }
+                        if !cache_before_span(
+                            value.entries[entry_idx].path,
+                            component_start,
+                            i,
+                            value.entries[dirs[previous].first].path,
+                            dirs[previous].comp_start,
+                            dirs[previous].path_len,
+                        ) {
+                            break
+                        }
                         dirs[parent].children[at] = previous
                         moves += 1
                         at -= 1
@@ -398,43 +490,41 @@ fn build_trees_impl(
                 depth += 1
             }
         }
-        if intent { continue }
-        (mut dirs[parent].entries).push(object.TreeEntry {
-            mode: entry.stat[6],
-            name: entry.path[component_start..entry.path.len],
-            id: copy entry.id,
-        })
+        while open.len > depth {
+            let closed = (mut open).pop() else |_| { return invalid_index }
+            dirs[closed].last = entry_idx
+        }
     }
+    while open.len > 0 {
+        let closed = (mut open).pop() else |_| { return invalid_index }
+        dirs[closed].last = value.entries.len
+    }
+    dirs[0].last = value.entries.len
     var objects = List[TreeObject]()
     if keep_objects { (mut objects).reserve(dirs.len) }
     var at = dirs.len
     while at > 0 {
         at -= 1
-        let parent = dirs[at].parent
         if keep_objects {
             var data = List[byte]()
-            serialize_dir(dirs[at].entries, mut data)?
+            serialize_dir_span(value.entries, dirs, at, mut data)?
             let id = object.identify("tree", data)?
             dirs[at].id = copy id.bytes
-            push_tree_object(mut objects, dirs[at].path, copy id, take data)
-            if parent >= 0 && dirs[at].count > 0 {
-                dirs[parent].entries[dirs[at].slot].id = id
+            let dir_path = if dirs[at].path_len == 0 {
+                List[byte]()
+            } else {
+                owned_path(value.entries[dirs[at].first].path[0..dirs[at].path_len])
             }
+            push_tree_object(mut objects, dir_path, copy id, take data)
         } else {
             var id_bytes = List[byte]()
             region one_tree {
                 var data = List[byte]()
-                serialize_dir(dirs[at].entries, mut data)?
+                serialize_dir_span(value.entries, dirs, at, mut data)?
                 let id = object.identify("tree", data)?
                 id_bytes = copy id.bytes
             }
-            dirs[at].id = copy id_bytes
-            if parent >= 0 && dirs[at].count > 0 {
-                dirs[parent].entries[dirs[at].slot].id = oid.Oid {
-                    algorithm: "sha1",
-                    bytes: id_bytes,
-                }
-            }
+            dirs[at].id = id_bytes
         }
     }
     var cache = List[byte]()
@@ -442,19 +532,25 @@ fn build_trees_impl(
     var pending = List[int]()
     (mut pending).push(0)
     while pending.len > 0 {
-        let index = (mut pending).pop() else |_| { return invalid_index }
-        // Read only the cache fields, not a copy of all the tree entries.
-        append(
-            mut cache,
-            cache_record(
-                dirs[index].component,
-                if dirs[index].invalidated then -1 else dirs[index].count,
-                dirs[index].children.len,
-                dirs[index].id,
-            ),
-        )
-        var child = dirs[index].children.len
-        while child > 0 { child -= 1; (mut pending).push(dirs[index].children[child]) }
+        let idx = (mut pending).pop() else |_| { return invalid_index }
+        let p_len = dirs[idx].path_len
+        if p_len > 0 {
+            let f = dirs[idx].first
+            for j in dirs[idx].comp_start..p_len {
+                (mut cache).push(value.entries[f].path[j])
+            }
+        }
+        (mut cache).push(0 as byte)
+        let rec_count = if dirs[idx].invalidated then -1 else dirs[idx].count
+        push_decimal(mut cache, rec_count)
+        (mut cache).push(32 as byte)
+        push_decimal(mut cache, dirs[idx].children.len)
+        (mut cache).push(10 as byte)
+        if rec_count >= 0 {
+            for b in dirs[idx].id { (mut cache).push(b) }
+        }
+        var child = dirs[idx].children.len
+        while child > 0 { child -= 1; (mut pending).push(dirs[idx].children[child]) }
     }
     TreeAssembly { root: oid.from_bytes("sha1", dirs[0].id)?, objects: objects, cache: cache }
 }
