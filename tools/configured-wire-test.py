@@ -19,6 +19,35 @@ def accepted_review(record, name, fingerprints, case_input, outcomes):
                 and record.get('input') == case_input and record.get('outcomes') == outcomes)
 
 
+def review_mismatches(record, inputs, fingerprints, outcomes):
+    """Name changed review fields; exact bytes remain in the captures."""
+    if not record:
+        return ['no approved review for this tier']
+    if (record.get('name') != 'lease-delete-match' or not isinstance(record.get('input'), dict)
+            or not isinstance(record.get('input_sha256'), str) or not isinstance(record.get('outcomes'), list)
+            or len(record['outcomes']) != 2 or not all(isinstance(row, dict) for row in record['outcomes'])):
+        return ['approved review has an unexpected case, input or outcome shape']
+
+    def fields(expected, observed):
+        return ', '.join(key for key in sorted(expected.keys() | observed.keys())
+                         if key not in expected or key not in observed or expected[key] != observed[key])
+
+    messages = []
+    expected = record['input_sha256']
+    for label, case_input, observed, want, got in zip(('Git', 'den'), inputs, fingerprints,
+                                                      record['outcomes'], outcomes):
+        changes = fields(record['input'], case_input)
+        if expected != observed:
+            messages.append(f'{label} review input fingerprint changed: expected {expected}, observed {observed}; '
+                            f'fields: {changes or "none"}')
+        elif changes:
+            messages.append(f'{label} review input differs despite matching fingerprint; fields: {changes}')
+        changes = fields(want, got)
+        if changes:
+            messages.append(f'{label} review outcome changed; fields: {changes}')
+    return messages
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--tier', default='native')
@@ -180,7 +209,7 @@ def main():
     reviews = json.loads(review_path.read_text()).get('records', {}) if review_path.exists() else {}
     rows = []
     for name, argv in cases:
-        outcomes, fingerprints, selector_calls, selected_proofs = [], [], [], []
+        outcomes, fingerprints, inputs, selector_calls, selected_proofs = [], [], [], [], []
         for tool in (git, den):
             reset(source, original)
             reset(work, seed)
@@ -232,6 +261,7 @@ def main():
                 case_input['selected_service'] = dict(path=str(selected_program), mode=selected_program.stat().st_mode & 0o777, data=selected_program.read_bytes().hex())
             fingerprint = hashlib.sha256(json.dumps(case_input, sort_keys=True).encode()).hexdigest()
             fingerprints.append(fingerprint)
+            inputs.append(case_input)
             with daemon(name.endswith('-daemon')):
                 result = run([tool, *argv], work, check=False)
             calls = marker.read_bytes()
@@ -249,6 +279,9 @@ def main():
             passed = reviewed
             if reviewed:
                 print('REVIEW configured-lease-delete-match reason=wire-push-service-stderr', flush=True)
+            else:
+                for mismatch in review_mismatches(record, inputs, fingerprints, outcomes):
+                    print(f'configured-{name}: {mismatch}', flush=True)
         rows.append(dict(name=name, parity=equal, reviewed=reviewed, passed=passed,
                          input=case_input, input_sha256=fingerprints[0], outcomes=outcomes, selector_calls=selector_calls))
         if not passed:
