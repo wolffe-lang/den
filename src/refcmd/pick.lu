@@ -554,13 +554,18 @@ fn pick_commit(
     item: walk.Commit,
     allow: bool,
     direct: bool,
-    pass: worktree.ReplayPass,
+    take pass: worktree.ReplayPass,
 ) -> int ! commit.CommitErrors {
     var args = ["commit", "--no-edit", "--cleanup=strip", "-F", "{ctx.repo.gitdir}/MERGE_MSG"]
     if allow { (mut args).push("--allow-empty") }
     // The file is read again whatever this command knows. Holding the bytes just
     // installed, it is merged and its root is known; anything else is parsed.
-    let read = if pass.tree.len == 1 && index.file_holds(ctx.repo, 1000000000, pass.installed) {
+    let same_file = if pass.held.present {
+        index.file_holds(ctx.repo, 1000000000, pass.held.bytes)
+    } else {
+        index.file_holds(ctx.repo, 1000000000, pass.installed)
+    }
+    let read = if pass.tree.len == 1 && same_file {
         IndexRoot { unmerged: false, root: [copy pass.tree[0]] }
     } else {
         index_root_released(ctx)?
@@ -580,7 +585,7 @@ fn pick_commit(
         originally_empty = oid.equal(item.tree, walk.read(ctx.repo, item.parents[0])?.tree)
     }
     if !direct { return commit.run(args) }
-    commit.run_replay_checked(args, if originally_empty then "" else "cherry-pick", pass)
+    commit.run_replay_checked(args, if originally_empty then "" else "cherry-pick", take pass)
 }
 
 fn pick_one(
@@ -690,8 +695,8 @@ fn pick_replay(
     conflict_index(mut tx.value, plan.stages)?
     index.commit(mut tx)?
     if pass.count > 0 && plan.stages.len == 0 {
-        pass.installed = tx.written
-        tx.written = []
+        pass.held = index.held_after(mut tx)?
+        pass.has_installed = pass.held.present
         if pass.recorded { pass.tree = [copy assembled.root] }
         out.pass = pass
     }
@@ -837,7 +842,7 @@ fn pick_one_action(
             "{reflog} (pick)",
         )
     }
-    pick_commit(ctx, item, out.keep, true, out.pass)?
+    pick_commit(ctx, item, out.keep, true, take out.pass)?
 }
 
 fn pick_reset(ctx: worktree.Context, target: oid.Oid) -> () ! commit.CommitErrors {
@@ -1048,7 +1053,8 @@ fn pick_resume(ctx: worktree.Context, action: str) -> int ! commit.CommitErrors 
         if action == "--abort" { if persistent { sequence_remove(ctx)? }; return 0 }
     } else if stopped {
         let item = walk.read(ctx.repo, replay_target(ctx, "CHERRY_PICK_HEAD")?)?
-        let result = pick_commit(ctx, item, false, false, worktree.no_replay_pass())?
+        var empty_pass = worktree.no_replay_pass()
+        let result = pick_commit(ctx, item, false, false, take empty_pass)?
         if result != 0 { return result }
     }
     if persistent && steps.len > 0 { return pick_steps(ctx, steps[1..], options, true)? }

@@ -112,7 +112,7 @@ fn revert_command(args: List[str]) -> int ! commit.CommitErrors {
             "{ctx.repo.gitdir}/MERGE_MSG",
         ],
         "",
-        out.pass,
+        take out.pass,
     )
     if result != 0 { fs.remove("{ctx.repo.gitdir}/REVERT_HEAD") else |_| {} }
     result
@@ -214,8 +214,8 @@ fn revert_replay(
     conflict_index(mut tx.value, plan.stages)?
     index.commit(mut tx)?
     if pass.count > 0 && plan.stages.len == 0 {
-        pass.installed = tx.written
-        tx.written = []
+        pass.held = index.held_after(mut tx)?
+        pass.has_installed = pass.held.present
         out.pass = pass
     }
     var message = "Revert \"{subject}\"\n\nThis reverts commit {oid.hex(target)?}.\n"

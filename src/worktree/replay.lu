@@ -17,8 +17,18 @@ pub struct ReplayPass {
     written: List[int],
     changed: List[int],
     installed: List[byte],
+    held: index.Held,
+    has_installed: bool,
     recorded: bool,
     tree: List[oid.Oid],
+}
+
+fn empty_held() -> index.Held {
+    index.Held {
+        value: index.Index { version: 2, entries: [], extensions: [] },
+        present: false,
+        bytes: [],
+    }
 }
 
 /// No checked pass: the caller must use the full walk.
@@ -30,6 +40,8 @@ pub fn no_replay_pass() -> ReplayPass {
         written: [],
         changed: [],
         installed: [],
+        held: empty_held(),
+        has_installed: false,
         recorded: false,
         tree: [],
     }
@@ -95,6 +107,8 @@ pub fn replay_pass(ctx: Context, value: index.Index, expected: Head, proven: boo
         written: written,
         changed: [],
         installed: [],
+        held: empty_held(),
+        has_installed: false,
         recorded: true,
         tree: [],
     }
@@ -208,7 +222,7 @@ pub fn replay_safe(
 pub fn replay_current(ctx: Context, value: index.Index, pass: ReplayPass) -> bool ! WorkErrors {
     if pass.count == 0 ||
         pass.count != value.entries.len ||
-        pass.installed.len == 0 ||
+        pass.installed.len == 0 && !pass.has_installed ||
         !replay_policy(ctx)? ||
         !replay_head(ctx, pass)? {
         return false

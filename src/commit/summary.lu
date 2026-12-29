@@ -1,6 +1,7 @@
 // Summary counts come from difftext's linear-space count of a minimal script,
 // as a stat's do. Shared rename pairing is independent of summary counting.
 use difftext
+use index
 use object
 use oid
 use rename
@@ -278,15 +279,14 @@ pub fn change_rows(
 
 // Resolve once per changed blob, sharing parsed directory rules and the
 // attribute reader across the summary. Detail-only rows never read policies.
-fn summary_diff_policies(
+fn summary_diff_policies_with(
     ctx: worktree.Context,
     before: List[worktree.FlatEntry],
     after: List[worktree.FlatEntry],
     edits: List[Change],
+    value: index.Index,
 ) -> List[str] ! CommitErrors {
     var out = List[str]()
-    if edits.len == 0 { return out }
-    let value = worktree.read_index(ctx)?
     var cache = worktree.attribute_cache(ctx)?
     for change in edits {
         let same = change.old_at >= 0 &&
@@ -307,6 +307,20 @@ fn summary_diff_policies(
         (mut out).push(driver)
     }
     out
+}
+
+fn summary_diff_policies(
+    ctx: worktree.Context,
+    before: List[worktree.FlatEntry],
+    after: List[worktree.FlatEntry],
+    edits: List[Change],
+    held_index: index.Index,
+    has_index: bool,
+) -> List[str] ! CommitErrors {
+    if edits.len == 0 { return List[str]() }
+    if has_index { return summary_diff_policies_with(ctx, before, after, edits, held_index)? }
+    let value = worktree.read_index(ctx)?
+    summary_diff_policies_with(ctx, before, after, edits, value)?
 }
 
 // The command can emit a large summary after publication using already
@@ -387,6 +401,19 @@ fn summary_with(
     counts: bool,
     mut pending: DetailPlan,
 ) -> List[byte] ! CommitErrors {
+    let empty = index.Index { version: 2, entries: [], extensions: [] }
+    summary_with_index(ctx, before, after, counts, mut pending, empty, false)?
+}
+
+fn summary_with_index(
+    ctx: worktree.Context,
+    before: List[worktree.FlatEntry],
+    after: List[worktree.FlatEntry],
+    counts: bool,
+    mut pending: DetailPlan,
+    held_index: index.Index,
+    has_index: bool,
+) -> List[byte] ! CommitErrors {
     let edits = changes(ctx, before, after, counts)?
     if edits.len == 0 { return List[byte]() }
     let stream = pending.stream && edits.len > 2000
@@ -396,7 +423,7 @@ fn summary_with(
     var detail = List[byte]()
     let quote = worktree.config_bool(ctx, "core.quotepath", true)?
     let policies = if counts {
-        summary_diff_policies(ctx, before, after, edits)?
+        summary_diff_policies(ctx, before, after, edits, held_index, has_index)?
     } else {
         List[str]()
     }
