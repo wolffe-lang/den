@@ -647,9 +647,14 @@ fn validate_cache_spans_counted(value: Index, mut parses: int) -> () ! IndexErro
 fn in_child(path: List[byte], prefix_len: int, data: List[byte], cs: int, ce: int) -> bool {
     let clen = ce - cs
     let slash = prefix_len + clen
-    if path.len <= slash || path[slash] != 47 as byte { return false }
-    for i in 0..clen {
-        if path[prefix_len + i] != data[cs + i] { return false }
+    if slash >= path.len { return false }
+    if path[slash] != 47 as byte { return false }
+    if ce > data.len { return false }
+    var p = prefix_len, q = cs
+    while q < ce {
+        if path[p] != data[q] { return false }
+        p += 1
+        q += 1
     }
     true
 }
@@ -702,30 +707,35 @@ fn first_child_bound(
 
 // Check each nonnegative TREE record's span in table against value.entries
 // without allocating path strings or binary-searching ordered siblings.
+// special_known is 0/1 when entries are already proven ordered and has_special
+// is known; -1 rescans value.entries as needed.
 fn check_table_spans(
     value: Index,
     data: List[byte],
     table: CacheTable,
     known_ordered: bool,
+    special_known: int,
 ) -> () ! IndexErrors {
     let n = value.entries.len
     var ordered = true
-    var has_special = false
-    if known_ordered {
-        for i in 0..n {
-            if value.entries[i].flags & 0x3000 != 0 || value.entries[i].extended & 0x2000 != 0 {
-                has_special = true
-                break
+    var has_special = special_known == 1
+    if special_known < 0 {
+        if known_ordered {
+            for i in 0..n {
+                if value.entries[i].flags & 0x3000 != 0 || value.entries[i].extended & 0x2000 != 0 {
+                    has_special = true
+                    break
+                }
             }
-        }
-    } else {
-        for i in 0..n {
-            if i > 0 && byte_compare(value.entries[i - 1].path, value.entries[i].path) > 0 {
-                ordered = false
-                break
-            }
-            if value.entries[i].flags & 0x3000 != 0 || value.entries[i].extended & 0x2000 != 0 {
-                has_special = true
+        } else {
+            for i in 0..n {
+                if i > 0 && byte_compare(value.entries[i - 1].path, value.entries[i].path) > 0 {
+                    ordered = false
+                    break
+                }
+                if value.entries[i].flags & 0x3000 != 0 || value.entries[i].extended & 0x2000 != 0 {
+                    has_special = true
+                }
             }
         }
     }
@@ -956,12 +966,13 @@ fn raise_checked(extensions: List[Extension], failed: int, at: int) -> () ! Inde
     }
 }
 
-/// The checks of an index read (index.parse) or write (index.serialize), the
-/// cache tree parsed once (den#193): every extension in turn, then, with
-/// ENTRIES, the entries, then each cache-tree record's span, in the order they
-/// ran as three checks. The parse lives in a region: its records are freed when
-/// the check ends, and a failure inside is raised once the region is gone.
-fn check_index_counted(value: Index, entries: bool, mut parses: int) -> () ! IndexErrors {
+fn check_index_inner(
+    value: Index,
+    entries: bool,
+    known_ordered: bool,
+    special_known: int,
+    mut parses: int,
+) -> () ! IndexErrors {
     var failed = 0, at = -1
     region tree_check {
         let checked = check_extensions_light(value.extensions, mut parses)
@@ -975,7 +986,8 @@ fn check_index_counted(value: Index, entries: bool, mut parses: int) -> () ! Ind
                 value,
                 value.extensions[checked.tree_at].data,
                 checked.table,
-                entries,
+                known_ordered,
+                special_known,
             ) else |_| { failed = 1 }
         }
     }
@@ -984,6 +996,19 @@ fn check_index_counted(value: Index, entries: bool, mut parses: int) -> () ! Ind
         return invalid_index
     }
     raise_checked(value.extensions, failed, at)?
+}
+
+fn check_index_parsed(value: Index, has_special: bool, mut parses: int) -> () ! IndexErrors {
+    check_index_inner(value, false, true, if has_special then 1 else 0, mut parses)?
+}
+
+/// The checks of an index read (index.parse) or write (index.serialize), the
+/// cache tree parsed once (den#193): every extension in turn, then, with
+/// ENTRIES, the entries, then each cache-tree record's span, in the order they
+/// ran as three checks. The parse lives in a region: its records are freed when
+/// the check ends, and a failure inside is raised once the region is gone.
+fn check_index_counted(value: Index, entries: bool, mut parses: int) -> () ! IndexErrors {
+    check_index_inner(value, entries, entries, -1, mut parses)?
 }
 
 /// The first position in entries (in path order) whose path is at or after key.
