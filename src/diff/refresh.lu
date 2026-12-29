@@ -158,7 +158,7 @@ fn refresh_known(
                 if stat_differs(fresh, prior) {
                     // A selected stat-only path triggers update-index --refresh for
                     // all unchanged entries, not only the selected pathspec subset.
-                    if selected(prior.path, specs)? { triggered = true }
+                    if selected(prior.path, prior.stat[6], specs)? { triggered = true }
                     tx.value.entries[at] = copy fresh
                 }
             }
@@ -185,7 +185,7 @@ fn stat_only_names(
         if index.stage(prior) != 0 ||
             prior.flags & 0x8000 != 0 ||
             prior.extended & 0x6000 != 0 ||
-            !selected(prior.path, specs)? {
+            !selected(prior.path, prior.stat[6], specs)? {
             continue
         }
         var present = false

@@ -205,7 +205,9 @@ fn ls_files(args: List[str]) -> int ! Errors {
             return Unsupported("ls-files path {path}")
         }
         let full = if path == "." then copy ctx.prefix else "{ctx.prefix}{path}"
-        (mut patterns).push(unslash(full))
+        // A slash at the end asks for a directory: nothing where it is a file.
+        let bare = unslash(full)
+        (mut patterns).push(if bare != "" && full.ends_with("/") then "{bare}/" else bare)
     }
     let high = worktree.config_bool(ctx, "core.quotepath", true) else |_| { return invalid }
     for entry in value.entries {
@@ -213,7 +215,10 @@ fn ls_files(args: List[str]) -> int ! Errors {
         if !path.starts_with(ctx.prefix) { continue }
         if patterns.len > 0 {
             var hit = false
-            for pattern in patterns { if pattern == "" || matches(path, pattern) { hit = true } }
+            let named = if entry.stat[6] == 0o160000 then "{path}/" else copy path
+            for pattern in patterns {
+                if pattern == "" || matches(path, pattern) || named == pattern { hit = true }
+            }
             if !hit { continue }
         }
         let name = quoted(path[ctx.prefix.len..], high, nul)?

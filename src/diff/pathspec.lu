@@ -235,6 +235,12 @@ fn pathspecs(ctx: worktree.Context, words: List[str]) -> List[Spec] ! worktree.W
             if i > 0 { (mut pattern).push(47 as byte) }
             add(mut pattern, pieces[i].bytes())
         }
+        // The last part is a directory where the word says so.
+        let last = raw.split("/")
+        let end = last[last.len - 1]
+        if pieces.len > 0 && (end == "" || end == "." || end == "..") {
+            (mut pattern).push(47 as byte)
+        }
         (mut out).push(Spec {
             pattern: folded(pattern, icase),
             literal: literal,
@@ -270,7 +276,13 @@ fn plain_paths(specs: List[Spec]) -> List[List[byte]] {
 
 // One spec against one path. The match table is dropped with its region: an
 // index's every path is asked.
-fn matches(value: List[byte], spec: Spec) -> bool ! worktree.WorkErrors {
+fn matches(value: List[byte], mode: int, spec: Spec) -> bool ! worktree.WorkErrors {
+    // A submodule's one entry is its directory: a slash after its name fits.
+    if mode == 0o160000 && value.len + 1 == spec.pattern.len {
+        var directory = folded(value, spec.icase)
+        (mut directory).push(47 as byte)
+        if compare(directory, spec.pattern) == 0 { return true }
+    }
     if !spec.icase && under(value, spec.pattern) { return true }
     if !spec.icase && (spec.literal || !special(spec.pattern)) { return false }
     var found = false, failed = false
@@ -289,21 +301,21 @@ fn matches(value: List[byte], spec: Spec) -> bool ! worktree.WorkErrors {
     found
 }
 
-fn selected(value: List[byte], specs: List[Spec]) -> bool ! worktree.WorkErrors {
+fn selected(value: List[byte], mode: int, specs: List[Spec]) -> bool ! worktree.WorkErrors {
     var included = specs.len == 0
     var positive = false
     for spec in specs { if !spec.exclude { positive = true } }
     if !positive { included = true }
     for spec in specs {
         if spec.exclude { continue }
-        if matches(value, spec)? {
+        if matches(value, mode, spec)? {
             included = true
         }
     }
     if !included { return false }
     for spec in specs {
         if !spec.exclude { continue }
-        if matches(value, spec)? {
+        if matches(value, mode, spec)? {
             return false
         }
     }
