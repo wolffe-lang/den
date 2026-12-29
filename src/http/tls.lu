@@ -156,7 +156,9 @@ fn fill_secure(mut c: Connection) -> int {
             } else if wire[0] as int != 20 {
                 code = 4
             }
-            c.tls[0] = copy tls
+            // Only the count: a copy of the whole client would stay with the
+            // connection for every record.
+            c.tls[0].read_seq = tls.read_seq
         }
         if code == -1 {
             let now = time.monotonic_ns()
