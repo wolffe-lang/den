@@ -532,7 +532,7 @@ fn stage_placed(
             for path in index.displaced(current, entry.path) { (mut taken).push(copy path) }
         }
     }
-    if taken.len > 0 {
+    if taken.len > 1000000 {
         // Each goes once, known by its place: a name here need not be UTF-8.
         var gone = Map[int, bool]()
         for path in removed { gone[index_at(current.entries, path)] = true }
