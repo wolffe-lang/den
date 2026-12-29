@@ -7,7 +7,9 @@ from pathlib import Path
 import runpy
 
 root = Path(__file__).resolve().parent.parent
-accept = runpy.run_path(str(root / 'tools/configured-wire-test.py'))['accepted_review']
+review_code = runpy.run_path(str(root / 'tools/configured-wire-test.py'))
+accept = review_code['accepted_review']
+mismatches = review_code['review_mismatches']
 reviews = json.loads((root / 'tests/review/vc16-push-service-stderr.json').read_text())
 assert reviews['schema'] == 1 and set(reviews['records']) == {'native', 'release'}
 
@@ -45,4 +47,12 @@ for tier, record in reviews['records'].items():
     extra = copy.deepcopy(record['outcomes'])
     extra[0]['unexpected'] = 'new output/state field'
     assert not accept(record, name, [fingerprint, fingerprint], record['input'], extra)
+    assert mismatches(record, [record['input']] * 2, [fingerprint] * 2, record['outcomes']) == []
+    changed_config = dict(record['input'], global_config=record['input']['global_config'] + b'# changed\n'.hex())
+    changed_hash = hashlib.sha256(json.dumps(changed_config, sort_keys=True).encode()).hexdigest()
+    messages = mismatches(record, [record['input'], changed_config], [fingerprint, changed_hash], record['outcomes'])
+    assert messages == [f'den review input fingerprint changed: expected {fingerprint}, observed {changed_hash}; fields: global_config']
+    changed_result = [dict(record['outcomes'][0], exit=0), record['outcomes'][1]]
+    assert mismatches(record, [record['input']] * 2, [fingerprint] * 2, changed_result) == ['Git review outcome changed; fields: exit']
 print(f'review binding: {count} individual input/output/status/state mutations refused; both exact records accepted')
+print('review diagnostics: config changes name the field and both fingerprints; outcome changes name the differing field')
