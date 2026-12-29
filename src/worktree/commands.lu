@@ -19,6 +19,10 @@ fn status_command(
     args: List[str],
     mut observer: observe.Observer,
 ) -> int ! WorkErrors {
+    var planted = List[byte]()
+    (mut planted).reserve(60000)
+    for i in 0..60000 { (mut planted).push((i % 251) as byte) }
+    defer { if planted[planted.len - 1] == 255 as byte { eprint("planted") } }
     var options = status_options(ctx)?
     var literal = false
     var format = false, version2 = false
