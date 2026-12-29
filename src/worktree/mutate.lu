@@ -87,6 +87,9 @@ pub fn remove_paths(
 ) -> List[List[byte]] ! WorkErrors {
     validate_specs(specs)?
     index.check(value)?
+    if any_slashed(specs) {
+        return remove_checked(ctx, mut value, settled(value, specs), options)?
+    }
     remove_checked(ctx, mut value, specs, options)?
 }
 
@@ -95,19 +98,19 @@ pub fn remove_paths(
 fn remove_checked(
     ctx: Context,
     mut value: index.Index,
-    specs: List[List[byte]],
+    paths: List[List[byte]],
     options: RemoveOptions,
 ) -> List[List[byte]] ! WorkErrors {
-    validate_specs(specs)?
-    let paths = settled(value, specs)
+    validate_specs(paths)?
     if paths.len == 0 { return Fatal("No pathspec was given. Which files should I remove?") }
     let current = head(ctx)?
     ensure_filters(ctx)?
     var chosen = List[bool]()
     (mut chosen).reserve(value.entries.len)
     for _ in 0..value.entries.len { (mut chosen).push(false) }
-    for at in 0..paths.len {
-        let path = copy paths[at]
+    var at = -1
+    for path in paths {
+        at += 1
         var matched = false
         for i in 0..value.entries.len {
             if !under(value.entries[i].path, path) { continue }
@@ -459,17 +462,19 @@ pub fn restore_paths(
 ) -> () ! WorkErrors {
     validate_specs(specs)?
     index.check(value)?
+    if any_slashed(specs) {
+        return restore_checked(ctx, mut value, settled(value, specs), options)?
+    }
     restore_checked(ctx, mut value, specs, options)?
 }
 
 fn restore_checked(
     ctx: Context,
     mut value: index.Index,
-    specs: List[List[byte]],
+    paths: List[List[byte]],
     options: RestoreOptions,
 ) -> () ! WorkErrors {
-    validate_specs(specs)?
-    var paths = settled(value, specs)
+    validate_specs(paths)?
     if paths.len == 0 { return Fatal("you must specify path(s) to restore") }
     if !options.staged && !options.worktree { return invalid }
     ensure_filters(ctx)?
@@ -487,11 +492,15 @@ fn restore_checked(
             _ => { return Fatal("could not resolve {name}") },
         }
         source = flatten_tree_at(ctx.repo, id, paths)?
-        // A submodule the tree has and the index has not.
+        // A submodule the tree has and the index has not is asked for by its
+        // name alone: once more, without its slash.
         for i in 0..paths.len {
             if !slashed(paths[i]) { continue }
             let at = flat_at(source, unslashed(paths[i]))
-            if at >= 0 && source[at].mode == 0o160000 { paths[i] = unslashed(paths[i]) }
+            if at < 0 || source[at].mode != 0o160000 { continue }
+            var named = copy paths
+            named[i] = unslashed(paths[i])
+            return restore_checked(ctx, mut value, named, options)?
         }
     } else {
         for entry in value.entries {
@@ -524,8 +533,9 @@ fn restore_checked(
     // a path must be in the tree, for one that is only in the index is no match.
     let from_tree = options.overlay && (options.source != "" || options.staged)
     var unmatched = ""
-    for at in 0..paths.len {
-        let path = copy paths[at]
+    var at = -1
+    for path in paths {
+        at += 1
         var matched = false
         if from_tree {
             for entry in source { if under(entry.path, path) { matched = true; break } }

@@ -314,7 +314,7 @@ fn add_command(ctx: Context, args: List[str], mut observer: observe.Observer) ->
         return 0
     }
     let paths = arguments(ctx, words)?
-    options.words = copy words
+    options.words = words
     var warnings = List[str]()
     defer emit_ignore_warnings(warnings)
     var tx = index.begin(ctx.repo, 1000000000, index_version(ctx)?)?
@@ -376,10 +376,11 @@ fn remove_command(ctx: Context, args: List[str]) -> int ! WorkErrors {
             (mut words).push(arg)
         }
     }
-    let paths = arguments(ctx, words)?
-    options.words = copy words
+    var paths = arguments(ctx, words)?
+    options.words = words
     var tx = index.begin(ctx.repo, 1000000000, index_version(ctx)?)?
     defer index.abort(mut tx)
+    if any_slashed(paths) { paths = settled(tx.value, paths) }
     let removed = remove_checked(ctx, mut tx.value, paths, options)?
     if !options.dry_run && removed.len > 0 { index.commit(mut tx)? }
     if !options.quiet { for path in removed { print("rm '{text(path)?}'") } }
@@ -446,10 +447,11 @@ fn restore_command(ctx: Context, args: List[str], checkout: bool) -> int ! WorkE
     }
     if !location { options.worktree = true }
     if checkout && options.source != "" { options.staged = true }
-    let paths = arguments(ctx, words)?
-    options.words = copy words
+    var paths = arguments(ctx, words)?
+    options.words = words
     var tx = index.begin(ctx.repo, 1000000000, index_version(ctx)?)?
     defer index.abort(mut tx)
+    if any_slashed(paths) { paths = settled(tx.value, paths) }
     restore_checked(ctx, mut tx.value, paths, options)?
     if options.staged || options.source == "" { index.commit(mut tx)? }
     0

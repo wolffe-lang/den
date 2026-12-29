@@ -162,15 +162,21 @@ fn unslashed(path: List[byte]) -> List[byte] {
     if slashed(path) then owned_bytes(path[0..path.len - 1]) else owned_bytes(path)
 }
 
+/// Whether any of paths ends in a slash. Where none does they are used as they
+/// are: a command may be given many thousands.
+fn any_slashed(paths: List[List[byte]]) -> bool {
+    for path in paths { if slashed(path) { return true } }
+    false
+}
+
 /// paths with the slash dropped from each that names a submodule of value: one
 /// entry stands for the submodule's directory.
 fn settled(value: index.Index, paths: List[List[byte]]) -> List[List[byte]] {
-    var out = List[List[byte]]()
-    for path in paths {
-        let bare = unslashed(path)
-        (mut out).push(
-            if slashed(path) && gitlink_at(value, bare) >= 0 then bare else owned_bytes(path),
-        )
+    var out = copy paths
+    for i in 0..out.len {
+        if slashed(out[i]) && gitlink_at(value, unslashed(out[i])) >= 0 {
+            out[i] = unslashed(out[i])
+        }
     }
     out
 }

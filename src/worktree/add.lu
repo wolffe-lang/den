@@ -231,16 +231,61 @@ pub fn stage_paths_observed(
 ) -> List[List[byte]] ! WorkErrors {
     validate_specs(specs)?
     let _ = index.serialize(value)?
-    var paths = settled(value, specs)
+    if any_slashed(specs) {
+        return stage_placed(
+            ctx,
+            mut value,
+            placed(ctx, value, specs)?,
+            options,
+            mut warnings,
+            mut observer,
+        )?
+    }
+    stage_placed(ctx, mut value, specs, options, mut warnings, mut observer)?
+}
+
+/// specs for add: a submodule, and a directory that is there, are asked for by
+/// name alone, unless the index still has a file of that name. Any other slash
+/// stays, and matches nothing but what is below it.
+fn placed(
+    ctx: Context,
+    value: index.Index,
+    specs: List[List[byte]],
+) -> List[List[byte]] ! WorkErrors {
+    var out = settled(value, specs)
+    for i in 0..out.len {
+        if !slashed(out[i]) { continue }
+        let bare = unslashed(out[i])
+        if index_at(value.entries, bare) < 0 && directory_there(ctx, bare)? { out[i] = bare }
+    }
+    out
+}
+
+fn stage_placed(
+    ctx: Context,
+    mut value: index.Index,
+    paths: List[List[byte]],
+    options: AddOptions,
+    mut warnings: List[str],
+    mut observer: observe.Observer,
+) -> List[List[byte]] ! WorkErrors {
+    // What each path is on disk: -1 nothing, else lstat's kind.
     var kinds = List[int]()
+    (mut kinds).reserve(paths.len)
     for i in 0..paths.len {
-        let info = named_record(ctx, paths[i], asked(options.words, specs, i)?)?
-        (mut kinds).push(if info.len == 0 then -1 else info[0])
-        // A directory that is there is asked for by its name, unless the index
-        // still has a file of that name.
-        if slashed(paths[i]) && info.len > 0 && index_at(value.entries, unslashed(paths[i])) < 0 {
-            paths[i] = unslashed(paths[i])
+        // What a path costs to look up is freed with it. A refusal is raised
+        // again outside, where its message can leave.
+        var kind = -1, failed = false
+        region looking {
+            let word = asked(options.words, paths, i) else |_| { failed = true; "" }
+            let info = named_record(ctx, paths[i], word) else |_| {
+                failed = true
+                List[int]()
+            }
+            if info.len > 0 { kind = info[0] }
         }
+        if failed { let _ = named_record(ctx, paths[i], asked(options.words, paths, i)?)? }
+        (mut kinds).push(kind)
     }
     // A path inside a submodule belongs to the submodule's own index (den#77
     // work rows).
@@ -284,8 +329,8 @@ pub fn stage_paths_observed(
     var ignored = List[List[byte]]()
     if !options.force && !options.update {
         for at in 0..paths.len {
+            if paths[at].len == 0 || kinds[at] != 1 { continue }
             let path = unslashed(paths[at])
-            if path.len == 0 || kinds[at] != 1 { continue }
             var tracked = false
             for entry in current.entries { if under(entry.path, path) { tracked = true; break } }
             if tracked { continue }
@@ -335,13 +380,14 @@ pub fn stage_paths_observed(
             (mut candidates).push(copy file.path)
         }
     }
-    for at in 0..paths.len {
-        let path = copy paths[at]
+    var at = -1
+    for path in paths {
+        at += 1
         var matched = false
         for candidate in candidates { if under(candidate, path) { matched = true; break } }
         for entry in current.entries { if under(entry.path, path) { matched = true; break } }
         if !matched && (options.update || kinds[at] < 0) {
-            return Pathspec(asked(options.words, specs, at)?)
+            return Pathspec(asked(options.words, paths, at)?)
         }
     }
     if ignored.len > 0 {
