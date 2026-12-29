@@ -31,6 +31,9 @@ for tier in native release; do
     # (tools/zone-test.py, den#84).
     tools/env python3 -I tools/zone-test.py --tier "$tier"
 done
+tools/env python3 -I tools/replay-commit-parse-test.py --wolf "$WOLF"
+tools/env python3 -I tools/replay-commit-diff-test.py --wolf "$WOLF"
+tools/env python3 -I tools/replay-commit-write-test.py --wolf "$WOLF"
 if [ "$(uname -s)" = Linux ]; then
     tools/env python3 -I tools/summary-paths.py
     tools/env python3 -I tools/commit-summary-memory.py
