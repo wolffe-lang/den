@@ -885,8 +885,8 @@ pub fn move_paths(ctx: Context, mut value: index.Index, plans: List[MovePlan]) -
     // plan's source (plan_moves). They keep their places until the index is
     // rebuilt, once, after the last rename.
     var changes = index.replacements(value)?
-    // Entries whose place a moved one takes, each removed once.
-    var displaced = Map[str, bool]()
+    // Places of the entries whose own a moved one takes, each removed once.
+    var displaced = Map[int, bool]()
     for plan in plans {
         safe_parents(ctx, plan.source, false)?
         safe_parents(ctx, plan.destination, false)?
@@ -912,9 +912,9 @@ pub fn move_paths(ctx: Context, mut value: index.Index, plans: List[MovePlan]) -
             var taken = List[List[byte]]()
             region looking { taken = copy index.displaced(value, moved.path) }
             for path in taken {
-                let name = text(path)?
-                if displaced[name] else false { continue }
-                displaced[name] = true
+                let place = index_at(value.entries, path)
+                if displaced[place] else false { continue }
+                displaced[place] = true
                 index.omit(mut changes, value, path)?
             }
             index.put_replacement(mut changes, mut value, moved)?

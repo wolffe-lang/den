@@ -533,12 +533,13 @@ fn stage_placed(
         }
     }
     if taken.len > 0 {
-        var gone = Map[str, bool]()
-        for path in removed { gone[text(path)?] = true }
+        // Each goes once, known by its place: a name here need not be UTF-8.
+        var gone = Map[int, bool]()
+        for path in removed { gone[index_at(current.entries, path)] = true }
         for path in taken {
-            let name = text(path)?
-            if gone[name] else false { continue }
-            gone[name] = true
+            let at = index_at(current.entries, path)
+            if gone[at] else false { continue }
+            gone[at] = true
             (mut removed).push(copy path)
         }
     }
