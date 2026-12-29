@@ -372,12 +372,37 @@ fn receive(mut c: Connection, cap: int) -> Response ! Errors {
     }
 }
 
+/// What a request sends after the body it holds in memory: size bytes of the
+/// file at path, read as they go out. No bytes at all when size is 0.
+pub struct Tail { path: str, size: int }
+
+fn no_tail() -> Tail { Tail { path: "", size: 0 } }
+
+// The file in windows of 64 KiB, each in memory of its own.
+fn send_tail(mut c: Connection, tail: Tail) -> () ! Errors {
+    let fd = fs_open(tail.path) else |_| { return Unsupported("HTTP request file") }
+    defer fs_close(fd) else |_| {}
+    var pos = 0
+    while pos < tail.size {
+        region window {
+            let want = if tail.size - pos > 65536 then 65536 else tail.size - pos
+            let bytes = fs_read_at(fd, pos, want) else |_| {
+                return Unsupported("HTTP request file")
+            }
+            if bytes.len == 0 { return Unsupported("HTTP request file") }
+            write_bytes(mut c, bytes)?
+            pos += bytes.len
+        }
+    }
+}
+
 fn send_request(
     mut c: Connection,
     method: str,
     target: str,
     service: str,
     body: List[byte],
+    tail: Tail,
 ) -> () ! Errors {
     if method != "GET" && method != "POST" { return invalid }
     if body.len > 140000000 || target.len > 8192 { return limit }
@@ -392,7 +417,7 @@ fn send_request(
     var text = "{method} {target} HTTP/1.1\r\nHost: {c.endpoint.authority}\r\nAccept-Encoding: identity\r\n"
     if service == "git-upload-pack" { text = "{text}Git-Protocol: version=2\r\n" }
     if method == "POST" {
-        text = "{text}Content-Type: application/x-{service}-request\r\nAccept: application/x-{service}-result\r\nContent-Length: {body.len}\r\n"
+        text = "{text}Content-Type: application/x-{service}-request\r\nAccept: application/x-{service}-result\r\nContent-Length: {body.len + tail.size}\r\n"
     } else {
         text = "{text}Accept: */*\r\n"
     }
@@ -400,21 +425,38 @@ fn send_request(
     text = "{text}\r\n"
     write_bytes(mut c, text.bytes())?
     if body.len != 0 { write_bytes(mut c, body)? }
+    if tail.size != 0 { send_tail(mut c, tail)? }
+}
+
+// The four bytes that end an empty push. Git sends them alone before a large
+// one, so that a server can ask who calls before the pack is on its way. They
+// change nothing there.
+fn is_probe(body: List[byte], tail: Tail) -> bool {
+    tail.size == 0 && body.len == 4 && (str_from_utf8(body) else "") == "0000"
 }
 
 // Send a request and wait for the first byte of its answer. A server may close
 // an idle connection at any time, also just as the next request leaves. So
 // when a connection that has carried an answer before ends with not one byte
 // of this one, den connects once more and asks again. That is safe only for a
-// request that changes nothing: a read of git-upload-pack. A push is never
-// sent twice, and a new connection that ends the same way is an answer.
-fn ask(mut c: Connection, method: str, target: str, service: str, body: List[byte]) -> () ! Errors {
+// request that changes nothing: a read of git-upload-pack, or the probe before a
+// large push. A push is never sent twice, and a new connection that ends the
+// same way is an answer. A server may answer before it has read a whole file,
+// to refuse it, and close: then the answer is there, and ask returns false.
+fn ask(
+    mut c: Connection,
+    method: str,
+    target: str,
+    service: str,
+    body: List[byte],
+    tail: Tail,
+) -> bool ! Errors {
     if c.fd < 0 { dial(mut c)? }
-    let again = c.used && service == "git-upload-pack"
+    let again = c.used && (service == "git-upload-pack" || is_probe(body, tail))
     // What ended the connection: 0 nothing did, 1 its close, 2 a failed read or
     // write, 3 one that TLS names in text.
     var ended = 0, text = ""
-    send_request(mut c, method, target, service, body) else |e| match e {
+    send_request(mut c, method, target, service, body, tail) else |e| match e {
         io => { ended = 2 },
         Unsupported(message) => {
             if !message.starts_with("TLS ") { return Unsupported(message) }
@@ -438,14 +480,17 @@ fn ask(mut c: Connection, method: str, target: str, service: str, body: List[byt
             limit => { return limit },
             truncated => { return truncated },
         }
-        if begun { return }
+        if begun { return true }
         if ended == 0 { ended = 1 }
+    } else if tail.size != 0 {
+        let begun = refill(mut c) else |_| { false }
+        if begun { return false }
     }
     if again && !c.partial {
         close(mut c)
         dial(mut c)?
-        send_request(mut c, method, target, service, body)?
-        return
+        send_request(mut c, method, target, service, body, tail)?
+        return true
     }
     if ended == 1 { return truncated }
     if ended == 2 { return io }
@@ -463,17 +508,41 @@ pub fn request_capped(
     body: List[byte],
     cap: int,
 ) -> Response ! Errors {
+    request_file(mut c, method, target, service, body, no_tail(), cap)?
+}
+
+// The answer to a request: one that came before the whole request was sent can
+// only refuse it, and the connection is of no more use.
+fn answered(mut c: Connection, whole: bool, cap: int) -> Response ! Errors {
+    let response = receive(mut c, cap)?
+    if !whole {
+        close(mut c)
+        if response.status < 400 { return io }
+    }
+    response
+}
+
+/// request_capped with a body that goes on in a file, of any size.
+pub fn request_file(
+    mut c: Connection,
+    method: str,
+    target: str,
+    service: str,
+    body: List[byte],
+    tail: Tail,
+    cap: int,
+) -> Response ! Errors {
     if cap < 0 || cap > 140000000 { return limit }
     var complete = false
     defer { if !complete { close(mut c) } }
-    ask(mut c, method, target, service, body)?
-    var response = receive(mut c, cap)?
+    var whole = ask(mut c, method, target, service, body, tail)?
+    var response = answered(mut c, whole, cap)?
     if response.status == 401 && c.authorization == "" {
         if !c.credentials_allowed { return Unsupported("HTTP cross-origin authentication refused") }
         if !response.basic { return Unsupported("HTTP authentication scheme") }
         c.authorization = credentials()?
-        ask(mut c, method, target, service, body)?
-        response = receive(mut c, cap)?
+        whole = ask(mut c, method, target, service, body, tail)?
+        response = answered(mut c, whole, cap)?
     }
     complete = true
     response
@@ -611,7 +680,7 @@ pub fn request_streamed(
 ) -> Streamed ! Errors {
     var complete = false
     defer { if !complete { close(mut c) } }
-    ask(mut c, method, target, service, body)?
+    let _ = ask(mut c, method, target, service, body, no_tail())?
     var h = stream_head(mut c)?
     if h.status == 401 && c.authorization == "" {
         if !c.credentials_allowed { return Unsupported("HTTP cross-origin authentication refused") }
@@ -619,7 +688,7 @@ pub fn request_streamed(
         drain(mut c, 1048576)?
         body_end(mut c)?
         c.authorization = credentials()?
-        ask(mut c, method, target, service, body)?
+        let _ = ask(mut c, method, target, service, body, no_tail())?
         h = stream_head(mut c)?
     }
     complete = true
