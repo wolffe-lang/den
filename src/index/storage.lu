@@ -185,30 +185,11 @@ fn kept_or_parsed(
     mut parses: int,
 ) -> Index ! IndexErrors {
     if held.present {
-        var matched = false, missing = false, unsupported_msg = "", has_unsupported = false
-        region comparing {
-            let data = repository.read_bytes("{repo.gitdir}/index", cap) else |e| match e {
-                not_found => {
-                    missing = true
-                    List[byte]()
-                },
-                denied => { return denied },
-                io => { return io },
-                invalid => { return invalid },
-                exists => { return exists },
-                unsupported => { return unsupported },
-                limit => { return limit },
-                Unsupported(name) => {
-                    unsupported_msg = copy name
-                    has_unsupported = true
-                    List[byte]()
-                },
-            }
-            if !missing && !has_unsupported { matched = same_bytes(data, held.bytes) }
+        var missing = false
+        if file_matches_bytes("{repo.gitdir}/index", cap, held.bytes, mut missing) {
+            return held.value
         }
-        if has_unsupported { return Unsupported(unsupported_msg) }
         if missing { return empty(version)? }
-        if matched { return held.value }
     }
     let data = repository.read_bytes("{repo.gitdir}/index", cap) else |e| match e {
         not_found => { return empty(version)? },
@@ -231,16 +212,80 @@ fn same_bytes(a: List[byte], b: List[byte]) -> bool {
     true
 }
 
+fn chunk_matches(chunk: List[byte], expected: List[byte], offset: int) -> bool {
+    let n = chunk.len
+    if n > expected.len - offset { return false }
+    var i = 0
+    while i + 8 <= n {
+        let o = offset + i
+        if chunk[i] != expected[o] ||
+            chunk[i + 1] != expected[o + 1] ||
+            chunk[i + 2] != expected[o + 2] ||
+            chunk[i + 3] != expected[o + 3] ||
+            chunk[i + 4] != expected[o + 4] ||
+            chunk[i + 5] != expected[o + 5] ||
+            chunk[i + 6] != expected[o + 6] ||
+            chunk[i + 7] != expected[o + 7] {
+            return false
+        }
+        i += 8
+    }
+    while i < n {
+        if chunk[i] != expected[offset + i] { return false }
+        i += 1
+    }
+    true
+}
+
+// Stream path in 64 KiB chunks to verify byte-for-byte equality against
+// expected without allocating or copying a second full-file buffer. Sets
+// missing on not_found; any mismatch or other error returns false so the
+// caller falls through to its canonical read path.
+fn file_matches_bytes(path: str, cap: int, expected: List[byte], mut missing: bool) -> bool {
+    if cap < 0 || expected.len > cap { return false }
+    var f = fs.open(path) else |e| match e {
+        not_found => {
+            missing = true
+            return false
+        },
+        _ => { return false },
+    }
+    defer fs.close(take f) else |_| {}
+    let info = fs_fstat_record(f.fd) else |_| { return false }
+    if info[1] != expected.len { return false }
+    var offset = 0
+    loop {
+        var done = false, matched = true
+        region chunk {
+            let bytes = fs.read_chunk(mut f, 65536) else |e| match e {
+                eof => {
+                    done = true
+                    List[byte]()
+                },
+                io => {
+                    matched = false
+                    List[byte]()
+                },
+            }
+            if !done && matched {
+                if !chunk_matches(bytes, expected, offset) {
+                    matched = false
+                } else {
+                    offset += bytes.len
+                }
+            }
+        }
+        if !matched { return false }
+        if done { return offset == expected.len }
+    }
+}
+
 /// Whether the index file holds exactly these bytes now. Nothing is parsed; a
 /// file that is missing or cannot be read holds nothing.
 pub fn file_holds(repo: repository.Repo, cap: int, bytes: List[byte]) -> bool {
     if bytes.len == 0 { return false }
-    var same = false
-    region reading {
-        let data = repository.read_bytes("{repo.gitdir}/index", cap) else |_| { return false }
-        same = same_bytes(data, bytes)
-    }
-    same
+    var missing = false
+    file_matches_bytes("{repo.gitdir}/index", cap, bytes, mut missing)
 }
 
 /// What a finished transaction wrote, held for a later begin_from in the same
