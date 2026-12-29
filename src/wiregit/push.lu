@@ -397,9 +397,8 @@ pub fn push_plans_observed(
     }
     wire.append(mut request, "0000".bytes())
     started = true
-    // den#73: over a stream (local, ssh, git://) the pack goes from its
-    // written file in windows; HTTP sends one request body, so its pack is
-    // read whole.
+    // den#73: the pack goes from its written file in windows, over a stream
+    // (local, ssh, git://) as over HTTP (den#516), where it ends one request.
     var response = List[byte]()
     if roots.len > 0 && p.stream.len == 1 {
         let file = pack_missing_observed(repo, roots, peer.haves, "ofs", mut observer)?
@@ -407,12 +406,12 @@ pub fn push_plans_observed(
         transport.write(p.stream[0], request)?
         send_raw_pack(p.stream[0], file, mut observer)?
         response = transport.message(p.stream[0], 2097152)?
+    } else if roots.len > 0 {
+        let file = pack_missing_observed(repo, roots, peer.haves, "ofs", mut observer)?
+        defer fs.remove(file.path) else |_| {}
+        observe.event(mut observer, observe.writing(), 0, -1, 0)
+        response = transport.exchange_file(mut p, request, file.path, file.size, 2097152)?
     } else {
-        if roots.len > 0 {
-            let file = pack_missing_observed(repo, roots, peer.haves, "ofs", mut observer)?
-            defer fs.remove(file.path) else |_| {}
-            wire.append(mut request, repository.read_bytes(file.path, file.size)?)
-        }
         observe.event(mut observer, observe.writing(), 0, -1, 0)
         response = transport.exchange(mut p, request, 2097152)?
     }

@@ -123,19 +123,45 @@ pub fn advertisement(mut p: Peer, cap: int) -> List[byte] ! Errors {
 /// an RPC. The HTTP client answers one explicit 401 challenge, and asks a read
 /// again once when a kept connection ended before its answer began (http.ask).
 pub fn exchange(mut p: Peer, request: List[byte], cap: int) -> List[byte] ! Errors {
+    exchange_file(mut p, request, "", 0, cap)?
+}
+
+/// exchange with a request that goes on in a file, over HTTP. A push of more
+/// than 1 MiB is announced first by an empty one, as Git does, so that a server
+/// that wants credentials asks for them before the pack is on its way.
+pub fn exchange_file(
+    mut p: Peer,
+    request: List[byte],
+    path: str,
+    size: int,
+    cap: int,
+) -> List[byte] ! Errors {
     if p.stream.len == 1 {
+        if size != 0 { return invalid }
         write(p.stream[0], request)?
         return message(p.stream[0], cap)?
     }
     if p.web.len != 1 { return invalid }
     var c = copy p.web[0]
     defer { p.web[0] = c }
-    let response = http.request_capped(
+    if p.service == "receive-pack" && request.len + size > 1048576 {
+        let probe = http.request_capped(
+            mut c,
+            "POST",
+            "{c.endpoint.path}/git-receive-pack",
+            "git-receive-pack",
+            "0000".bytes(),
+            cap,
+        )?
+        http_status(probe.status, true)?
+    }
+    let response = http.request_file(
         mut c,
         "POST",
         "{c.endpoint.path}/git-{p.service}",
         "git-{p.service}",
         request,
+        http.Tail { path: copy path, size: size },
         cap,
     )?
     http_status(response.status, true)?
