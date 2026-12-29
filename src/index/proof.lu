@@ -1,4 +1,5 @@
 use object
+use oid
 
 // One record of the cache tree, as positions in its bytes: the directory's
 // name, its entry count, its tree's name, and where its children start.
@@ -289,6 +290,29 @@ fn beside(entries: List[Entry], path: List[byte]) -> int {
         return after
     }
     after - 1
+}
+
+/// Check that every record in value's single TREE extension is valid (count >= 0)
+/// and stored in reader, scanning raw TREE bytes without parsing CacheNodes.
+/// Returns false if any record is invalidated, malformed or absent from the store.
+pub fn tree_oids_present(value: Index, mut reader: object.Reader) -> bool ! IndexErrors {
+    if value.extensions.len != 1 || value.extensions[0].signature != "TREE" { return false }
+    let data = value.extensions[0].data
+    let size = data.len
+    var id_bytes = List[byte]()
+    (mut id_bytes).reserve(20)
+    for _ in 0..20 { (mut id_bytes).push(0 as byte) }
+    var id = oid.Oid { algorithm: "sha1", bytes: id_bytes }
+    var pos = 0, remaining = 1
+    while remaining > 0 {
+        let r = record_at(data, pos)
+        if r.body < 0 || r.count < 0 || r.id < 0 { return false }
+        for j in 0..20 { id.bytes[j] = data[r.id + j] }
+        if !object.contains(mut reader, id)? { return false }
+        pos = r.body
+        remaining += r.children - 1
+    }
+    pos == size
 }
 
 fn common(left: List[byte], right: List[byte]) -> int {

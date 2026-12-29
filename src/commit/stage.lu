@@ -22,14 +22,12 @@ fn commit_trees(value: index.Index) -> index.TreeAssembly ! CommitErrors {
 }
 
 /// commit_trees for an index whose TREE record is known to be what its entries
-/// build: the ids alone, without the bodies a missing tree would need.
+/// build: the root id alone, without parsing every cache-tree node.
 fn recorded_commit_trees(value: index.Index) -> index.TreeAssembly ! CommitErrors {
-    var result = List[index.TreeAssembly]()
-    region reading {
-        let found = index.recorded_trees(value) else |_| { return invalid_index }
-        (mut result).push(copy found)
-    }
-    (mut result).pop() else { return invalid_index }
+    if value.extensions.len != 1 || value.extensions[0].signature != "TREE" { return invalid_index }
+    let roots = index.parsed_root(value)?
+    if roots.len != 1 { return invalid_index }
+    index.TreeAssembly { root: copy roots[0], objects: [], cache: [] }
 }
 
 // Both walks use the same validation as a full commit scan. The first
