@@ -875,6 +875,97 @@ pub fn plan_moves(
     moves_checked(ctx, value, sources, destination, force, skip_errors)?
 }
 
+/// What one source of mv is and why it may not move, "" where it may. Without
+/// `reached` a parent of it is missing or a link.
+struct SourceLook { reached: bool, whole: bool, target: List[byte], reason: str }
+
+fn source_look(
+    ctx: Context,
+    value: index.Index,
+    source: List[byte],
+    destination: List[byte],
+    directory: bool,
+    through_link: bool,
+    force: bool,
+) -> SourceLook ! WorkErrors {
+    safe_parents(ctx, unslashed(source), false) else |_| {
+        return SourceLook { reached: false, whole: false, target: List[byte](), reason: "" }
+    }
+    // A directory moves to a new name, a slash after it or not.
+    let whole = directory_there(ctx, source)?
+    var target = if directory || whole then unslashed(destination) else owned_bytes(destination)
+    if directory {
+        var start = 0
+        for i in 0..source.len { if source[i] == 47 as byte { start = i + 1 } }
+        if target.len > 0 { (mut target).push(47 as byte) }
+        bytes_add(mut target, source[start..source.len])
+    }
+    // What the index holds must be what is there: entries below a directory,
+    // one entry for a file. Nothing has moved yet.
+    var tracked = false, place = place_under(value.entries, source, -1)
+    while place >= 0 {
+        if index.stage(value.entries[place]) != 0 { return unmerged }
+        if value.entries[place].stat[6] == 0o160000 { return Unsupported("submodule move") }
+        if value.entries[place].path.len == source.len {
+            if whole {
+                return Fatal("Directory {text(source)?} is in index and no submodule?")
+            }
+            tracked = true
+        } else if whole {
+            tracked = true
+        }
+        place = place_under(value.entries, source, place)
+    }
+    // The first refusal in Git's order is the one named.
+    var reason = ""
+    if slashed(source) {
+        // `d/.` is a directory's own entry: no file, and nothing to move.
+        reason = if fs.is_dir(absolute(ctx, unslashed(source))?) {
+            "source directory is empty"
+        } else {
+            "bad source"
+        }
+    } else if !path_present(ctx, source)? {
+        reason = "bad source"
+    } else if under(target, source) {
+        reason = "can not move directory into itself"
+    } else if !whole && !tracked {
+        reason = "not under version control"
+    }
+    if reason == "" && slashed(target) { reason = "destination directory does not exist" }
+    if reason == "" {
+        let there = fs_lstat(absolute(ctx, target)?) else |e| match e {
+            not_found => { List[int]() },
+            denied => { return denied },
+            io => { return io },
+        }
+        if there.len != 0 && whole {
+            reason = "destination already exists"
+        } else if there.len != 0 && (!force || there[0] == 1) {
+            reason = "destination exists"
+        } else if !tracked {
+            reason = "source directory is empty"
+        } else if through_link {
+            reason = "destination is beyond a symbolic link"
+        }
+    }
+    SourceLook { reached: true, whole: whole, target: target, reason: reason }
+}
+
+// safe_parents of both names, its scratch freed; a failure runs again, for its
+// message.
+fn both_reached(ctx: Context, source: List[byte], target: List[byte]) -> () ! WorkErrors {
+    var failed = false
+    region looking {
+        safe_parents(ctx, source, false) else |_| { failed = true }
+        if !failed { safe_parents(ctx, target, false) else |_| { failed = true } }
+    }
+    if failed {
+        safe_parents(ctx, source, false)?
+        safe_parents(ctx, target, false)?
+    }
+}
+
 fn moves_checked(
     ctx: Context,
     value: index.Index,
@@ -910,68 +1001,35 @@ fn moves_checked(
     var plans = List[MovePlan](), directories = List[int](), destinations = Map[str, bool]()
     for source in sources {
         if source.len == 0 { return Fatal("can not move the worktree root") }
-        safe_parents(ctx, unslashed(source), false) else |_| {
+        // What a look needs is freed with it; a failed one runs again, for its
+        // message.
+        var looks = List[SourceLook](), failed = false
+        region looking {
+            let look = source_look(
+                ctx,
+                value,
+                source,
+                destination,
+                directory,
+                through_link,
+                force,
+            ) else |_| {
+                failed = true
+                SourceLook { reached: false, whole: false, target: List[byte](), reason: "" }
+            }
+            if !failed { (mut looks).push(copy look) }
+        }
+        if failed {
+            (mut looks).push(
+                source_look(ctx, value, source, destination, directory, through_link, force)?,
+            )
+        }
+        if !looks[0].reached {
             if skip_errors { continue }
             return Fatal("bad source: {text(source)?}")
         }
-        // A directory moves to a new name, a slash after it or not.
-        let whole = directory_there(ctx, source)?
-        var target = if directory || whole then copy bare else owned_bytes(destination)
-        if directory {
-            var start = 0
-            for i in 0..source.len { if source[i] == 47 as byte { start = i + 1 } }
-            if target.len > 0 { (mut target).push(47 as byte) }
-            bytes_add(mut target, source[start..source.len])
-        }
-        // What the index holds must be what is there: entries below a directory,
-        // one entry for a file. Nothing has moved yet.
-        var tracked = false, place = place_under(value.entries, source, -1)
-        while place >= 0 {
-            if index.stage(value.entries[place]) != 0 { return unmerged }
-            if value.entries[place].stat[6] == 0o160000 { return Unsupported("submodule move") }
-            if value.entries[place].path.len == source.len {
-                if whole {
-                    return Fatal("Directory {text(source)?} is in index and no submodule?")
-                }
-                tracked = true
-            } else if whole {
-                tracked = true
-            }
-            place = place_under(value.entries, source, place)
-        }
-        // The first refusal in Git's order is the one named.
-        var reason = ""
-        if slashed(source) {
-            // `d/.` is a directory's own entry: no file, and nothing to move.
-            reason = if fs.is_dir(absolute(ctx, unslashed(source))?) {
-                "source directory is empty"
-            } else {
-                "bad source"
-            }
-        } else if !path_present(ctx, source)? {
-            reason = "bad source"
-        } else if under(target, source) {
-            reason = "can not move directory into itself"
-        } else if !whole && !tracked {
-            reason = "not under version control"
-        }
-        if reason == "" && slashed(target) { reason = "destination directory does not exist" }
-        if reason == "" {
-            let there = fs_lstat(absolute(ctx, target)?) else |e| match e {
-                not_found => { List[int]() },
-                denied => { return denied },
-                io => { return io },
-            }
-            if there.len != 0 && whole {
-                reason = "destination already exists"
-            } else if there.len != 0 && (!force || there[0] == 1) {
-                reason = "destination exists"
-            } else if !tracked {
-                reason = "source directory is empty"
-            } else if through_link {
-                reason = "destination is beyond a symbolic link"
-            }
-        }
+        let whole = looks[0].whole, target = copy looks[0].target
+        var reason = copy looks[0].reason
         // Both names became text above, to look at the files.
         if reason == "" && (destinations[text(target)?] else false) {
             reason = "multiple sources for the same target"
@@ -980,8 +1038,7 @@ fn moves_checked(
             if skip_errors { continue }
             return Fatal("{reason}, source={text(source)?}, destination={text(target)?}")
         }
-        safe_parents(ctx, source, false)?
-        safe_parents(ctx, target, false)?
+        both_reached(ctx, source, target)?
         if whole { (mut directories).push(plans.len) }
         destinations[text(target)?] = true
         (mut plans).push(MovePlan { source: owned_bytes(source), destination: target })
@@ -1078,8 +1135,7 @@ pub fn move_paths(ctx: Context, mut value: index.Index, plans: List[MovePlan]) -
     // Places of the entries whose own a moved one takes, each removed once.
     var displaced = Map[int, bool]()
     for plan in plans {
-        safe_parents(ctx, plan.source, false)?
-        safe_parents(ctx, plan.destination, false)?
+        both_reached(ctx, plan.source, plan.destination)?
         fs_rename(absolute(ctx, plan.source)?, absolute(ctx, plan.destination)?)?
         var next = place_under(value.entries, plan.source, -1)
         while next >= 0 {
@@ -1096,22 +1152,20 @@ pub fn move_paths(ctx: Context, mut value: index.Index, plans: List[MovePlan]) -
                 }
                 if !failed { (mut kept).push(copy found) }
             }
-            let moved = if failed {
-                entry_under(value.entries[at], plan)
-            } else {
-                copy kept[0]
+            if failed {
+                (mut kept).push(entry_under(value.entries[at], plan))
+                if !(still_there(ctx, kept[0].path) else |_| { true }) { continue }
             }
-            if failed && !(still_there(ctx, moved.path) else |_| { true }) { continue }
             index.omit(mut changes, value, value.entries[at].path)?
             var taken = List[List[byte]]()
-            region looking { taken = copy index.displaced(value, moved.path) }
+            region looking { taken = copy index.displaced(value, kept[0].path) }
             for path in taken {
                 let place = index_at(value.entries, path)
                 if displaced[place] else false { continue }
                 displaced[place] = true
                 index.omit(mut changes, value, path)?
             }
-            index.put_replacement(mut changes, mut value, moved)?
+            index.put_replacement(mut changes, mut value, kept[0])?
         }
     }
     index.finish_replacements(mut changes, mut value)?
