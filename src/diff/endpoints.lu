@@ -352,6 +352,217 @@ fn pending_flat(
     out
 }
 
+struct TreeWalkNode { path: List[byte], id: oid.Oid, ancestors: List[oid.Oid] }
+
+fn path_selected(path: List[byte], paths: List[List[byte]]) -> bool {
+    if paths.len == 0 { return true }
+    for candidate in paths { if under(path, candidate) { return true } }
+    false
+}
+
+fn path_inside(paths: List[List[byte]], directory: List[byte]) -> bool {
+    for selector in paths {
+        if selector.len > directory.len && under(selector, directory) { return true }
+    }
+    false
+}
+
+// Peel an already-read commit/tag/tree object to its root tree without
+// discarding or re-inflating that tree, then walk only the directories
+// selected by paths (matching worktree.flatten_tree_at).
+fn flatten_loaded_tree_at(
+    ctx: worktree.Context,
+    id: oid.Oid,
+    initial: object.Object,
+    paths: List[List[byte]],
+) -> List[worktree.FlatEntry] ! worktree.WorkErrors {
+    var result = List[worktree.FlatEntry]()
+    var too_many = false, too_deep = false
+    var error_payload = "", raised = 0
+    region walk {
+        var reader = object.reader(ctx.repo)
+        defer object.release(mut reader)
+        var current_id = copy id
+        var root_data = List[byte]()
+        var have_root = false
+        if initial.kind == "tree" {
+            have_root = true
+        } else {
+            for step in 0..64 {
+                let stored = if step == 0 {
+                    copy initial
+                } else {
+                    object.read_with(mut reader, current_id, 1000000000) else |e| match e {
+                        invalid => { return invalid },
+                        invalid_oid => { return invalid_oid },
+                        unsupported_format => { return unsupported_format },
+                        bad_header => { return bad_header },
+                        bad_size => { return bad_size },
+                        bad_oid => { return bad_oid },
+                        truncated => { return truncated },
+                        dictionary => { return dictionary },
+                        checksum => { return checksum },
+                        limit => { return limit },
+                        trailing => { return trailing },
+                        unsupported_level => { return unsupported_level },
+                        not_found => { return not_found },
+                        denied => { return denied },
+                        io => { return io },
+                        exists => { return exists },
+                        unsupported => { return unsupported },
+                        Unsupported(message) => {
+                            error_payload = copy message
+                            raised = 1
+                            break
+                        },
+                        ambiguous => { return ambiguous },
+                        cross_device => { return cross_device },
+                    }
+                }
+                if stored.kind == "tree" {
+                    root_data = stored.data
+                    have_root = true
+                    break
+                }
+                if stored.kind != "commit" && stored.kind != "tag" { return invalid_tree }
+                let headers = if stored.kind == "commit" {
+                    object.parse_commit(stored.data, "sha1")?
+                } else {
+                    object.parse_tag(stored.data, "sha1")?
+                }
+                let key = if stored.kind == "commit" then "tree" else "object"
+                var linked = false
+                for field in headers.fields {
+                    if field.key == key {
+                        let raw_oid = str_from_utf8(field.value) else |_| {
+                            error_payload = "non-UTF-8 filesystem path (wolf-lang#687/#912)"
+                            raised = 1
+                            break
+                        }
+                        current_id = oid.parse("sha1", raw_oid)?
+                        linked = true
+                        break
+                    }
+                }
+                if raised != 0 { break }
+                if !linked { return invalid_header }
+            }
+        }
+        if raised == 0 && !have_root { too_many = true }
+        if raised == 0 && have_root {
+            var pending = List[TreeWalkNode]()
+            var entries = List[worktree.FlatEntry]()
+            let root_children = if initial.kind == "tree" {
+                object.parse_tree(initial.data, "sha1")?
+            } else {
+                object.parse_tree(root_data, "sha1")?
+            }
+            let root_ancestors = [copy current_id]
+            for child in root_children {
+                if compare(child.name, ".git".bytes()) == 0 { return invalid_tree }
+                let path = copy child.name
+                if !path_selected(path, paths) &&
+                    !(
+                        (child.mode == 0o40000 || child.mode == 0o160000) &&
+                            path_inside(paths, path)
+                    ) {
+                    continue
+                }
+                if child.mode == 0o40000 {
+                    (mut pending).push(TreeWalkNode {
+                        path: path,
+                        id: copy child.id,
+                        ancestors: copy root_ancestors,
+                    })
+                } else {
+                    (mut entries).push(worktree.FlatEntry {
+                        path: path,
+                        mode: child.mode,
+                        id: copy child.id,
+                    })
+                }
+            }
+            while pending.len > 0 {
+                let next = (mut pending).pop() else |_| { return invalid_tree }
+                for ancestor in next.ancestors {
+                    if oid.equal(ancestor, next.id) { return invalid_tree }
+                }
+                var ancestors = copy next.ancestors
+                (mut ancestors).push(copy next.id)
+                if ancestors.len > 1024 {
+                    too_deep = true
+                    break
+                }
+                let stored = object.read_with(mut reader, next.id, 1000000000) else |e| match e {
+                    invalid => { return invalid },
+                    invalid_oid => { return invalid_oid },
+                    unsupported_format => { return unsupported_format },
+                    bad_header => { return bad_header },
+                    bad_size => { return bad_size },
+                    bad_oid => { return bad_oid },
+                    truncated => { return truncated },
+                    dictionary => { return dictionary },
+                    checksum => { return checksum },
+                    limit => { return limit },
+                    trailing => { return trailing },
+                    unsupported_level => { return unsupported_level },
+                    not_found => { return not_found },
+                    denied => { return denied },
+                    io => { return io },
+                    exists => { return exists },
+                    unsupported => { return unsupported },
+                    Unsupported(message) => {
+                        error_payload = copy message
+                        raised = 1
+                        break
+                    },
+                    ambiguous => { return ambiguous },
+                    cross_device => { return cross_device },
+                }
+                if stored.kind != "tree" { return invalid_tree }
+                let children = object.parse_tree(stored.data, "sha1")?
+                for child in children {
+                    if compare(child.name, ".git".bytes()) == 0 { return invalid_tree }
+                    var path = copy next.path
+                    if path.len > 0 { (mut path).push(47 as byte) }
+                    add(mut path, child.name)
+                    if !path_selected(path, paths) &&
+                        !(
+                            (child.mode == 0o40000 || child.mode == 0o160000) &&
+                                path_inside(paths, path)
+                        ) {
+                        continue
+                    }
+                    if child.mode == 0o40000 {
+                        (mut pending).push(TreeWalkNode {
+                            path: path,
+                            id: copy child.id,
+                            ancestors: copy ancestors,
+                        })
+                    } else {
+                        (mut entries).push(worktree.FlatEntry {
+                            path: path,
+                            mode: child.mode,
+                            id: copy child.id,
+                        })
+                    }
+                }
+            }
+            if raised == 0 && !too_deep {
+                var entry_paths = List[List[byte]]()
+                (mut entry_paths).reserve(entries.len)
+                for entry in entries { (mut entry_paths).push(copy entry.path) }
+                (mut result).reserve(entries.len)
+                for i in stable_order(entry_paths) { (mut result).push(copy entries[i]) }
+            }
+        }
+    }
+    if raised == 1 { return Unsupported(error_payload) }
+    if too_many { return Fatal("limit: more than 64 tags and commits before a tree") }
+    if too_deep { return Fatal("limit: a tree nested more than 1024 deep") }
+    result
+}
+
 fn pending_tree(
     ctx: worktree.Context,
     name: str,
@@ -756,8 +967,8 @@ fn collect_known(ctx: worktree.Context, options: Options) -> Collected ! worktre
                 held: index.unheld(2)?,
             }
         }
-        before = pending_tree(ctx, options.revisions[0], named)?
-        after = pending_tree(ctx, options.revisions[1], named)?
+        before = pending_flat(ctx, flatten_loaded_tree_at(ctx, a, left, named)?)?
+        after = pending_flat(ctx, flatten_loaded_tree_at(ctx, b, right, named)?)?
         // Attributes come from the files on disk and info/attributes alone, as in
         // Git: a comparison of two commits never reads the index, so value stays
         // empty here (tools/attribute-index-test.py).
