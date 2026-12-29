@@ -6,7 +6,7 @@ use repository
 
 fn arguments(ctx: Context, words: List[str]) -> List[List[byte]] ! WorkErrors {
     var paths = List[List[byte]]()
-    for word in words { (mut paths).push(normalize_spec(ctx, word)?) }
+    for word in words { (mut paths).push(normalize(ctx, word)?) }
     paths
 }
 
@@ -92,7 +92,7 @@ fn status_command(
         } else if !literal && arg.starts_with("-") {
             return Unsupported("status {arg}")
         } else {
-            (mut options.paths).push(normalize_spec(ctx, arg)?)
+            (mut options.paths).push(normalize(ctx, arg)?)
         }
     }
     if options.nul && !format { options.porcelain = true; options.short = true }
@@ -486,11 +486,11 @@ fn move_command(ctx: Context, args: List[str]) -> int ! WorkErrors {
     // file, as in Git. `d/.` does say that d is a directory.
     var sources = List[List[byte]]()
     for word in words[0..words.len - 1] {
-        (mut sources).push(normalize_spec(ctx, without_slashes(word))?)
+        (mut sources).push(normalize(ctx, without_slashes(word))?)
     }
     // One directory moves to a name that may end in a slash.
     let single = words.len == 2 && fs.is_dir(absolute(ctx, unslashed(sources[0]))?)
-    let destination = normalize_spec(ctx, if single then without_slashes(last) else copy last)?
+    let destination = normalize(ctx, if single then without_slashes(last) else copy last)?
     var tx = index.begin(ctx.repo, 1000000000, index_version(ctx)?)?
     defer index.abort(mut tx)
     let plans = moves_checked(ctx, tx.value, sources, destination, force, skip)?
