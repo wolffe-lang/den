@@ -95,6 +95,13 @@
 - `--date` with some of these dates is read by Git as another date, most often
   one of the current year. den refuses them.
 
+### Warm status is held to fewer page faults
+
+- `tools/status-faults-test.py` allowed 448 and 422 page faults, set when den
+  allocated more, so one 64 KiB chunk kept to the end of `status` could go
+  unseen. It now allows 415 and 365, and refuses a page size other than 4 KiB.
+  A rise of less than one chunk still passes.
+
 ### check-progress runs every step after a red one
 
 - `tools/check-progress` stopped at its first failing step, so one red row hid
