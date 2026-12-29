@@ -1409,6 +1409,13 @@ connect), the row waits 60 s and runs once more; a second time fails the row
 by name. A den clone that fails while Git's reads succeed is a difference,
 never a reason to run again. Local rows hold this against a server that stops
 listening mid-row, for these rows and for the submodule clone rows.
+Before a row stops a den clone, it prints what den was doing on `WHY` lines: the
+clone's growth in each minute, its sockets' receive queues, the TCP counters,
+its threads' states, and a stack when `eu-stack` or `gdb` is installed. The last
+one names `network slow` (den was waiting and nothing lay unread), `den not
+reading` (bytes lay unread) or `unknown`, with the numbers that decide it.
+Two local rows hold the first two names, with a slow server and with a den made
+to sleep before each read.
 den's own bound is the one above (den#118). A third fetches,
 pushes and deletes a disposable branch on the repository that
 `DEN_LIVE_HTTPS_URL` names, with `DEN_LIVE_HTTPS_TOKEN`, and is a named SKIP

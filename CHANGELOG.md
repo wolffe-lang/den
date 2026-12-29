@@ -88,6 +88,19 @@
   index from a caller, with the same errors and before they touch the disk. New:
   `index.check`, which makes `index.serialize`'s checks without its bytes.
 
+### A stopped live clone says what den was doing
+
+- A live clone of den's own repository used its whole 1,800 s once, and the row
+  kept nothing that told a slow network from a den that had stopped reading.
+  Before `tools/http-live-test.py` stops a den clone it now prints `WHY` lines:
+  the growth in each minute, the sockets' receive queues, the TCP counters that
+  moved, each thread's state, and a stack when `eu-stack` or `gdb` is there. The
+  last line names `network slow`, `den not reading` or `unknown`, with its
+  numbers, and the row's failure repeats the name. No verdict changes.
+- `tools/http-live-stall-test.py` holds two of the names: a server that sends
+  the second half of the pack slowly, and den made to sleep before each read of
+  a socket (`tools/slow-reader.c`).
+
 ### check-progress runs every step after a red one
 
 - `tools/check-progress` stopped at its first failing step, so one red row hid
