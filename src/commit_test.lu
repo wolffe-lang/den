@@ -12,37 +12,6 @@ fn equal(a: List[byte], b: List[byte]) -> bool {
     true
 }
 
-// A held zone file gives std.time's offset a second either side of every
-// change it lists, before the first, and in each later month to 2060.
-fn held_zones() -> () ! commit.CommitErrors {
-    var asked = 0
-    for name in [
-        "America/New_York",
-        "Europe/Berlin",
-        "Australia/Lord_Howe",
-        "Asia/Kolkata",
-        "EST5EDT",
-    ] {
-        let zone = commit.zone_reading(":{name}", "tests/zones")
-        let clock = commit.zone_clock(zone)?
-        assert(clock.held && clock.times.len > 2 && clock.rule != "")
-        var instants = [-4000000000, 9000000000000000001, 9223372036854775807]
-        for t in clock.times { for near in -1..2 { (mut instants).push(t + near) } }
-        for month in 0..500 { (mut instants).push(1500000000 + month * 2629800) }
-        for t in instants {
-            let held = commit.clock_offset(clock, t)?, want = commit.zone_offset(zone, t)?
-            if held != want { print("FAIL held zone {name} at {t}: {held}, want {want}") }
-            assert(held == want)
-            asked += 1
-        }
-    }
-    let rule = commit.zone_clock(commit.zone_reading("EST5EDT,M3.2.0,M11.1.0", "tests/zones"))?
-    assert(!rule.held && commit.clock_offset(rule, 1700000000)? == -18000)
-    let gone = commit.zone_clock(commit.zone_reading("Missing/Zone", "tests/zones"))?
-    assert(!gone.held && commit.clock_offset(gone, 1700000000)? == 0)
-    print("PASS held zone files give std.time's offsets at {asked} instants")
-}
-
 fn main() -> int ! commit.CommitErrors {
     for (before, after, added, deleted) in [
         ("", "", 0, 0),
@@ -234,6 +203,5 @@ fn main() -> int ! commit.CommitErrors {
     }
     print("PASS bounded line counts, byte subjects and exact TAB/oid/date reflog framing")
     print("PASS vc23 TZ readings and offset spellings")
-    held_zones()?
     0
 }

@@ -12,6 +12,9 @@ for tier in native release; do
         "$WOLF" build $flag --deny-warnings "src/$test.lu" -o "target/$tier/$test"
         "target/$tier/$test"
     done
+    # Every instant; the checked machine's step budget reaches a sample of them.
+    "$WOLF" build $flag --deny-warnings src/commit_zone_test.lu -o "target/$tier/commit_zone_test"
+    "target/$tier/commit_zone_test" --more
     "$WOLF" build $flag --deny-warnings probes/commit-format-client/main.lu -o "target/$tier/commit-format-client"
     "$WOLF" build $flag --deny-warnings probes/commit-client/main.lu -o "target/$tier/commit-client"
     tools/env python3 -I tools/commit-format-oracle.py --tier "$tier"
@@ -32,7 +35,7 @@ if [ "$(uname -s)" = Linux ]; then
     tools/env python3 -I tools/summary-paths.py
     tools/env python3 -I tools/commit-summary-memory.py
 fi
-for test in commit_format_test commit_test; do
+for test in commit_format_test commit_test commit_zone_test; do
     "$WOLF" conform-run "src/$test.lu" --checked --json > "target/$test-checked.json"
     cat "target/$test-checked.json"
     python3 -I - "target/$test-checked.json" <<'PY'
