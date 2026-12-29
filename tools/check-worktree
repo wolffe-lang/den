@@ -96,6 +96,8 @@ done
 tools/env python3 -I tools/index-work-test.py --wolf "$WOLF"
 # What rm looks at in the work tree, counted: its own paths, never the whole tree.
 tools/env python3 -I tools/rm-work-test.py --wolf "$WOLF"
+# What mv compares for each file it moves (den#529): a search of the index, not a walk through it.
+tools/env python3 -I tools/mv-work-test.py --wolf "$WOLF"
 # The same for status and diff given one file.
 tools/env python3 -I tools/limit-work-test.py --wolf "$WOLF"
 # What restore, checkout and diff read of a tree for one path.
