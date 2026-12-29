@@ -2,6 +2,7 @@
 // survives the command, and a change of path set takes the ordinary walk.
 use std.fs
 use index
+use object
 use oid
 
 /// A checked index held by one command. A nonzero count means all entries
@@ -259,6 +260,405 @@ fn replay_snapshot(
         sort_counts: no_lookups(),
         validations: 0,
     }
+}
+
+/// A lightweight snapshot with no copied index or entries, for a replay commit
+/// whose diff was already extracted directly from HEAD and the proven TREE.
+pub fn replay_empty_snapshot(ctx: Context, current: Head) -> Snapshot {
+    Snapshot {
+        context: copy ctx,
+        head: copy current,
+        index: index.Index { version: 2, entries: [], extensions: [] },
+        head_entries: [],
+        assumed: false,
+        files: [],
+        directories: [],
+        rows: [],
+        walk_lookups: no_lookups(),
+        row_lookups: no_lookups(),
+        merge_counts: no_lookups(),
+        sort_counts: no_lookups(),
+        validations: 0,
+    }
+}
+
+/// Minimal commit diff for a proven replay index: only entries that differ
+/// between HEAD's tree and value, both sorted in unsigned path order.
+pub struct ReplayCommitDiff {
+    head: Head,
+    before: List[FlatEntry],
+    after: List[FlatEntry],
+}
+
+struct DiffDir {
+    head_id: oid.Oid,
+    rec_pos: int,
+    first: int,
+    last: int,
+    start: int,
+    prefix: List[byte],
+    depth: int,
+}
+
+struct DeletedDir {
+    id: oid.Oid,
+    prefix: List[byte],
+    depth: int,
+}
+
+struct IdxDirItem {
+    first: int,
+    last: int,
+    name_start: int,
+    name_end: int,
+    is_dir: bool,
+    rec_pos: int,
+    id_off: int,
+}
+
+fn oid_matches_slice(id_bytes: List[byte], data: List[byte], off: int) -> bool {
+    if id_bytes.len != 20 || off < 0 || data.len - off < 20 { return false }
+    for i in 0..20 { if id_bytes[i] != data[off + i] { return false } }
+    true
+}
+
+fn diff_tree_key_cmp(
+    h_name: List[byte],
+    h_dir: bool,
+    x_path: List[byte],
+    x_start: int,
+    x_end: int,
+    x_dir: bool,
+) -> int {
+    let x_len = x_end - x_start
+    var i = 0
+    while i < h_name.len && i < x_len {
+        let a = h_name[i] as int, b = x_path[x_start + i] as int
+        if a != b { return a - b }
+        i += 1
+    }
+    let a = if i < h_name.len then h_name[i] as int else if h_dir then 47 else 0
+    let b = if i < x_len then x_path[x_start + i] as int else if x_dir then 47 else 0
+    a - b
+}
+
+fn join_prefix(prefix: List[byte], name: List[byte]) -> List[byte] {
+    var out = List[byte]()
+    (mut out).reserve(prefix.len + name.len + 1)
+    for b in prefix { (mut out).push(b) }
+    if prefix.len > 0 { (mut out).push(47 as byte) }
+    for b in name { (mut out).push(b) }
+    out
+}
+
+fn sort_flat_entries(mut entries: List[FlatEntry]) {
+    if entries.len <= 1 { return }
+    var paths = List[List[byte]]()
+    (mut paths).reserve(entries.len)
+    for e in entries { (mut paths).push(copy e.path) }
+    let order = path_order(paths)
+    var sorted = List[FlatEntry]()
+    (mut sorted).reserve(entries.len)
+    for i in order { (mut sorted).push(copy entries[i]) }
+    entries = sorted
+}
+
+fn flatten_deleted_tree(
+    reader: object.Reader,
+    start: DeletedDir,
+    mut before: List[FlatEntry],
+) -> () ! WorkErrors {
+    var pending = [copy start]
+    while pending.len > 0 {
+        let next = (mut pending).pop() else |_| { return invalid_tree }
+        if next.depth > 1024 { return Fatal("limit: a tree nested more than 1024 deep") }
+        var sub_dirs = List[DeletedDir](), sub_files = List[FlatEntry]()
+        var error_payload = "", raised = 0
+        region dir {
+            var local_dirs = List[DeletedDir](), local_files = List[FlatEntry]()
+            let stored = object.read_loaded(reader, next.id, 1000000000) else |e| match e {
+                invalid => { return invalid },
+                invalid_oid => { return invalid_oid },
+                unsupported_format => { return unsupported_format },
+                bad_header => { return bad_header },
+                bad_size => { return bad_size },
+                bad_oid => { return bad_oid },
+                truncated => { return truncated },
+                dictionary => { return dictionary },
+                checksum => { return checksum },
+                limit => { return limit },
+                trailing => { return trailing },
+                unsupported_level => { return unsupported_level },
+                not_found => { return not_found },
+                denied => { return denied },
+                io => { return io },
+                exists => { return exists },
+                unsupported => { return unsupported },
+                Unsupported(message) => {
+                    error_payload = copy message
+                    raised = 1
+                    object.Object { kind: "", data: [] }
+                },
+                ambiguous => { return ambiguous },
+                cross_device => { return cross_device },
+            }
+            if raised == 0 {
+                if stored.kind != "tree" { return invalid_tree }
+                for entry in object.parse_tree(stored.data, "sha1")? {
+                    if compare(entry.name, ".git".bytes()) == 0 { return invalid_tree }
+                    let full = join_prefix(next.prefix, entry.name)
+                    if entry.mode == 0o40000 {
+                        (mut local_dirs).push(DeletedDir {
+                            id: copy entry.id,
+                            prefix: full,
+                            depth: next.depth + 1,
+                        })
+                    } else {
+                        (mut local_files).push(FlatEntry {
+                            path: full,
+                            mode: entry.mode,
+                            id: copy entry.id,
+                        })
+                    }
+                }
+                sub_dirs = copy local_dirs
+                sub_files = copy local_files
+            }
+        }
+        if raised == 1 { return Unsupported(error_payload) }
+        for f in sub_files { (mut before).push(copy f) }
+        for d in sub_dirs { (mut pending).push(copy d) }
+    }
+}
+
+/// Diff HEAD's tree directly against a proven replay index's TREE record,
+/// descending only into directories whose tree OIDs differ. Unchanged subtrees
+/// are skipped without reading objects or copying index entries.
+pub fn replay_commit_diff(ctx: Context, value: index.Index) -> ReplayCommitDiff ! WorkErrors {
+    let current = head(ctx)?
+    if current.commits.len != 1 { return Fatal("HEAD changed during commit") }
+    if value.extensions.len != 1 || value.extensions[0].signature != "TREE" {
+        let snapshot = replay_commit_snapshot(ctx, value, false)?
+        var after = List[FlatEntry]()
+        (mut after).reserve(value.entries.len)
+        for e in value.entries {
+            if index.stage(e) != 0 { return unmerged }
+            if e.extended & 0x2000 != 0 { continue }
+            (mut after).push(FlatEntry { path: copy e.path, mode: e.stat[6], id: copy e.id })
+        }
+        return ReplayCommitDiff { head: current, before: snapshot.head_entries, after: after }
+    }
+    let data = value.extensions[0].data
+    let top = index.tree_record_at(data, 0)
+    if top.body < 0 || top.end != 0 || top.count != value.entries.len || top.id < 0 {
+        return invalid_index
+    }
+    let head_root = tree_id(ctx.repo, current.commits[0])?
+    if oid_matches_slice(head_root.bytes, data, top.id) {
+        return ReplayCommitDiff { head: current, before: [], after: [] }
+    }
+    var reader = object.reader_batch(ctx.repo)
+    defer object.release(mut reader)
+    var before = List[FlatEntry](), after = List[FlatEntry]()
+    var pending = [
+        DiffDir {
+            head_id: head_root,
+            rec_pos: 0,
+            first: 0,
+            last: value.entries.len,
+            start: 0,
+            prefix: List[byte](),
+            depth: 1,
+        },
+    ]
+    while pending.len > 0 {
+        let next = (mut pending).pop() else |_| { return invalid_tree }
+        if next.depth > 1024 { return Fatal("limit: a tree nested more than 1024 deep") }
+        var sub_dirs = List[DiffDir](), deleted_dirs = List[DeletedDir]()
+        var sub_before = List[FlatEntry](), sub_after = List[FlatEntry]()
+        var error_payload = "", raised = 0
+        region dir {
+            var local_dirs = List[DiffDir](), local_deleted = List[DeletedDir]()
+            var local_before = List[FlatEntry](), local_after = List[FlatEntry]()
+            let stored = object.read_loaded(reader, next.head_id, 1000000000) else |e| match e {
+                invalid => { return invalid },
+                invalid_oid => { return invalid_oid },
+                unsupported_format => { return unsupported_format },
+                bad_header => { return bad_header },
+                bad_size => { return bad_size },
+                bad_oid => { return bad_oid },
+                truncated => { return truncated },
+                dictionary => { return dictionary },
+                checksum => { return checksum },
+                limit => { return limit },
+                trailing => { return trailing },
+                unsupported_level => { return unsupported_level },
+                not_found => { return not_found },
+                denied => { return denied },
+                io => { return io },
+                exists => { return exists },
+                unsupported => { return unsupported },
+                Unsupported(message) => {
+                    error_payload = copy message
+                    raised = 1
+                    object.Object { kind: "", data: [] }
+                },
+                ambiguous => { return ambiguous },
+                cross_device => { return cross_device },
+            }
+            if raised == 0 {
+                if stored.kind != "tree" { return invalid_tree }
+                let head_entries = object.parse_tree(stored.data, "sha1")?
+                let rec = index.tree_record_at(data, next.rec_pos)
+                var children = List[index.TreeRecord]()
+                if !index.tree_record_children(data, rec, mut children) { return invalid_index }
+                var idx_items = List[IdxDirItem]()
+                var i = next.first, cursor = 0
+                while i < next.last {
+                    let size = value.entries[i].path.len
+                    var end = next.start
+                    while end < size && value.entries[i].path[end] != 47 as byte { end += 1 }
+                    if end == size {
+                        (mut idx_items).push(IdxDirItem {
+                            first: i,
+                            last: i + 1,
+                            name_start: next.start,
+                            name_end: end,
+                            is_dir: false,
+                            rec_pos: -1,
+                            id_off: -1,
+                        })
+                        i += 1
+                    } else {
+                        var c = cursor
+                        if c >= children.len ||
+                            !index.tree_child_matches(
+                                data,
+                                children[c],
+                                value.entries[i].path,
+                                next.start,
+                                end,
+                            ) {
+                            c = index.tree_child_named(
+                                data,
+                                children,
+                                value.entries[i].path,
+                                next.start,
+                                end,
+                            )
+                        }
+                        if c < 0 || children[c].count <= 0 { return invalid_index }
+                        let stop = i + children[c].count
+                        if stop > next.last { return invalid_index }
+                        (mut idx_items).push(IdxDirItem {
+                            first: i,
+                            last: stop,
+                            name_start: next.start,
+                            name_end: end,
+                            is_dir: true,
+                            rec_pos: children[c].pos,
+                            id_off: children[c].id,
+                        })
+                        cursor = c + 1
+                        i = stop
+                    }
+                }
+                var hi = 0, xi = 0
+                while hi < head_entries.len || xi < idx_items.len {
+                    let cmp = if hi == head_entries.len {
+                        1
+                    } else if xi == idx_items.len {
+                        -1
+                    } else {
+                        diff_tree_key_cmp(
+                            head_entries[hi].name,
+                            head_entries[hi].mode == 0o40000,
+                            value.entries[idx_items[xi].first].path,
+                            idx_items[xi].name_start,
+                            idx_items[xi].name_end,
+                            idx_items[xi].is_dir,
+                        )
+                    }
+                    if cmp == 0 {
+                        if head_entries[hi].mode == 0o40000 {
+                            if !oid_matches_slice(
+                                head_entries[hi].id.bytes,
+                                data,
+                                idx_items[xi].id_off,
+                            ) {
+                                (mut local_dirs).push(DiffDir {
+                                    head_id: copy head_entries[hi].id,
+                                    rec_pos: idx_items[xi].rec_pos,
+                                    first: idx_items[xi].first,
+                                    last: idx_items[xi].last,
+                                    start: idx_items[xi].name_end + 1,
+                                    prefix: join_prefix(next.prefix, head_entries[hi].name),
+                                    depth: next.depth + 1,
+                                })
+                            }
+                        } else {
+                            let pos = idx_items[xi].first
+                            if head_entries[hi].mode != value.entries[pos].stat[6] ||
+                                !oid.equal(head_entries[hi].id, value.entries[pos].id) {
+                                (mut local_before).push(FlatEntry {
+                                    path: copy value.entries[pos].path,
+                                    mode: head_entries[hi].mode,
+                                    id: copy head_entries[hi].id,
+                                })
+                                (mut local_after).push(FlatEntry {
+                                    path: copy value.entries[pos].path,
+                                    mode: value.entries[pos].stat[6],
+                                    id: copy value.entries[pos].id,
+                                })
+                            }
+                        }
+                        hi += 1
+                        xi += 1
+                    } else if cmp < 0 {
+                        if compare(head_entries[hi].name, ".git".bytes()) == 0 {
+                            return invalid_tree
+                        }
+                        let full = join_prefix(next.prefix, head_entries[hi].name)
+                        if head_entries[hi].mode == 0o40000 {
+                            (mut local_deleted).push(DeletedDir {
+                                id: copy head_entries[hi].id,
+                                prefix: full,
+                                depth: next.depth + 1,
+                            })
+                        } else {
+                            (mut local_before).push(FlatEntry {
+                                path: full,
+                                mode: head_entries[hi].mode,
+                                id: copy head_entries[hi].id,
+                            })
+                        }
+                        hi += 1
+                    } else {
+                        for k in idx_items[xi].first..idx_items[xi].last {
+                            (mut local_after).push(FlatEntry {
+                                path: copy value.entries[k].path,
+                                mode: value.entries[k].stat[6],
+                                id: copy value.entries[k].id,
+                            })
+                        }
+                        xi += 1
+                    }
+                }
+                sub_dirs = copy local_dirs
+                deleted_dirs = copy local_deleted
+                sub_before = copy local_before
+                sub_after = copy local_after
+            }
+        }
+        if raised == 1 { return Unsupported(error_payload) }
+        for f in sub_before { (mut before).push(copy f) }
+        for f in sub_after { (mut after).push(copy f) }
+        for d in deleted_dirs { flatten_deleted_tree(reader, copy d, mut before)? }
+        for d in sub_dirs { (mut pending).push(copy d) }
+    }
+    sort_flat_entries(mut before)
+    sort_flat_entries(mut after)
+    ReplayCommitDiff { head: current, before: before, after: after }
 }
 
 /// The direct commit never consumes worktree bodies. Its original HEAD
