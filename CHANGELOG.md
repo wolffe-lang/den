@@ -143,6 +143,19 @@
   the second half of the pack slowly, and den made to sleep before each read of
   a socket (`tools/slow-reader.c`).
 
+### A remote that sends an answer a byte at a time no longer holds den for ever
+
+- den waits at most 30 seconds (`DEN_STALL_SECONDS`) for a read, but the wait
+  began again with every byte. A remote that sent a header, a chunk's size line, a
+  progress packet or its TLS handshake one byte at a time, or TLS records that
+  carry nothing, held a clone for as long as it liked. Each such part must now be
+  whole within the bound of its first byte; else den ends with `fatal: the remote
+  sent part of its answer and not the rest for 30 seconds`, exit 128.
+- Pack data has no such limit: a slow clone may still take hours, also when one
+  packet of the pack takes longer than the bound.
+- `tools/http-progress-test.py` holds ten such answers, and three slow ones that
+  must still clone as Git does.
+
 ### check-progress runs every step after a red one
 
 - `tools/check-progress` stopped at its first failing step, so one red row hid

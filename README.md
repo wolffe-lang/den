@@ -1387,9 +1387,16 @@ sent nothing for 30 seconds` or `fatal: the remote sent no pack data for 30
 seconds` (`for 120 seconds` before the pack's first byte): exit 128 for clone
 and fetch, 1 for pull, and a submodule update reports it as a failed clone.
 The failed clone's directory is removed as for any other failure.
+A remote that sends its answer a byte at a time is bounded too. The TLS
+handshake, a header block, the size line of an HTTP chunk, a trailer, and each
+packet that is not pack data must be whole within 30 seconds of its first byte,
+or the fetch ends with `fatal: the remote sent part of its answer and not the
+rest for 30 seconds`. TLS records that carry nothing count as nothing sent. Pack
+data has no such limit, however slowly it comes: a clone over a slow line may
+take hours.
 `DEN_STALL_SECONDS` (whole seconds, 1 to 86400) is the one setting: it sets the
-wait for pack data once the pack has begun and each read's wait, and the wait
-before the pack's first byte stays four times it. With it set, the lines name
+wait for pack data once the pack has begun, each read's wait and the time a part
+has to be whole, and the wait before the pack's first byte stays four times it. With it set, the lines name
 the variable instead of a number. Git has no such bound by default: a stalled
 remote makes it wait until it is stopped.
 
