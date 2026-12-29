@@ -907,7 +907,7 @@ fn moves_checked(
     if sources.len > 1 && !directory {
         return Fatal("destination '{text(destination)?}' is not a directory")
     }
-    var plans = List[MovePlan]()
+    var plans = List[MovePlan](), directories = List[int]()
     for source in sources {
         if source.len == 0 { return Fatal("can not move the worktree root") }
         safe_parents(ctx, unslashed(source), false) else |_| {
@@ -984,7 +984,24 @@ fn moves_checked(
         }
         safe_parents(ctx, source, false)?
         safe_parents(ctx, target, false)?
+        if whole { (mut directories).push(plans.len) }
         (mut plans).push(MovePlan { source: owned_bytes(source), destination: target })
+    }
+    // A directory's files are looked at after every name given, as in Git. One
+    // that is not there stops the command before the first rename.
+    for at in directories {
+        for entry in value.entries {
+            if !under(entry.path, plans[at].source) { continue }
+            // Each look is freed; a failed one runs again, for its message.
+            var there = false, failed = false
+            region looking {
+                there = still_there(ctx, entry.path) else |_| { failed = true; false }
+            }
+            if failed { there = still_there(ctx, entry.path)? }
+            if there || skip_errors { continue }
+            let target = entry_under(entry, plans[at]).path
+            return Fatal("bad source, source={text(entry.path)?}, destination={text(target)?}")
+        }
     }
     // Moving either would take the other's file from under it. Refused before
     // anything moves, skipping errors or not.
@@ -1000,12 +1017,31 @@ fn moves_checked(
     plans
 }
 
-// entry at its place under plan's destination, its stat words fresh where the
-// file there is still what the entry says.
-fn moved_entry(ctx: Context, entry: index.Entry, plan: MovePlan) -> index.Entry ! WorkErrors {
+// Whether anything has path's name; nothing has it below what is a file now.
+fn still_there(ctx: Context, path: List[byte]) -> bool ! WorkErrors {
+    let _ = fs_lstat(absolute(ctx, path)?) else |e| match e {
+        not_found => { return false },
+        denied => { return denied },
+        io => {
+            if file_above(ctx, path)?.len > 0 { return false }
+            return io
+        },
+    }
+    true
+}
+
+// entry at its place under plan's destination.
+fn entry_under(entry: index.Entry, plan: MovePlan) -> index.Entry {
     var moved = copy entry
     moved.path = owned_bytes(plan.destination)
     bytes_add(mut moved.path, entry.path[plan.source.len..entry.path.len])
+    moved
+}
+
+// entry at its place under plan's destination, its stat words fresh where the
+// file there is still what the entry says.
+fn moved_entry(ctx: Context, entry: index.Entry, plan: MovePlan) -> index.Entry ! WorkErrors {
+    let moved = entry_under(entry, plan)
     let file = read_file(ctx, moved.path, [copy moved])?
     if file.mode == moved.stat[6] && oid.equal(file.id, moved.id) {
         return entry_for(file, [copy moved], add_options())?
@@ -1029,8 +1065,9 @@ pub fn move_paths(ctx: Context, mut value: index.Index, plans: List[MovePlan]) -
         fs_rename(absolute(ctx, plan.source)?, absolute(ctx, plan.destination)?)?
         for at in 0..value.entries.len {
             if !under(value.entries[at].path, plan.source) { continue }
-            // The file's bytes go with the region; a failed read runs again
-            // outside it, where its message can leave.
+            // The file's bytes go with the region. The rename is done: a file
+            // that cannot be read keeps its words, and with -k one that is not
+            // there keeps its place, as in Git.
             var kept = List[index.Entry](), failed = false
             region reading {
                 let found = moved_entry(ctx, value.entries[at], plan) else |_| {
@@ -1040,10 +1077,11 @@ pub fn move_paths(ctx: Context, mut value: index.Index, plans: List[MovePlan]) -
                 if !failed { (mut kept).push(copy found) }
             }
             let moved = if failed {
-                moved_entry(ctx, value.entries[at], plan)?
+                entry_under(value.entries[at], plan)
             } else {
                 copy kept[0]
             }
+            if failed && !(still_there(ctx, moved.path) else |_| { true }) { continue }
             index.omit(mut changes, value, value.entries[at].path)?
             var taken = List[List[byte]]()
             region looking { taken = copy index.displaced(value, moved.path) }
