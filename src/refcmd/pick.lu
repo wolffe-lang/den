@@ -219,11 +219,24 @@ fn assembled_root(
     base: index.Index,
     proven_base: bool,
     inside: List[oid.Oid],
+    pre_aligned: bool,
+    pre_pos: List[int],
+    pre_targets: List[worktree.FlatEntry],
 ) -> WrittenRoot ! commit.CommitErrors {
     var error_payload = "", raised = 0
     var out = List[WrittenRoot]()
     region assembling {
-        let found = tree_list(ctx, files, supplied, base, proven_base, inside) else |e| {
+        let found = tree_list(
+            ctx,
+            files,
+            supplied,
+            base,
+            proven_base,
+            inside,
+            pre_aligned,
+            pre_pos,
+            pre_targets,
+        ) else |e| {
             match e {
                 invalid_index => { return invalid_index },
                 unmerged => { return unmerged },
@@ -644,7 +657,13 @@ fn pick_replay(
         replay_scanned(ctx, mut tx.value, mut unmerged, mut changed)?
     }
     if unmerged { return Unsupported("cherry-pick unmerged index") }
-    let flat = flat_files(plan.files)
+    var aligned = false
+    var changed_pos = List[int](), changed_targets = List[worktree.FlatEntry]()
+    if pass.count > 0 {
+        aligned = aligned_replay_changes(tx.value, plan.files, mut changed_pos, mut changed_targets)
+    }
+    var flat = List[worktree.FlatEntry]()
+    if !aligned { flat = flat_files(plan.files) }
     // The commit is made from the index: a change staged under a cache tree that
     // names HEAD's would go into it unseen. Refuse, and drop the extension, so
     // that status shows what is staged. Git goes on when the change is in another
@@ -676,8 +695,17 @@ fn pick_replay(
         tx.value,
         proven || pass.recorded,
         inside,
+        aligned,
+        changed_pos,
+        changed_targets,
     )?
-    if !worktree.replay_safe(ctx, tx.value, flat, mut pass) {
+    let safe = if aligned {
+        worktree.replay_safe_changes(ctx, tx.value, changed_pos, changed_targets, mut pass)
+    } else {
+        worktree.replay_safe(ctx, tx.value, flat, mut pass)
+    }
+    if !safe {
+        if flat.len == 0 && plan.files.len > 0 { flat = flat_files(plan.files) }
         worktree.merge_check(ctx, tx.value, flat) else |e| match e {
             Failure(text) => {
                 index.commit(mut tx)?
@@ -697,7 +725,22 @@ fn pick_replay(
         },
         _ => { return Fatal("AUTO_MERGE: {e}") },
     }
-    worktree.replay_transition(ctx, mut tx.value, flat, mut pass, assembled.record)?
+    if aligned && pass.count > 0 {
+        if !worktree.replay_transition_changes(
+            ctx,
+            mut tx.value,
+            changed_pos,
+            changed_targets,
+            mut pass,
+            assembled.record,
+        )? {
+            if flat.len == 0 && plan.files.len > 0 { flat = flat_files(plan.files) }
+            worktree.replay_transition(ctx, mut tx.value, flat, mut pass, assembled.record)?
+        }
+    } else {
+        if flat.len == 0 && plan.files.len > 0 { flat = flat_files(plan.files) }
+        worktree.replay_transition(ctx, mut tx.value, flat, mut pass, assembled.record)?
+    }
     conflict_index(mut tx.value, plan.stages)?
     index.commit(mut tx)?
     if !rebasing && plan.stages.len == 0 && (pass.count > 0 || pass.recorded) {

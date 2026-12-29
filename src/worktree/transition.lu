@@ -267,16 +267,35 @@ pub fn replay_transition(
     pass.recorded = record.len > 0 && index.holds_record(value, record)
 }
 
-// Whether the changed entries in value match target's mode, id and path and
-// are merged regular entries. replay_safe has already proved the same for
-// every unchanged position in strict path order.
-fn replay_holds_target(value: index.Index, target: List[FlatEntry], changed: List[int]) -> bool {
-    for pos in changed {
+/// replay_transition for a caller that already verified full-path alignment
+/// and supplies only the changed positions and their target entries. Re-checks
+/// policy, HEAD and every changed path before writing; returns false without
+/// writing on any miss so the caller can fall back to replay_transition.
+pub fn replay_transition_changes(
+    ctx: Context,
+    mut value: index.Index,
+    changed: List[int],
+    targets: List[FlatEntry],
+    mut pass: ReplayPass,
+    record: List[byte],
+) -> bool ! WorkErrors {
+    if !replay_safe_changes(ctx, value, changed, targets, mut pass) { return false }
+    replay_apply_changes(ctx, mut value, changed, targets, record)?
+    pass.recorded = record.len > 0 && index.holds_record(value, record)
+    true
+}
+
+// Whether the changed entries in value match targets' mode, id and path and
+// are merged regular entries. Alignment has already proved the same for every
+// unchanged position in strict path order.
+fn replay_holds_changes(value: index.Index, changed: List[int], targets: List[FlatEntry]) -> bool {
+    for k in 0..changed.len {
+        let pos = changed[k]
         if index.stage(value.entries[pos]) != 0 ||
             value.entries[pos].extended & 0x2000 != 0 ||
-            value.entries[pos].stat[6] != target[pos].mode ||
-            !oid.equal(value.entries[pos].id, target[pos].id) ||
-            compare(value.entries[pos].path, target[pos].path) != 0 {
+            value.entries[pos].stat[6] != targets[k].mode ||
+            !oid.equal(value.entries[pos].id, targets[k].id) ||
+            compare(value.entries[pos].path, targets[k].path) != 0 {
             return false
         }
     }
@@ -323,12 +342,25 @@ fn replay_apply(
     pass: ReplayPass,
     record: List[byte],
 ) -> () ! WorkErrors {
+    var targets = List[FlatEntry]()
+    (mut targets).reserve(pass.changed.len)
+    for pos in pass.changed { (mut targets).push(copy target[pos]) }
+    replay_apply_changes(ctx, mut value, pass.changed, targets, record)?
+}
+
+fn replay_apply_changes(
+    ctx: Context,
+    mut value: index.Index,
+    changed: List[int],
+    targets: List[FlatEntry],
+    record: List[byte],
+) -> () ! WorkErrors {
     var reader = object.reader_batch(ctx.repo)
     defer object.release(mut reader)
     var error_payload = "", raised = 0
-    for pos in pass.changed {
+    for k in 0..changed.len {
         region verify {
-            let data = object.read_loaded(reader, target[pos].id, 1000000000) else |e| match e {
+            let data = object.read_loaded(reader, targets[k].id, 1000000000) else |e| match e {
                 invalid => { return invalid },
                 invalid_oid => { return invalid_oid },
                 unsupported_format => { return unsupported_format },
@@ -361,14 +393,15 @@ fn replay_apply(
     let filemode = config_bool(ctx, "core.filemode", true)?
     let symlinks = config_bool(ctx, "core.symlinks", true)?
     var updated = List[index.Entry]()
-    (mut updated).reserve(pass.changed.len)
-    for pos in pass.changed {
+    (mut updated).reserve(changed.len)
+    for k in 0..changed.len {
+        let pos = changed[k]
         region one {
             let entry = replay_install_path(
                 ctx,
                 reader,
                 value.entries[pos],
-                target[pos],
+                targets[k],
                 filemode,
                 symlinks,
             ) else |e| match e {
@@ -425,13 +458,13 @@ fn replay_apply(
     if raised == 2 { return Pathspec(error_payload) }
     if raised == 3 { return Fatal(error_payload) }
     if raised == 4 { return Failure(error_payload) }
-    var k = pass.changed.len
+    var k = changed.len
     while k > 0 {
         k -= 1
         let entry = (mut updated).pop() else |_| { return invalid_index }
-        value.entries[pass.changed[k]] = entry
+        value.entries[changed[k]] = entry
     }
-    if record.len > 0 && replay_holds_target(value, target, pass.changed) {
+    if record.len > 0 && replay_holds_changes(value, changed, targets) {
         value.extensions = [index.Extension { signature: "TREE", data: copy record }]
         return
     }

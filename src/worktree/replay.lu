@@ -252,6 +252,57 @@ pub fn replay_safe(
     false
 }
 
+fn replay_changes_ok(
+    ctx: Context,
+    value: index.Index,
+    changed: List[int],
+    targets: List[FlatEntry],
+    pass: ReplayPass,
+) -> bool ! WorkErrors {
+    if pass.count == 0 ||
+        pass.count != value.entries.len ||
+        changed.len != targets.len ||
+        !replay_policy(ctx)? ||
+        !replay_head(ctx, pass)? {
+        return false
+    }
+    for k in 0..changed.len {
+        let pos = changed[k]
+        if pos < 0 || pos >= value.entries.len { return false }
+        if index.stage(value.entries[pos]) != 0 ||
+            value.entries[pos].extended != 0 ||
+            value.entries[pos].flags & 0x8000 != 0 ||
+            targets[k].mode != 0o100644 && targets[k].mode != 0o100755 ||
+            compare(value.entries[pos].path, targets[k].path) != 0 {
+            return false
+        }
+        region checking {
+            if !(replay_path(ctx, value.entries[pos], pass.written, false) else false) {
+                return false
+            }
+        }
+    }
+    true
+}
+
+/// replay_safe for a caller that already verified full-path alignment between
+/// value and the target files, supplying only the changed index positions and
+/// their desired regular-file entries. A miss invalidates the pass.
+pub fn replay_safe_changes(
+    ctx: Context,
+    value: index.Index,
+    changed: List[int],
+    targets: List[FlatEntry],
+    mut pass: ReplayPass,
+) -> bool {
+    if (replay_changes_ok(ctx, value, changed, targets, pass) else false) {
+        pass.changed = copy changed
+        return true
+    }
+    pass = no_replay_pass()
+    false
+}
+
 /// A commit that has just locked and matched the installed bytes can use
 /// the pass only for its original HEAD, with the written files verified.
 pub fn replay_current(ctx: Context, value: index.Index, pass: ReplayPass) -> bool ! WorkErrors {

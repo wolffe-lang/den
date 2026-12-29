@@ -165,7 +165,13 @@ fn revert_replay(
     // The pass has built this same value's trees, if it found it clean.
     var proven = pass.recorded
     let plan = revert_planned(ctx, tx.value, ids, short, subject, mut inside, mut proven)?
-    let flat = flat_files(plan.files)
+    var aligned = false
+    var changed_pos = List[int](), changed_targets = List[worktree.FlatEntry]()
+    if pass.count > 0 {
+        aligned = aligned_replay_changes(tx.value, plan.files, mut changed_pos, mut changed_targets)
+    }
+    var flat = List[worktree.FlatEntry]()
+    if !aligned { flat = flat_files(plan.files) }
     // As a cherry-pick: nothing staged that the scan could not show may reach
     // the commit.
     if pass.count == 0 && !worktree.staged_shown(ctx, tx.value, flat)? {
@@ -192,7 +198,13 @@ fn revert_replay(
             supplied[oid.hex(file.id)?] = copy file.data
         }
     }
-    if !worktree.replay_safe(ctx, tx.value, flat, mut pass) {
+    let safe = if aligned {
+        worktree.replay_safe_changes(ctx, tx.value, changed_pos, changed_targets, mut pass)
+    } else {
+        worktree.replay_safe(ctx, tx.value, flat, mut pass)
+    }
+    if !safe {
+        if flat.len == 0 && plan.files.len > 0 { flat = flat_files(plan.files) }
         worktree.merge_check_supplied(ctx, tx.value, flat, supplied) else |e| match e {
             Failure(text) => {
                 index.commit(mut tx)?
@@ -214,9 +226,27 @@ fn revert_replay(
         tx.value,
         proven || pass.recorded,
         inside,
+        aligned,
+        changed_pos,
+        changed_targets,
     )?
     state_file(ctx, "AUTO_MERGE", "{oid.hex(assembled.root)?}\n".bytes())?
-    worktree.replay_transition(ctx, mut tx.value, flat, mut pass, assembled.record)?
+    if aligned && pass.count > 0 {
+        if !worktree.replay_transition_changes(
+            ctx,
+            mut tx.value,
+            changed_pos,
+            changed_targets,
+            mut pass,
+            assembled.record,
+        )? {
+            if flat.len == 0 && plan.files.len > 0 { flat = flat_files(plan.files) }
+            worktree.replay_transition(ctx, mut tx.value, flat, mut pass, assembled.record)?
+        }
+    } else {
+        if flat.len == 0 && plan.files.len > 0 { flat = flat_files(plan.files) }
+        worktree.replay_transition(ctx, mut tx.value, flat, mut pass, assembled.record)?
+    }
     conflict_index(mut tx.value, plan.stages)?
     index.commit(mut tx)?
     if plan.stages.len == 0 && (pass.count > 0 || pass.recorded) {
