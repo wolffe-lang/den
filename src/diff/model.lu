@@ -111,7 +111,10 @@ fn under(value: List[byte], prefix: List[byte]) -> bool {
     if prefix.len == 0 { return true }
     if value.len < prefix.len { return false }
     for i in 0..prefix.len { if value[i] != prefix[i] { return false } }
-    value.len == prefix.len || value[prefix.len] == 47 as byte
+    // Only below prefix where it ends in a slash.
+    value.len == prefix.len ||
+        value[prefix.len] == 47 as byte ||
+        prefix[prefix.len - 1] == 47 as byte
 }
 
 fn text(value: List[byte]) -> str ! worktree.WorkErrors {
