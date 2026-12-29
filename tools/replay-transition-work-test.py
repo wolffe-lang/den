@@ -73,6 +73,8 @@ def rows(git, den, root):
         repo = root / ('seed-' + kind)
         repo.mkdir()
         run(repo, 'init', '-q', '--template=', '-b', 'main')
+        run(repo, 'config', 'maintenance.auto', 'false')
+        run(repo, 'config', 'gc.auto', '0')
         run(repo, 'config', 'index.version', '2')
 
         def commit(path, body, message):

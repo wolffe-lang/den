@@ -81,6 +81,8 @@ def rows(git, den, root):
     seed = root / 'seed'
     seed.mkdir()
     run(seed, 'init', '-q', '--template=', '-b', 'main')
+    run(seed, 'config', 'maintenance.auto', 'false')
+    run(seed, 'config', 'gc.auto', '0')
     run(seed, 'config', 'index.version', '2')
     stream = fi_commit('refs/heads/main', 1, 1700000000, 'base\n', None, [(p, f'{p} original\n') for p in paths])
     stream += fi_commit('refs/heads/main', 2, 1700000001, 'local\n', 1, [('b/f', 'local\n')])
