@@ -67,6 +67,8 @@ for tier in native release; do
     # den#510: a restore or checkout that cannot be finished changes nothing, whichever
     # of its paths is refused.
     tools/env python3 -I tools/refuse-first-test.py --tier "$tier"
+    # mv of a directory looks at every tracked file in it before the first rename.
+    tools/env python3 -I tools/mv-missing-test.py --tier "$tier"
     # den#465: a staged edit the index's cache tree hides survives a merge,
     # cherry-pick, revert and switch; the same commands with a true one, as Git.
     tools/env python3 -I tools/hidden-edit-test.py --tier "$tier"
