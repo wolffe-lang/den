@@ -1303,7 +1303,11 @@ of a delta chain once (Git's `core.deltaBaseCacheLimit` names the same idea),
 with hashed sets and each object kept as its name's bytes, a type code and a
 size; the pack is then written to a temporary under `TMPDIR` one object at a
 time, each tried against the last ten of its type, and sent from the file in
-windows. A pushed pack goes through the same streamed indexer as a fetch's
+windows. A push leaves out what the remote's advertised refs reach: commits are
+read newest first from both sides until only the remote's are left, and the
+trees next to the new commits name the rest (den#522). What is missing here is
+passed over, and a shallow remote is sent everything; the packs are never thin.
+A pushed pack goes through the same streamed indexer as a fetch's
 and is kept as a pack at 100 objects or more, as Git's receive-pack keeps it.
 The rows clone, fetch, push and serve 50,000 objects and i3's public history
 (41,341 objects) with the pinned Git's result, and hold each den process's
