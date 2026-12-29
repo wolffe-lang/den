@@ -297,6 +297,100 @@ fn common(left: List[byte], right: List[byte]) -> int {
     n
 }
 
+/// One TREE extension record located by byte offsets inside the extension data.
+pub struct TreeRecord {
+    pos: int,
+    name: int,
+    end: int,
+    count: int,
+    id: int,
+    children: int,
+    body: int,
+}
+
+/// Parse the TREE record at byte offset pos; body < 0 if invalid.
+pub fn tree_record_at(data: List[byte], pos: int) -> TreeRecord {
+    let r = record_at(data, pos)
+    TreeRecord {
+        pos: pos,
+        name: r.name,
+        end: r.end,
+        count: r.count,
+        id: r.id,
+        children: r.children,
+        body: r.body,
+    }
+}
+
+/// Direct valid child TREE records of parent (in TREE's length-first order).
+/// Answers false if any child record is malformed or invalidated.
+pub fn tree_record_children(
+    data: List[byte],
+    parent: TreeRecord,
+    mut out: List[TreeRecord],
+) -> bool {
+    (mut out).reserve(parent.children)
+    var at = parent.body
+    for _ in 0..parent.children {
+        let r = record_at(data, at)
+        if r.body < 0 || r.count < 0 || r.id < 0 { return false }
+        (mut out).push(TreeRecord {
+            pos: at,
+            name: r.name,
+            end: r.end,
+            count: r.count,
+            id: r.id,
+            children: r.children,
+            body: r.body,
+        })
+        at = records_after(data, r.body, r.children)
+        if at < 0 { return false }
+    }
+    true
+}
+
+/// Whether child's name equals path[start..end].
+pub fn tree_child_matches(
+    data: List[byte],
+    child: TreeRecord,
+    path: List[byte],
+    start: int,
+    end: int,
+) -> bool {
+    let size = child.end - child.name
+    if size != end - start { return false }
+    for i in 0..size {
+        if data[child.name + i] != path[start + i] { return false }
+    }
+    true
+}
+
+/// Find the child record named path[start..end] inside children, or -1.
+pub fn tree_child_named(
+    data: List[byte],
+    children: List[TreeRecord],
+    path: List[byte],
+    start: int,
+    end: int,
+) -> int {
+    var lo = 0, hi = children.len
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let size = children[mid].end - children[mid].name
+        var order = size - (end - start)
+        if order == 0 {
+            for i in 0..size {
+                let a = data[children[mid].name + i] as int
+                let b = path[start + i] as int
+                if a != b { order = a - b; break }
+            }
+        }
+        if order == 0 { return mid }
+        if order < 0 { lo = mid + 1 } else { hi = mid }
+    }
+    -1
+}
+
 struct InvFrame {
     remaining: int,
     depth: int,

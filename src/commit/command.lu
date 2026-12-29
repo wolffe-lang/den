@@ -321,10 +321,12 @@ fn dispatch(
     // A replay's direct commit (cherry-pick, revert, a rebase step) reads none
     // of HEAD's trees that its index is proven to hold, as its merge read none.
     var baseline = List[worktree.FlatEntry]()
+    var preview = List[worktree.FlatEntry]()
     // Set only where the locked file is byte for byte the index this command
     // installed, and that one's TREE record is what its entries build.
     var recorded = false
-    let snapshot = if value.all {
+    var direct_diff = false
+    var snapshot = if value.all {
         // The preview's file observations and the staging walk are not
         // part of the post-stage snapshot. Keep only the comparison inputs
         // across those boundaries, never two whole scans and a staging walk.
@@ -358,7 +360,15 @@ fn dispatch(
         worktree.scan_commit_refresh_counted(ctx, tx.value, written, mut work, mut warnings)?
     } else if fast_revert && matched && (worktree.replay_current(ctx, tx.value, pass) else false) {
         recorded = pass.recorded
-        worktree.replay_commit_snapshot(ctx, tx.value, recorded)?
+        if recorded && !value.amend && parents.len == 1 {
+            direct_diff = true
+            let diffed = worktree.replay_commit_diff(ctx, tx.value)?
+            baseline = diffed.before
+            preview = diffed.after
+            worktree.replay_empty_snapshot(ctx, diffed.head)
+        } else {
+            worktree.replay_commit_snapshot(ctx, tx.value, recorded)?
+        }
     } else if fast_revert {
         worktree.scan_replay_commit_at(ctx, tx.value, false, true, written, mut warnings)?
     } else {
@@ -366,14 +376,16 @@ fn dispatch(
     }
     if snapshot.head.reference != expected.reference { return Fatal("HEAD changed during commit") }
     if !value.all {
-        if value.amend {
-            if parents.len == 1 {
-                baseline = owned_flat(worktree.flatten_tree(ctx.repo, parents[0])?)
+        if !direct_diff {
+            if value.amend {
+                if parents.len == 1 {
+                    baseline = owned_flat(worktree.flatten_tree(ctx.repo, parents[0])?)
+                }
+            } else {
+                baseline = owned_flat(snapshot.head_entries)
             }
-        } else {
-            baseline = owned_flat(snapshot.head_entries)
+            preview = flat_index(tx.value)?
         }
-        let preview = flat_index(tx.value)?
         if !value.quiet && parents.len < 2 { check_summary_policy(ctx, baseline, preview)? }
     }
     refreshed_files += snapshot.files.len
@@ -414,6 +426,7 @@ fn dispatch(
                 !oid.equal(trees.root, oid.parse("sha1", header(previous[0], "tree")?)?)
         )
     if direct_revert {} else if edited {
+        if direct_diff { snapshot.index = owned_index(tx.value) }
         let marker = commit_format.comment_marker(file_body, comment)?
         save_edit_message(ctx, editor_message(file_body, snapshot, marker, written, mut warnings)?)?
     } else {
@@ -440,6 +453,7 @@ fn dispatch(
             )
         }
     } else if !merging && !value.allow_empty && oid.equal(trees.root, old_tree) {
+        if direct_diff { snapshot.index = owned_index(tx.value) }
         return nothing(snapshot, written, mut warnings)?
     }
     let (chosen_author, chosen_repaired) = commit_author(ctx, value, previous)?
@@ -511,7 +525,7 @@ fn dispatch(
     } else if repaired_author {
         return Unsupported("commit non-UTF-8 author under i18n.commitEncoding")
     }
-    let staged = flat_index(tx.value)?
+    let staged = if value.all then flat_index(tx.value)? else preview
     var change_text = List[byte](), pending = detail_plan(true)
     if !value.quiet && parents.len < 2 {
         if !value.all {
