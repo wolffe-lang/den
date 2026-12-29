@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### mv of many files searches the index instead of walking through it
+
+- `mv` went through every index entry twice for each file named, and compared every
+  move with every other (den#529): 50,000 files among 120,000 took 14 times Git's
+  time. It now finds a file's entry, or a directory's, by search.
+- Two files that would get the same name are refused in Git's words, "multiple
+  sources for the same target".
+
 ### restore and checkout refuse before they change anything
 
 - `restore --source=HEAD~ z`, with `z` a file then and a directory now, removed the

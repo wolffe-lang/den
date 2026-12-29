@@ -907,7 +907,7 @@ fn moves_checked(
     if sources.len > 1 && !directory {
         return Fatal("destination '{text(destination)?}' is not a directory")
     }
-    var plans = List[MovePlan](), directories = List[int]()
+    var plans = List[MovePlan](), directories = List[int](), destinations = Map[str, bool]()
     for source in sources {
         if source.len == 0 { return Fatal("can not move the worktree root") }
         safe_parents(ctx, unslashed(source), false) else |_| {
@@ -925,20 +925,19 @@ fn moves_checked(
         }
         // What the index holds must be what is there: entries below a directory,
         // one entry for a file. Nothing has moved yet.
-        var tracked = false
-        for entry in value.entries {
-            if under(entry.path, source) {
-                if index.stage(entry) != 0 { return unmerged }
-                if entry.stat[6] == 0o160000 { return Unsupported("submodule move") }
-                if compare(entry.path, source) == 0 {
-                    if whole {
-                        return Fatal("Directory {text(source)?} is in index and no submodule?")
-                    }
-                    tracked = true
-                } else if whole {
-                    tracked = true
+        var tracked = false, place = place_under(value.entries, source, -1)
+        while place >= 0 {
+            if index.stage(value.entries[place]) != 0 { return unmerged }
+            if value.entries[place].stat[6] == 0o160000 { return Unsupported("submodule move") }
+            if value.entries[place].path.len == source.len {
+                if whole {
+                    return Fatal("Directory {text(source)?} is in index and no submodule?")
                 }
+                tracked = true
+            } else if whole {
+                tracked = true
             }
+            place = place_under(value.entries, source, place)
         }
         // The first refusal in Git's order is the one named.
         var reason = ""
@@ -973,10 +972,9 @@ fn moves_checked(
                 reason = "destination is beyond a symbolic link"
             }
         }
-        for previous in plans {
-            if reason == "" && compare(previous.destination, target) == 0 {
-                reason = "multiple sources for destination"
-            }
+        // Both names became text above, to look at the files.
+        if reason == "" && (destinations[text(target)?] else false) {
+            reason = "multiple sources for the same target"
         }
         if reason != "" {
             if skip_errors { continue }
@@ -985,33 +983,53 @@ fn moves_checked(
         safe_parents(ctx, source, false)?
         safe_parents(ctx, target, false)?
         if whole { (mut directories).push(plans.len) }
+        destinations[text(target)?] = true
         (mut plans).push(MovePlan { source: owned_bytes(source), destination: target })
     }
     // A directory's files are looked at after every name given, as in Git. One
     // that is not there stops the command before the first rename.
     for at in directories {
-        for entry in value.entries {
-            if !under(entry.path, plans[at].source) { continue }
+        var place = place_under(value.entries, plans[at].source, -1)
+        while place >= 0 {
             // Each look is freed; a failed one runs again, for its message.
             var there = false, failed = false
             region looking {
-                there = still_there(ctx, entry.path) else |_| { failed = true; false }
+                there = still_there(ctx, value.entries[place].path) else |_| {
+                    failed = true
+                    false
+                }
             }
-            if failed { there = still_there(ctx, entry.path)? }
-            if there || skip_errors { continue }
-            let target = entry_under(entry, plans[at]).path
-            return Fatal("bad source, source={text(entry.path)?}, destination={text(target)?}")
+            if failed { there = still_there(ctx, value.entries[place].path)? }
+            if !there && !skip_errors {
+                let lost = copy value.entries[place].path,
+                    target = entry_under(value.entries[place], plans[at]).path
+                return Fatal("bad source, source={text(lost)?}, destination={text(target)?}")
+            }
+            place = place_under(value.entries, plans[at].source, place)
         }
     }
     // Moving either would take the other's file from under it. Refused before
     // anything moves, skipping errors or not.
+    if directories.len == 0 { return plans }
+    var parents = Map[str, int]()
+    for i in 0..directories.len {
+        let at = directories.len - 1 - i
+        parents[text(plans[directories[at]].source)?] = directories[at]
+    }
     for plan in plans {
-        for parent in plans {
-            if compare(plan.source, parent.source) != 0 && under(plan.source, parent.source) {
-                return Fatal(
-                    "cannot move both '{text(plan.source)?}' and its parent directory '{text(parent.source)?}'",
-                )
+        // The first of the parents, in the order they were given.
+        var parent = -1
+        region above {
+            for i in 0..plan.source.len {
+                if plan.source[i] != 47 as byte { continue }
+                let at = parents[text(plan.source[0..i]) else |_| { "" }] else -1
+                if at >= 0 && (parent < 0 || at < parent) { parent = at }
             }
+        }
+        if parent >= 0 {
+            return Fatal(
+                "cannot move both '{text(plan.source)?}' and its parent directory '{text(plans[parent].source)?}'",
+            )
         }
     }
     plans
@@ -1063,8 +1081,10 @@ pub fn move_paths(ctx: Context, mut value: index.Index, plans: List[MovePlan]) -
         safe_parents(ctx, plan.source, false)?
         safe_parents(ctx, plan.destination, false)?
         fs_rename(absolute(ctx, plan.source)?, absolute(ctx, plan.destination)?)?
-        for at in 0..value.entries.len {
-            if !under(value.entries[at].path, plan.source) { continue }
+        var next = place_under(value.entries, plan.source, -1)
+        while next >= 0 {
+            let at = next
+            next = place_under(value.entries, plan.source, at)
             // The file's bytes go with the region. The rename is done: a file
             // that cannot be read keeps its words, and with -k one that is not
             // there keeps its place, as in Git.
