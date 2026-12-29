@@ -387,7 +387,7 @@ def sockets(pid):
         elif link == 'anon_inode:[eventpoll]':
             for line in proc_text(pid, 'fdinfo', number).splitlines():
                 words = line.split()
-                if words[:1] == ['tfd:'] and int(words[3], 16) & 1:
+                if words[:1] == ['tfd:'] and int(words[3], 16) & 2:
                     armed.add(words[1])
     found = []
     for table in ('tcp', 'tcp6'):
