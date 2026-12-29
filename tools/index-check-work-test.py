@@ -20,13 +20,13 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import struct
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-GIT_SHA256 = 'c4848492938c4ebfffbefe1fbbaa68b9af90c86d1f6a20e76816c5ff37fcfa60'
 
 
 def inject_block_end(text, marker, line):
@@ -184,7 +184,7 @@ def main():
     p.add_argument('--files', type=int, default=12000)
     a = p.parse_args()
     git = os.environ['DEN_GIT']
-    assert hashlib.sha256(Path(git).read_bytes()).hexdigest() == GIT_SHA256, 'pinned Git digest'
+    runpy.run_path(str(ROOT / 'tools/work-oracle.py'))['require_git'](git)
 
     work = ROOT / 'target' / f'index-check-work-{a.tier}'
     if work.exists():
