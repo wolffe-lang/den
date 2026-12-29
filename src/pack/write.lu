@@ -358,7 +358,7 @@ pub fn writer_add(mut w: Writer, body: Body, name: str) -> () ! PackErrors {
 fn write_whole(mut w: Writer, code: int, data: List[byte], indexed: bool) -> int ! PackErrors {
     var crc = 0
     region streamed {
-        var d = zlib.deflating(entry_header(code, data.len))
+        var d = zlib.deflating(entry_header(code, data.len), data.len)
         while !d.done {
             zlib.deflate_step(mut w.tables, data, mut d) else |e| match e {
                 invalid => { return Unsupported("pack writer compression invalid") },
