@@ -65,6 +65,7 @@ for tier in native release; do
     step "$tier-http-records-build" "$WOLF" build $flag --deny-warnings src/http_records_test.lu -o "target/$tier/http-records-test"
     step "$tier-http-records" "target/$tier/http-records-test"
     step "$tier-push-missing" tools/env python3 -I tools/push-missing-test.py --tier "$tier"
+    step "$tier-push-large" tools/env python3 -I tools/push-large-test.py --tier "$tier"
     step "$tier-http-live" tools/env python3 -I tools/http-live-test.py --tier "$tier"
     step "$tier-http-live-stall" tools/env python3 -I tools/http-live-stall-test.py --tier "$tier"
     step "$tier-large-pack" tools/env python3 -I tools/large-pack-test.py --tier "$tier"
@@ -73,4 +74,4 @@ done
 step release-clone-cost tools/env python3 -I tools/wire-gaps-test.py --tier release --family cost
 step actual-checked-http checked http_test
 step actual-checked-http-advertisement checked http_redirect_test
-echo 'http: native/release units, peers, TLS, memory, refusals, smart-git interop, stall, progress, reconnect, push-missing, live, live-stall, large-pack and wire-gap rows; the release clone cost row; checked units'
+echo 'http: native/release units, peers, TLS, memory, refusals, smart-git interop, stall, progress, reconnect, push-missing, push-large, live, live-stall, large-pack and wire-gap rows; the release clone cost row; checked units'
