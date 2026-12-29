@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Reuse index and tree work during cherry-pick, revert and merge
+
+- Cherry-pick, revert and merge reuse more of the trees and index entries they have already checked. If an index file no longer holds the expected bytes, den reads it again before relying on those records.
+
 ### Reduce work when reading the index and comparing two trees
 
 - Index reads check entries as they decode them and verify cache-tree records without copying their nodes. Comparing two revisions reuses the objects already loaded for each endpoint.
