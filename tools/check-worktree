@@ -61,6 +61,9 @@ for tier in native release; do
     # den#496: a path that ends in a slash names a directory: no command takes, changes
     # or overwrites a file for it, beside Git.
     tools/env python3 -I tools/trailing-slash-test.py --tier "$tier"
+    # den#498: a path that takes the place of a tracked one, a directory for a file or the
+    # reverse, leaves an index that commits, beside Git.
+    tools/env python3 -I tools/displaced-entry-test.py --tier "$tier"
     # den#465: a staged edit the index's cache tree hides survives a merge,
     # cherry-pick, revert and switch; the same commands with a true one, as Git.
     tools/env python3 -I tools/hidden-edit-test.py --tier "$tier"
