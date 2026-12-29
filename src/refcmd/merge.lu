@@ -345,6 +345,53 @@ fn read_tree_entries(
     object.parse_tree(stored.data, "sha1")?
 }
 
+fn is_attr_path_bytes(path: List[byte]) -> bool {
+    let attr = ".gitattributes".bytes()
+    if path.len < attr.len { return false }
+    if path[path.len - attr.len] != 46 as byte { return false }
+    let name = str_from_utf8(path) else |_| { return true }
+    name == ".gitattributes" || name.ends_with("/.gitattributes")
+}
+
+// Single pass checking whether files matches base's exact sorted regular-file
+// path set, returning only the changed index positions and target FlatEntry
+// records so aligned replays never materialize a full flat_files copy.
+fn aligned_replay_changes(
+    base: index.Index,
+    files: List[diff.File],
+    mut changed: List[int],
+    mut targets: List[worktree.FlatEntry],
+) -> bool {
+    if base.entries.len != files.len { return false }
+    for i in 0..files.len {
+        if i > 0 && compare_bytes(base.entries[i - 1].path, base.entries[i].path) >= 0 {
+            return false
+        }
+        if index.stage(base.entries[i]) != 0 ||
+            base.entries[i].extended != 0 ||
+            base.entries[i].flags & 0x8000 != 0 {
+            return false
+        }
+        let mode = files[i].mode
+        if mode != 0o100644 && mode != 0o100755 ||
+            files[i].id.algorithm != "sha1" ||
+            files[i].id.bytes.len != 20 ||
+            compare_bytes(base.entries[i].path, files[i].path) != 0 ||
+            is_attr_path_bytes(files[i].path) {
+            return false
+        }
+        if base.entries[i].stat[6] != mode || !oid.equal(base.entries[i].id, files[i].id) {
+            (mut changed).push(i)
+            (mut targets).push(worktree.FlatEntry {
+                path: copy files[i].path,
+                mode: mode,
+                id: copy files[i].id,
+            })
+        }
+    }
+    true
+}
+
 fn tree_list(
     ctx: worktree.Context,
     files: List[diff.File],
@@ -352,8 +399,23 @@ fn tree_list(
     base: index.Index,
     proven_base: bool,
     inside: List[oid.Oid],
+    pre_aligned: bool,
+    pre_pos: List[int],
+    pre_targets: List[worktree.FlatEntry],
 ) -> List[index.TreeAssembly] ! commit.CommitErrors {
-    [tree_objects(ctx, files, supplied, base, proven_base, inside)?]
+    [
+        tree_objects(
+            ctx,
+            files,
+            supplied,
+            base,
+            proven_base,
+            inside,
+            pre_aligned,
+            pre_pos,
+            pre_targets,
+        )?,
+    ]
 }
 
 /// A true merge's one scan of the work tree before its writes, pushed onto out
@@ -415,6 +477,9 @@ fn tree_objects(
     base: index.Index,
     proven_base: bool,
     inside: List[oid.Oid],
+    pre_aligned: bool,
+    pre_pos: List[int],
+    pre_targets: List[worktree.FlatEntry],
 ) -> index.TreeAssembly ! commit.CommitErrors {
     // One reader answers which objects are stored already (most trees of a
     // merged tree are): each pack index is parsed once.
@@ -432,21 +497,31 @@ fn tree_objects(
         base.extensions[0].signature == "TREE" {
         var aligned = true
         var changed_pos = List[int](), changed_modes = List[int](), changed_ids = List[oid.Oid]()
-        for i in 0..files.len {
-            let mode = files[i].mode
-            if index.stage(base.entries[i]) != 0 ||
-                base.entries[i].extended & 0x2000 != 0 ||
-                mode != 0o100644 && mode != 0o100755 && mode != 0o120000 && mode != 0o160000 ||
-                files[i].id.algorithm != "sha1" ||
-                files[i].id.bytes.len != 20 ||
-                compare_bytes(base.entries[i].path, files[i].path) != 0 {
-                aligned = false
-                break
+        if pre_aligned {
+            changed_pos = copy pre_pos
+            (mut changed_modes).reserve(pre_targets.len)
+            (mut changed_ids).reserve(pre_targets.len)
+            for item in pre_targets {
+                (mut changed_modes).push(item.mode)
+                (mut changed_ids).push(copy item.id)
             }
-            if base.entries[i].stat[6] != mode || !oid.equal(base.entries[i].id, files[i].id) {
-                (mut changed_pos).push(i)
-                (mut changed_modes).push(mode)
-                (mut changed_ids).push(copy files[i].id)
+        } else {
+            for i in 0..files.len {
+                let mode = files[i].mode
+                if index.stage(base.entries[i]) != 0 ||
+                    base.entries[i].extended & 0x2000 != 0 ||
+                    mode != 0o100644 && mode != 0o100755 && mode != 0o120000 && mode != 0o160000 ||
+                    files[i].id.algorithm != "sha1" ||
+                    files[i].id.bytes.len != 20 ||
+                    compare_bytes(base.entries[i].path, files[i].path) != 0 {
+                    aligned = false
+                    break
+                }
+                if base.entries[i].stat[6] != mode || !oid.equal(base.entries[i].id, files[i].id) {
+                    (mut changed_pos).push(i)
+                    (mut changed_modes).push(mode)
+                    (mut changed_ids).push(copy files[i].id)
+                }
             }
         }
         if aligned {
@@ -1041,11 +1116,21 @@ fn merge_command_with(
     if paired.len == 1 && paired[0].trees.missing != "" {
         return Fatal("unable to read tree ({paired[0].trees.missing})")
     }
-    let flat = if paired.len == 1 then copy paired[0].trees.target else flat_files(plan.files)
     // A changed or disappeared index invalidates the earlier pass. If
     // the proof holds, the reset target is the current index, down to its
     // cache bytes. No files or index entries would change in that reset.
     if parses != 0 || tx.value.entries.len != compared_count { pass = worktree.no_replay_pass() }
+    var aligned = false
+    var changed_pos = List[int](), changed_targets = List[worktree.FlatEntry]()
+    if !fast && paired.len == 0 && pass.count > 0 {
+        aligned = aligned_replay_changes(tx.value, plan.files, mut changed_pos, mut changed_targets)
+    }
+    var flat = List[worktree.FlatEntry]()
+    if paired.len == 1 {
+        flat = copy paired[0].trees.target
+    } else if !aligned {
+        flat = flat_files(plan.files)
+    }
     if !fast && pass.count == 0 {
         // tx.value is as index.begin parsed it: at no parse, the value the dirt
         // check scanned, whose scan the transition takes.
@@ -1072,7 +1157,17 @@ fn merge_command_with(
     var assembled = List[WrittenRoot]()
     if !fast {
         (mut assembled).push(
-            assembled_root(ctx, plan.files, plan.supplied, tx.value, pass.recorded, inside)?,
+            assembled_root(
+                ctx,
+                plan.files,
+                plan.supplied,
+                tx.value,
+                pass.recorded,
+                inside,
+                aligned,
+                changed_pos,
+                changed_targets,
+            )?,
         )
     }
     if !fast { read_changed_trees(ctx, head.commits[0], assembled[0].root)? }
@@ -1080,7 +1175,13 @@ fn merge_command_with(
     // (a merge writes only AUTO_MERGE, under .git), so the transition takes the
     // check's scan of the work tree.
     var refused = false, scanned = List[worktree.Snapshot]()
-    if !worktree.replay_safe(ctx, tx.value, flat, mut pass) {
+    let safe = if aligned {
+        worktree.replay_safe_changes(ctx, tx.value, changed_pos, changed_targets, mut pass)
+    } else {
+        worktree.replay_safe(ctx, tx.value, flat, mut pass)
+    }
+    if !safe {
+        if flat.len == 0 && plan.files.len > 0 { flat = flat_files(plan.files) }
         work.scans += 1
         region safety {
             // A fast-forward's tx.value is as index.begin parsed it (it makes no
@@ -1133,7 +1234,19 @@ fn merge_command_with(
     // tx.value is unchanged since the safety check: a merge's check scanned and
     // validated the first transition's index, and a fast-forward's held
     // index.begin's parse.
-    if pass.count != 0 {
+    if aligned && pass.count != 0 {
+        if !worktree.replay_transition_changes(
+            ctx,
+            mut tx.value,
+            changed_pos,
+            changed_targets,
+            mut pass,
+            assembled[0].record,
+        )? {
+            if flat.len == 0 && plan.files.len > 0 { flat = flat_files(plan.files) }
+            worktree.replay_transition(ctx, mut tx.value, flat, mut pass, assembled[0].record)?
+        }
+    } else if pass.count != 0 {
         worktree.replay_transition(ctx, mut tx.value, flat, mut pass, assembled[0].record)?
     } else {
         transition_released(ctx, mut tx.value, flat, scanned, true, mut work.scans)?
