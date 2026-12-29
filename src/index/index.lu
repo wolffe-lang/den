@@ -301,33 +301,35 @@ pub fn parse_counted(data: List[byte], mut parses: int) -> Index ! IndexErrors {
             if entries_ok && !valid_path(built) { entries_ok = false }
             built
         } else {
-            let scan_end = if end < data.len then end else data.len
+            let dlen = data.len
             var stop = pos
             var comp_start = pos
             var path_ok = true
-            while stop < scan_end {
+            while stop < dlen {
                 let b = data[stop]
-                if b == 0 as byte { break }
-                if b == 47 as byte {
-                    let clen = stop - comp_start
-                    if clen == 0 {
-                        path_ok = false
-                    } else if data[comp_start] == 46 as byte &&
-                        (
-                            clen == 1 ||
-                                clen == 2 && data[comp_start + 1] == 46 as byte ||
-                                clen == 4 &&
-                                    data[comp_start + 1] == 103 as byte &&
-                                    data[comp_start + 2] == 105 as byte &&
-                                    data[comp_start + 3] == 116 as byte
-                        ) {
-                        path_ok = false
+                if b <= 47 as byte {
+                    if b == 0 as byte { break }
+                    if b == 47 as byte {
+                        let clen = stop - comp_start
+                        if clen == 0 {
+                            path_ok = false
+                        } else if data[comp_start] == 46 as byte &&
+                            (
+                                clen == 1 ||
+                                    clen == 2 && data[comp_start + 1] == 46 as byte ||
+                                    clen == 4 &&
+                                        data[comp_start + 1] == 103 as byte &&
+                                        data[comp_start + 2] == 105 as byte &&
+                                        data[comp_start + 3] == 116 as byte
+                            ) {
+                            path_ok = false
+                        }
+                        comp_start = stop + 1
                     }
-                    comp_start = stop + 1
                 }
                 stop += 1
             }
-            if stop == scan_end { return invalid_index }
+            if stop >= end { return invalid_index }
             let tail = stop - comp_start
             if stop == pos || tail == 0 {
                 path_ok = false
@@ -350,9 +352,16 @@ pub fn parse_counted(data: List[byte], mut parses: int) -> Index ! IndexErrors {
         if flags & 0xfff != name_flags(path) { return invalid_index }
         pos += 1
         if version != 4 {
-            while pos - start & 7 != 0 {
-                if pos == end || data[pos] != 0 as byte { return invalid_index }
-                pos += 1
+            let rem = pos - start & 7
+            if rem != 0 {
+                let pad_end = pos + (8 - rem)
+                if pad_end > end { return invalid_index }
+                let pdlen = data.len
+                if pad_end > pdlen { return invalid_index }
+                while pos < pad_end {
+                    if data[pos] != 0 as byte { return invalid_index }
+                    pos += 1
+                }
             }
         }
         if entries_ok && entry_idx > 0 {
