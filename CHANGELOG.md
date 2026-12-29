@@ -259,6 +259,16 @@
   of ten pushes, and `tools/pack-memory-test.py` holds den to them, on both tiers, and
   the writer to its memory.
 
+### A large loose object is read once
+
+- den held a loose object it read four times over: as the file, inflated in a list
+  that grew a byte at a time, without its header, and copied for the caller. Reading
+  a file of 32 MB took 192 MiB (den#530). A loose object whose file is above 64 KiB is
+  now read and inflated a piece at a time into the one list the caller gets, and its
+  identity is checked there.
+- Damage is named as before: `tools/pack-memory-test.py` breaks such an object in 25
+  ways and compares with `tests/loose-refusals.json`, recorded before the change.
+
 ### check-progress runs every step after a red one
 
 - `tools/check-progress` stopped at its first failing step, so one red row hid

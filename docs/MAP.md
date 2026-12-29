@@ -270,6 +270,9 @@ bytes, a type code and a size an object; `plan_len`, `plan_name`,
 `plan_into`), each step in its own region; `have_set` is the omitted closure
 of haves, `plan_more` adds the closure of more roots (include-tag's tags), and
 `closure` keeps its names-list answer for its other callers.
+`object.read_object`, `read_loaded` and `read_cached` open a loose file once: one
+above 64 KiB goes in windows into the list they return (`loose_large`), and any
+fault sends the read down the whole path, which names it (den#530).
 `object.read_cached` and `pack.session_cached` read as `read_loaded` does but
 rebuild delta bases through the session's `pack.Cache` (256 direct-mapped
 slots by pack and offset, objects of at most 16 KiB, entered only once their
