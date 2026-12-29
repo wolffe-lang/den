@@ -66,6 +66,8 @@ def rows(git, den, root):
     seed = root / 'seed'
     seed.mkdir()
     run(seed, 'init', '-q', '--template=', '-b', 'main')
+    run(seed, 'config', 'maintenance.auto', 'false')
+    run(seed, 'config', 'gc.auto', '0')
     run(seed, 'config', 'index.version', '2')
     for path in PATHS:
         (seed / path).parent.mkdir(parents=True, exist_ok=True)
