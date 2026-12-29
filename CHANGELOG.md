@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Reduce work when reading the index and comparing two trees
+
+- Index reads check entries as they decode them and verify cache-tree records without copying their nodes. Comparing two revisions reuses the objects already loaded for each endpoint.
+
 ### mv of many files searches the index instead of walking through it
 
 - `mv` went through every index entry twice for each file named, and compared every
