@@ -259,6 +259,15 @@
   of ten pushes, and `tools/pack-memory-test.py` holds den to them, on both tiers, and
   the writer to its memory.
 
+### A large packed object is read once
+
+- The same for an entry of a pack that is no delta and above 64 KiB: it was held
+  inflated and copied three times on its way to the pack writer. Reading one of 32 MB
+  took 105 MiB (den#530). It is now inflated into the one list its reader keeps, its
+  CRC, size and identity checked there. A delta's result is copied once less.
+- Damage is named as before: 21 broken entries of each kind are compared with
+  `tests/packed-refusals.json`, recorded before the change.
+
 ### A large loose object is read once
 
 - den held a loose object it read four times over: as the file, inflated in a list
