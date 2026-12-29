@@ -113,9 +113,6 @@ def main():
                 p = run(take, x, *words, *paths.split(), check=False)
                 left = run(take, 'sh', '-c', 'find . -path ./.git -prune -o -type f -exec cksum {} + -o -type l -print | sort').stdout
                 seen.append((p.returncode, p.stdout, p.stderr, run(take, git, 'ls-files', '-s', '-t').stdout, left, (take / '.git/index.lock').exists()))
-            # den names a path that matches nothing without the slash it was given.
-            if paths == 'new/' and seen[1][2] == seen[0][2].replace(b"'new/'", b"'new'"):
-                seen[1] = seen[1][:2] + (seen[0][2],) + seen[1][3:]
             if seen[0] != seen[1]:
                 wrong.append((paths, [k for k, v in zip(('exit', 'stdout', 'stderr', 'index', 'files', 'lock'), zip(*seen)) if v[0] != v[1]]))
         row('take-' + form, wrong, len(PATHS))

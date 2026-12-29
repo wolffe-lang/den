@@ -68,6 +68,7 @@ fn refuse_broken(ctx: worktree.Context, value: index.Index) -> () ! worktree.Wor
             quiet: true,
             dry_run: false,
             ignore_unmatch: false,
+            words: [],
         }) else |e| { (mut got).push("{e}"); List[List[byte]]() }
         given = copy bad
         worktree.restore_paths(ctx, mut given, [raw("a")], worktree.RestoreOptions {
@@ -75,6 +76,7 @@ fn refuse_broken(ctx: worktree.Context, value: index.Index) -> () ! worktree.Wor
             worktree: true,
             source: "",
             overlay: false,
+            words: [],
         }) else |e| { (mut got).push("{e}") }
         let _ = worktree.plan_moves(ctx, bad, [raw("a")], raw("elsewhere"), false, false) else |e| {
             (mut got).push("{e}")
@@ -150,7 +152,8 @@ fn exercise(root: str) -> int ! worktree.WorkErrors {
     tx = index.begin(repo, 1000000000, 0)?
     worktree.restore_paths(ctx, mut tx.value, [
         raw("a"),
-    ], worktree.RestoreOptions { staged: false, worktree: true, source: "", overlay: false })?
+    ], worktree.
+        RestoreOptions { staged: false, worktree: true, source: "", overlay: false, words: [] })?
     index.commit(mut tx)?
     assert(fs.read_text("{root}/a")? == "first\n")
     let source_restore_before = repository.read_bytes("{repo.gitdir}/index", 1000000000)?
@@ -162,6 +165,7 @@ fn exercise(root: str) -> int ! worktree.WorkErrors {
         worktree: true,
         source: "HEAD",
         overlay: false,
+        words: [],
     })?
     assert(hex(index.serialize(tx.value)?) == hex(source_restore_value))
     index.abort(mut tx)
@@ -187,6 +191,7 @@ fn exercise(root: str) -> int ! worktree.WorkErrors {
         quiet: true,
         dry_run: false,
         ignore_unmatch: false,
+        words: [],
     })?
     assert(removed.len == 1)
     index.commit(mut tx)?

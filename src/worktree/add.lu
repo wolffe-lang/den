@@ -29,6 +29,8 @@ pub struct AddOptions {
     chmod: int,
     verbose: bool,
     dry_run: bool,
+    /// The paths as their user wrote them, for messages, or none.
+    words: List[str],
 }
 
 /// Default add stages exactly the selected paths, including their deletions.
@@ -42,6 +44,7 @@ pub fn add_options() -> AddOptions {
         chmod: -1,
         verbose: false,
         dry_run: false,
+        words: [],
     }
 }
 
@@ -114,6 +117,27 @@ fn path_present(ctx: Context, path: List[byte]) -> bool ! WorkErrors {
         io => { return io },
     }
     true
+}
+
+/// lstat's record of what path names, none where that is nothing: below a file,
+/// or a slash after what is no directory. A path beyond a symbolic link, the
+/// link's own name with a slash after it too, is refused in Git's words.
+fn named_record(ctx: Context, path: List[byte], word: str) -> List[int] ! WorkErrors {
+    for i in 0..path.len {
+        if path[i] != 47 as byte { continue }
+        let info = fs_lstat(absolute(ctx, path[0..i])?) else |e| match e {
+            not_found => { return List[int]() },
+            denied => { return denied },
+            io => { return io },
+        }
+        if info[0] == 3 { return Fatal("pathspec '{word}' is beyond a symbolic link") }
+        if info[0] != 1 { return List[int]() }
+    }
+    fs_lstat(absolute(ctx, unslashed(path))?) else |e| match e {
+        not_found => { return List[int]() },
+        denied => { return denied },
+        io => { return io },
+    }
 }
 
 // Keep the walk's warnings once per message, as ignore's queries do.
@@ -200,13 +224,24 @@ pub fn stage_paths_with_warnings(
 pub fn stage_paths_observed(
     ctx: Context,
     mut value: index.Index,
-    paths: List[List[byte]],
+    specs: List[List[byte]],
     options: AddOptions,
     mut warnings: List[str],
     mut observer: observe.Observer,
 ) -> List[List[byte]] ! WorkErrors {
-    validate_specs(paths)?
+    validate_specs(specs)?
     let _ = index.serialize(value)?
+    var paths = settled(value, specs)
+    var kinds = List[int]()
+    for i in 0..paths.len {
+        let info = named_record(ctx, paths[i], asked(options.words, specs, i)?)?
+        (mut kinds).push(if info.len == 0 then -1 else info[0])
+        // A directory that is there is asked for by its name, unless the index
+        // still has a file of that name.
+        if slashed(paths[i]) && info.len > 0 && index_at(value.entries, unslashed(paths[i])) < 0 {
+            paths[i] = unslashed(paths[i])
+        }
+    }
     // A path inside a submodule belongs to the submodule's own index (den#77
     // work rows).
     for path in paths {
@@ -248,24 +283,19 @@ pub fn stage_paths_observed(
     var candidates = tracked_candidates_counted(current.entries, paths, mut comparisons)
     var ignored = List[List[byte]]()
     if !options.force && !options.update {
-        for path in paths {
-            if path.len == 0 { continue }
+        for at in 0..paths.len {
+            let path = unslashed(paths[at])
+            if path.len == 0 || kinds[at] != 1 { continue }
             var tracked = false
             for entry in current.entries { if under(entry.path, path) { tracked = true; break } }
             if tracked { continue }
-            let info = fs_lstat(absolute(ctx, path)?) else |e| match e {
-                not_found => { continue },
-                denied => { return denied },
-                io => { return io },
-            }
-            if info[0] == 1 &&
-                ignore.query_with_warnings(
-                    ctx.repo,
-                    ctx.root,
-                    text(path)?,
-                    true,
-                    mut warnings,
-                )?.ignored {
+            if ignore.query_with_warnings(
+                ctx.repo,
+                ctx.root,
+                text(path)?,
+                true,
+                mut warnings,
+            )?.ignored {
                 (mut ignored).push(owned_bytes(path))
             }
         }
@@ -305,6 +335,15 @@ pub fn stage_paths_observed(
             (mut candidates).push(copy file.path)
         }
     }
+    for at in 0..paths.len {
+        let path = copy paths[at]
+        var matched = false
+        for candidate in candidates { if under(candidate, path) { matched = true; break } }
+        for entry in current.entries { if under(entry.path, path) { matched = true; break } }
+        if !matched && (options.update || kinds[at] < 0) {
+            return Pathspec(asked(options.words, specs, at)?)
+        }
+    }
     if ignored.len > 0 {
         var message = "The following paths are ignored by one of your .gitignore files:\n"
         for path in ignored { message += "{text(path)?}\n" }
@@ -314,14 +353,6 @@ pub fn stage_paths_observed(
             message = message[0..message.len - 1]
         }
         return Failure(message)
-    }
-    for path in paths {
-        var matched = false
-        for candidate in candidates { if under(candidate, path) { matched = true; break } }
-        for entry in current.entries { if under(entry.path, path) { matched = true; break } }
-        if !matched && (options.update || !path_present(ctx, path)?) {
-            return Pathspec(text(path)?)
-        }
     }
     // Resolve every newly selected embedded repository before writing any
     // outer object or index entry. A child pathspec alone selects no entry,

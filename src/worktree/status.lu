@@ -137,7 +137,7 @@ fn limited(rows: List[StatusRow], paths: List[List[byte]]) -> List[StatusRow] {
 }
 
 fn renames(snapshot: Snapshot, options: StatusOptions) -> List[StatusRow] ! WorkErrors {
-    var rows = limited(snapshot.rows, options.paths)
+    var rows = limited(snapshot.rows, settled(snapshot.index, options.paths))
     if !options.renames { return rows }
     var before = List[rename.Candidate](), after = List[rename.Candidate]()
     var source_rows = List[int](), destination_rows = List[int]()
@@ -216,7 +216,7 @@ fn grouped(snapshot: Snapshot, rows: List[StatusRow], options: StatusOptions) ->
                 if row.path[i] != 47 as byte { continue }
                 let directory = row.path[0..i]
                 // A directory above every path given is not collapsed into.
-                if !selected(directory, options.paths) { continue }
+                if !selected(row.path[0..i + 1], options.paths) { continue }
                 var tracked = false
                 for entry in snapshot.index.entries {
                     if under(entry.path, directory) { tracked = true; break }

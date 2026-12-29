@@ -151,7 +151,34 @@ fn valid_relative(path: List[byte]) -> bool {
 }
 
 fn validate_specs(paths: List[List[byte]]) -> () ! WorkErrors {
-    for path in paths { if path.len != 0 && !valid_relative(path) { return invalid } }
+    for path in paths { if path.len != 0 && !valid_relative(unslashed(path)) { return invalid } }
+}
+
+/// Whether a path asked for ends in a slash: it names a directory, and a file
+/// of that name is no match (gitglossary(7), pathspec).
+fn slashed(path: List[byte]) -> bool { path.len > 0 && path[path.len - 1] == 47 as byte }
+
+fn unslashed(path: List[byte]) -> List[byte] {
+    if slashed(path) then owned_bytes(path[0..path.len - 1]) else owned_bytes(path)
+}
+
+/// paths with the slash dropped from each that names a submodule of value: one
+/// entry stands for the submodule's directory.
+fn settled(value: index.Index, paths: List[List[byte]]) -> List[List[byte]] {
+    var out = List[List[byte]]()
+    for path in paths {
+        let bare = unslashed(path)
+        (mut out).push(
+            if slashed(path) && gitlink_at(value, bare) >= 0 then bare else owned_bytes(path),
+        )
+    }
+    out
+}
+
+/// The path at i of paths as its user wrote it, where words holds that.
+fn asked(words: List[str], paths: List[List[byte]], i: int) -> str ! WorkErrors {
+    if words.len == paths.len { return copy words[i] }
+    text(paths[i])?
 }
 
 fn bytes_add(mut out: List[byte], bytes: List[byte]) { for b in bytes { (mut out).push(b) } }
@@ -173,11 +200,13 @@ fn text(path: List[byte]) -> str ! WorkErrors {
     }
 }
 
+/// Whether path is directory or below it: only below it where directory ends in
+/// a slash (slashed).
 fn under(path: List[byte], directory: List[byte]) -> bool {
     if directory.len == 0 { return true }
     if path.len < directory.len { return false }
     for i in 0..directory.len { if path[i] != directory[i] { return false } }
-    path.len == directory.len || path[directory.len] == 47 as byte
+    path.len == directory.len || path[directory.len] == 47 as byte || slashed(directory)
 }
 
 /// object.abbrev_setting, with the values Git refuses refused in Git's words:
@@ -355,6 +384,24 @@ pub fn discover(start: str) -> Context ! WorkErrors {
 /// Empty output names the root. No symlink is followed during normalization.
 pub fn normalize(ctx: Context, path: str) -> List[byte] ! WorkErrors {
     normalize_inner(ctx, path, true)?
+}
+
+/// normalize, keeping one slash at the end where the word says its last part is
+/// a directory: it ends in "/", "/." or "/..", as in Git `d/x/..` is `d/`.
+pub fn normalize_spec(ctx: Context, path: str) -> List[byte] ! WorkErrors {
+    var out = normalize_inner(ctx, path, true)?
+    if out.len > 0 &&
+        path != ctx.root &&
+        (
+            path == "." ||
+                path == ".." ||
+                path.ends_with("/") ||
+                path.ends_with("/.") ||
+                path.ends_with("/..")
+        ) {
+        (mut out).push(47 as byte)
+    }
+    out
 }
 
 fn normalize_literal(ctx: Context, path: str) -> List[byte] ! WorkErrors {
@@ -1186,7 +1233,10 @@ fn flatten_walk(
                 // Given paths, a directory is entered only on the way to one or
                 // below one, and nothing else is kept.
                 if !selected(path, paths) &&
-                    !(child.mode == 0o40000 && selector_inside(paths, path)) {
+                    !(
+                        (child.mode == 0o40000 || child.mode == 0o160000) &&
+                            selector_inside(paths, path)
+                    ) {
                     continue
                 }
                 if child.mode == 0o40000 {
