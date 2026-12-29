@@ -249,22 +249,185 @@ pub fn replay_transition(
         transition(ctx, mut value, target, "merge")?
         return
     }
-    let blank = replay_snapshot(ctx, head(ctx)?, index.empty(2)?, [])
-    var observer = observe.disabled()
-    transition_staged_observed(
-        ctx,
-        mut value,
-        target,
-        "merge",
-        false,
-        Map[str, List[byte]](),
-        true,
-        [blank],
-        true,
-        record,
-        mut observer,
-    )?
+    replay_apply(ctx, mut value, target, pass, record)?
     pass.recorded = index.holds_record(value, record)
+}
+
+// Whether the changed entries in value match target's mode, id and path and
+// are merged regular entries. replay_safe has already proved the same for
+// every unchanged position in strict path order.
+fn replay_holds_target(value: index.Index, target: List[FlatEntry], changed: List[int]) -> bool {
+    for pos in changed {
+        if index.stage(value.entries[pos]) != 0 ||
+            value.entries[pos].extended & 0x2000 != 0 ||
+            value.entries[pos].stat[6] != target[pos].mode ||
+            !oid.equal(value.entries[pos].id, target[pos].id) ||
+            compare(value.entries[pos].path, target[pos].path) != 0 {
+            return false
+        }
+    }
+    true
+}
+
+// Install and re-hash one changed regular file for an aligned replay pass.
+fn replay_install_path(
+    ctx: Context,
+    reader: object.Reader,
+    prior: index.Entry,
+    desired: FlatEntry,
+    filemode: bool,
+    symlinks: bool,
+) -> index.Entry ! WorkErrors {
+    var entry = cached_entry(desired, [copy prior])
+    install(ctx, reader, desired)?
+    let file = hash_file(
+        ctx,
+        desired.path,
+        [copy entry],
+        filemode,
+        symlinks,
+        false,
+    ) else |e| match e {
+        not_found => { return entry },
+        Fatal(message) => { return Fatal(message) },
+        _ => { return Unsupported("tree transition unreadable path {text(desired.path)?}: {e}") },
+    }
+    if file.mode == desired.mode && oid.equal(file.id, desired.id) {
+        entry = entry_for(file, [copy entry], add_options())?
+        entry.stat[6] = desired.mode
+    }
+    entry
+}
+
+// In-place apply for replay_safe: verify every changed blob before writing,
+// update only changed work-tree files and index slots, and install record as
+// the TREE extension without copying or re-sorting unchanged entries.
+fn replay_apply(
+    ctx: Context,
+    mut value: index.Index,
+    target: List[FlatEntry],
+    pass: ReplayPass,
+    record: List[byte],
+) -> () ! WorkErrors {
+    var reader = object.reader_batch(ctx.repo)
+    defer object.release(mut reader)
+    var error_payload = "", raised = 0
+    for pos in pass.changed {
+        region verify {
+            let data = object.read_loaded(reader, target[pos].id, 1000000000) else |e| match e {
+                invalid => { return invalid },
+                invalid_oid => { return invalid_oid },
+                unsupported_format => { return unsupported_format },
+                bad_header => { return bad_header },
+                bad_size => { return bad_size },
+                bad_oid => { return bad_oid },
+                truncated => { return truncated },
+                dictionary => { return dictionary },
+                checksum => { return checksum },
+                limit => { return limit },
+                trailing => { return trailing },
+                unsupported_level => { return unsupported_level },
+                not_found => { return not_found },
+                denied => { return denied },
+                io => { return io },
+                exists => { return exists },
+                unsupported => { return unsupported },
+                Unsupported(message) => {
+                    error_payload = copy message
+                    raised = 1
+                    break
+                },
+                ambiguous => { return ambiguous },
+                cross_device => { return cross_device },
+            }
+            if data.kind != "blob" { return bad_oid }
+        }
+    }
+    if raised == 1 { return Unsupported(error_payload) }
+    let filemode = config_bool(ctx, "core.filemode", true)?
+    let symlinks = config_bool(ctx, "core.symlinks", true)?
+    var updated = List[index.Entry]()
+    (mut updated).reserve(pass.changed.len)
+    for pos in pass.changed {
+        region one {
+            let entry = replay_install_path(
+                ctx,
+                reader,
+                value.entries[pos],
+                target[pos],
+                filemode,
+                symlinks,
+            ) else |e| match e {
+                invalid_index => { return invalid_index },
+                unmerged => { return unmerged },
+                invalid_tree => { return invalid_tree },
+                duplicate_name => { return duplicate_name },
+                invalid => { return invalid },
+                invalid_oid => { return invalid_oid },
+                unsupported_format => { return unsupported_format },
+                bad_header => { return bad_header },
+                bad_size => { return bad_size },
+                bad_oid => { return bad_oid },
+                truncated => { return truncated },
+                dictionary => { return dictionary },
+                checksum => { return checksum },
+                limit => { return limit },
+                trailing => { return trailing },
+                unsupported_level => { return unsupported_level },
+                not_found => { return not_found },
+                denied => { return denied },
+                io => { return io },
+                exists => { return exists },
+                unsupported => { return unsupported },
+                Unsupported(message) => {
+                    error_payload = copy message
+                    raised = 1
+                    break
+                },
+                ambiguous => { return ambiguous },
+                cross_device => { return cross_device },
+                invalid_header => { return invalid_header },
+                utf8 => { return utf8 },
+                Pathspec(message) => {
+                    error_payload = copy message
+                    raised = 2
+                    break
+                },
+                Fatal(message) => {
+                    error_payload = copy message
+                    raised = 3
+                    break
+                },
+                Failure(message) => {
+                    error_payload = copy message
+                    raised = 4
+                    break
+                },
+            }
+            (mut updated).push(copy entry)
+        }
+    }
+    if raised == 1 { return Unsupported(error_payload) }
+    if raised == 2 { return Pathspec(error_payload) }
+    if raised == 3 { return Fatal(error_payload) }
+    if raised == 4 { return Failure(error_payload) }
+    var k = pass.changed.len
+    while k > 0 {
+        k -= 1
+        let entry = (mut updated).pop() else |_| { return invalid_index }
+        value.entries[pass.changed[k]] = entry
+    }
+    if record.len > 0 && replay_holds_target(value, target, pass.changed) {
+        value.extensions = [index.Extension { signature: "TREE", data: copy record }]
+        return
+    }
+    var cache = List[List[byte]]()
+    region tree { cache = copy built_cache(value) }
+    if cache.len != 1 {
+        let tree = index.build_trees(value)?
+        cache = [copy tree.cache]
+    }
+    value.extensions = [index.Extension { signature: "TREE", data: copy cache[0] }]
 }
 
 /// Validate merge safety before publishing newly synthesized blob bodies. Map

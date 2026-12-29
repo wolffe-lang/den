@@ -152,9 +152,23 @@ fn replay_target(
         !replay_head(ctx, pass)? {
         return false
     }
+    let attr_len = ".gitattributes".len
     for i in 0..target.len {
+        if i > 0 && compare(value.entries[i - 1].path, value.entries[i].path) >= 0 {
+            return false
+        }
+        if index.stage(value.entries[i]) != 0 ||
+            value.entries[i].extended != 0 ||
+            value.entries[i].flags & 0x8000 != 0 {
+            return false
+        }
         if compare(value.entries[i].path, target[i].path) != 0 ||
             target[i].mode != 0o100644 && target[i].mode != 0o100755 {
+            return false
+        }
+        if target[i].path.len >= attr_len &&
+            target[i].path[target[i].path.len - attr_len] == 46 as byte &&
+            is_attributes_path(target[i].path)? {
             return false
         }
         if value.entries[i].stat[6] == target[i].mode &&
