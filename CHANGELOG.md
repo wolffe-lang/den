@@ -196,6 +196,15 @@
   after 10,000 records and wants them equal: 224,880 and 2,240,880 before, 880 and
   880 now.
 
+### A push over HTTPS no longer keeps what it has encrypted
+
+- den sent a request over TLS in records of 16 KiB and kept about 880 KB of working
+  memory for each until the command ended (den#516). A push of 20 MB used more than
+  1 GB of memory, and a larger one could exhaust the machine. Each record is now
+  made in memory of its own, which is freed when it is sent.
+- `src/http_records_test.lu` sends a request of 20 records and one of 80 and wants
+  the connection to keep the same: 17,604,512 and 70,379,552 bytes before.
+
 ### check-progress runs every step after a red one
 
 - `tools/check-progress` stopped at its first failing step, so one red row hid
