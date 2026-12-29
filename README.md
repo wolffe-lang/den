@@ -273,7 +273,10 @@ A warm `status`'s memory is gated in minor page faults instead, by
 `tools/status-faults-test.py` (Linux only): the least of nine runs on the same
 fixture, den run from a copy of its binary in memory so that the count does
 not depend on how the host's page cache maps the file, against a bound of the
-measure plus half a chunk (448 native, 422 release; Git reads about 162).
+measure plus half a chunk (415 native, 365 release; Git reads about 170). The
+bounds hold for the pinned toolchain and 4 KiB pages; after a move of either
+they are measured again by the rule the test states, never loosened by hand. A
+rise of less than one 64 KiB chunk still passes.
 
 Every peak read through `tools/minimal-parent.c`, den's and Git's alike, is read
 with the measured program's own file evicted from the page cache just before it

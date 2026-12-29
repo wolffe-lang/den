@@ -23,17 +23,29 @@ A minor fault is a page the process touches for the first time. den's ambient
 region never frees (wolf-lang#191), so its faults past start-up follow the
 bytes a status allocates: 28 chunks of 64 KiB on this fixture while den
 deep-copied values it was done with (a plain push copies its operand, one
-allocation of 46 bytes and up per list it reaches), 20 after. The bounds,
-warm status:
+allocation of 46 bytes and up per list it reaches), 20 after; it allocates less
+now. The bounds, warm status:
 
-  status-faults-warm-native    at most 448 faults (571 before)
-  status-faults-warm-release   at most 422 faults (545 before)
+  status-faults-warm-native    at most 415 faults
+  status-faults-warm-release   at most 365 faults
 
-Each is the change's measure plus 8, half a chunk: the least of 31 samples
-(440 and 414) from a measure that ran the base and the head interleaved in one
-hold, each binary from a copy in memory. Every comparison of den's memory is
-taken that way, never across two holds, whose spread alone moves a peak by
-0.5 MiB.
+Each is a measure plus 8, half a chunk. The rule: two heads of den, and one of
+them with a planted list of one chunk kept to status's end, run interleaved in
+one hold with Git, each from a copy in memory, 31 rounds, three times over with
+new copies. The bound is the larger of the two heads' least of 31 in any pass
+(407 and 357), plus 8. It stands only if no nine samples in a row would fail it
+(the highest least of nine was 409 and 359) and the planted chunk is over it in
+every pass (its least was 418 and 369). The earlier bounds, 448 and 422, were
+set the same way when den allocated more, and let that chunk through.
+
+What they hold for: the pinned toolchain (wolf-toolchain.toml) and 4 KiB pages.
+Another compiler or library lays memory out anew, and another page size counts
+something else; the row refuses the latter. If a move of the toolchain turns
+the row red, or makes den allocate less, measure again by the same rule. Never
+loosen a bound by hand.
+
+What they miss: a rise of less than one chunk. The planted one costs 12 to 15
+faults and clears the bounds by 3 and 4.
 
 Linux only: a macOS page is 16 KiB and the fixture needs the pinned Linux Git,
 so elsewhere each row SKIPs by name.
@@ -47,7 +59,8 @@ import subprocess
 import sys
 
 R = Path(__file__).resolve().parent.parent
-BOUND = {'native': 448, 'release': 422}
+BOUND = {'native': 415, 'release': 365}
+PAGE = 4096
 RUNS = 9
 
 
@@ -84,6 +97,8 @@ def main():
         print('SKIP %s reason=Linux only (a macOS page is 16 KiB; the fixture needs the pinned Linux Git)' % name,
               flush=True)
         return
+    if resource.getpagesize() != PAGE:
+        raise SystemExit('FAIL %s the bound is for pages of %d bytes, not %d' % (name, PAGE, resource.getpagesize()))
     den = R / 'target' / a.tier / 'den'
     if not den.is_file():
         raise SystemExit('FAIL status-faults-input: build target/%s/den first' % a.tier)
