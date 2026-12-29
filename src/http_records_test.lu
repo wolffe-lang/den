@@ -1,9 +1,11 @@
 //! member: false
 
-// What a connection keeps for the records it has read: nothing. The peer is
-// this program: it seals small TLS records with a fixed key and writes them to
-// a loopback socket that an http.Connection reads. The bytes of the region that
-// holds the connection are counted after 1,000 records and after 10,000.
+// What a connection keeps for the records it has read, and for those it has
+// sent: nothing. The peer is this program. For reading it seals small TLS
+// records with a fixed key and writes them to a loopback socket that an
+// http.Connection reads; the bytes of the region that holds the connection are
+// counted after 1,000 records and after 10,000. For sending it takes a request
+// whose body is 20 records long, and one of 80, and answers it.
 use http
 use std.net
 use std.x.tls.client
@@ -92,6 +94,77 @@ fn kept(secure: bool) -> int {
     last - first
 }
 
+// Take one request with a body of count full records and answer it. A sealed
+// request is its head in one record and the body in count more.
+fn answer(fd: int, secure: bool, count: int) -> int {
+    var head = List[byte](), want = 5, records = 0, body = 0
+    while if secure then records <= count else body < count * 16384 {
+        region piece {
+            let part = net_read_bytes(fd, 65536) else |_| { List[byte]() }
+            if part.len == 0 { return 1 }
+            for b in part {
+                if !secure {
+                    if b == 7 as byte { body += 1 }
+                    continue
+                }
+                if head.len < 5 { (mut head).push(b) }
+                want -= 1
+                if want > 0 { continue }
+                if body == 0 {
+                    body = head[3] as int * 256 + head[4] as int
+                    want = body
+                } else {
+                    records += 1
+                    body = 0
+                    want = 5
+                    (mut head).reset()
+                }
+            }
+        }
+    }
+    let text = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".bytes()
+    let wire = if secure {
+        record.seal(
+            repeated(3, 32),
+            repeated(4, 12),
+            0,
+            record.content_type_application_data(),
+            text,
+            0,
+        )
+    } else {
+        text
+    }
+    net_write_bytes(fd, wire) else |_| { return 2 }
+    0
+}
+
+// The bytes a connection keeps for one request with a body of count records.
+fn sent(secure: bool, count: int) -> int {
+    var server = net.listen("127.0.0.1:0") else |_| { assert(false, "listen"); return -1 }
+    let port = net.port(server) else |_| { assert(false, "port"); return -1 }
+    let near = net.connect("127.0.0.1:{port}") else |_| { assert(false, "connect"); return -1 }
+    let far = net.accept(mut server) else |_| { assert(false, "accept"); return -1 }
+    let peer = spawn proc answer(far.fd, secure, count)
+    var bytes = 0
+    region held {
+        var c = connected(near.fd, secure)
+        let body = repeated(7, count * 16384)
+        let before = region_bytes(held)
+        let got = http.request(mut c, "POST", "/probe", "", body) else |_| {
+            assert(false, "http-records-request")
+            return -1
+        }
+        bytes = region_bytes(held) - before
+        assert(got.status == 200, "http-records-status")
+    }
+    assert(peer.join() else |_| { 9 } == 0, "http-records-peer")
+    net_close(near.fd) else |_| {}
+    net_close(far.fd) else |_| {}
+    net.close_listener(take server) else |_| {}
+    bytes
+}
+
 fn main() -> int {
     var failed = 0
     for secure in [false, true] {
@@ -102,6 +175,16 @@ fn main() -> int {
         } else {
             print(
                 "FAIL http-records-{name} the connection keeps {grew} bytes more for 9,000 records",
+            )
+            failed = 1
+        }
+        let few = sent(secure, 20), many = sent(secure, 80)
+        print("RECORDS {name} sent_20={few} sent_80={many}")
+        if few == many {
+            print("PASS http-records-sent-{name}")
+        } else {
+            print(
+                "FAIL http-records-sent-{name} the connection keeps {many - few} bytes more for 60 records",
             )
             failed = 1
         }
