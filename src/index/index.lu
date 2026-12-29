@@ -64,7 +64,15 @@ fn check_version(version: int) -> () ! IndexErrors {
     if version < 2 || version > 4 { return Unsupported("index version {version}") }
 }
 
+fn be4(data: List[byte], p: int) -> int {
+    data[p] as int << 24 | data[p + 1] as int << 16 | data[p + 2] as int << 8 | data[p + 3] as int
+}
+
+fn be2(data: List[byte], p: int) -> int { data[p] as int << 8 | data[p + 1] as int }
+
 fn be(data: List[byte], start: int, n: int) -> int {
+    if n == 4 { return be4(data, start) }
+    if n == 2 { return be2(data, start) }
     var result: int = 0
     for i in start..start + n { result = result * 256 + data[i] as int }
     result
@@ -84,35 +92,53 @@ fn put_be(mut out: List[byte], value: int, width: int) {
 }
 
 fn byte_compare(a: List[byte], b: List[byte]) -> int {
+    let al = a.len, bl = b.len
     var i = 0
-    while i < a.len && i < b.len {
-        if a[i] != b[i] { return a[i] as int - b[i] as int }
+    while i < al {
+        if i >= bl { return 1 }
+        let x = a[i], y = b[i]
+        if x != y { return x as int - y as int }
         i += 1
     }
-    if a.len < b.len { return -1 }
-    if a.len > b.len { return 1 }
+    if al < bl { return -1 }
     0
 }
 
 fn valid_path(path: List[byte]) -> bool {
     if path.len == 0 { return false }
     var start = 0
-    for i in 0..=path.len {
-        if i < path.len && path[i] == 0 as byte { return false }
-        if i == path.len || path[i] == 47 as byte {
+    for i in 0..path.len {
+        let b = path[i]
+        if b == 0 as byte { return false }
+        if b == 47 as byte {
             let n = i - start
             if n == 0 { return false }
-            if n == 1 && path[start] == 46 as byte { return false }
-            if n == 2 && path[start] == 46 as byte && path[start + 1] == 46 as byte { return false }
-            if n == 4 &&
-                path[start] == 46 as byte &&
-                path[start + 1] == 103 as byte &&
-                path[start + 2] == 105 as byte &&
-                path[start + 3] == 116 as byte {
+            if path[start] == 46 as byte &&
+                (
+                    n == 1 ||
+                        n == 2 && path[start + 1] == 46 as byte ||
+                        n == 4 &&
+                            path[start + 1] == 103 as byte &&
+                            path[start + 2] == 105 as byte &&
+                            path[start + 3] == 116 as byte
+                ) {
                 return false
             }
             start = i + 1
         }
+    }
+    let n = path.len - start
+    if n == 0 { return false }
+    if path[start] == 46 as byte &&
+        (
+            n == 1 ||
+                n == 2 && path[start + 1] == 46 as byte ||
+                n == 4 &&
+                    path[start + 1] == 103 as byte &&
+                    path[start + 2] == 105 as byte &&
+                    path[start + 3] == 116 as byte
+        ) {
+        return false
     }
     true
 }
@@ -126,12 +152,20 @@ fn name_flags(path: List[byte]) -> int {
 
 fn validate_entry(entry: Entry) -> () ! IndexErrors {
     if entry.stat.len != 10 { return invalid_index }
-    for word in entry.stat { if word < 0 || word > 4294967295 { return invalid_index } }
-    if entry.stat[6] == 0o40000 { return Unsupported("index sparse directory") }
-    let _ = object.mode_text(entry.stat[6])?
+    for i in 0..10 {
+        let word = entry.stat[i]
+        if word < 0 || word > 4294967295 { return invalid_index }
+    }
+    let mode = entry.stat[6]
+    if mode != 0o100644 && mode != 0o100755 && mode != 0o120000 && mode != 0o160000 {
+        if mode == 0o40000 { return Unsupported("index sparse directory") }
+        return invalid_tree
+    }
     if !valid_path(entry.path) { return invalid_index }
-    oid.validate(entry.id)?
-    if entry.id.algorithm != "sha1" { return unsupported_format }
+    if entry.id.algorithm != "sha1" || entry.id.bytes.len != 20 {
+        oid.validate(entry.id)?
+        if entry.id.algorithm != "sha1" { return unsupported_format }
+    }
     if entry.flags < 0 ||
         entry.flags > 65535 ||
         entry.extended < 0 ||
@@ -147,10 +181,11 @@ fn validate_entries(entries: List[Entry]) -> () ! IndexErrors {
         validate_entry(entries[i])?
         if i > 0 {
             let cmp = byte_compare(entries[i - 1].path, entries[i].path)
-            if cmp > 0 ||
-                cmp == 0 &&
-                    (stage(entries[i - 1]) >= stage(entries[i]) || stage(entries[i - 1]) == 0) {
-                return invalid_index
+            if cmp > 0 { return invalid_index }
+            if cmp == 0 {
+                let prev_stage = entries[i - 1].flags >> 12 & 3
+                let cur_stage = entries[i].flags >> 12 & 3
+                if prev_stage >= cur_stage || prev_stage == 0 { return invalid_index }
             }
         }
     }
@@ -182,8 +217,8 @@ pub fn parse(data: List[byte]) -> Index ! IndexErrors {
 /// parse, adding one to parses for each cache-tree parse it starts.
 pub fn parse_counted(data: List[byte], mut parses: int) -> Index ! IndexErrors {
     if data.len < 32 { return invalid_index }
-    if be(data, 0, 4) != 0x44495243 { return invalid_index }
-    let version = be(data, 4, 4)
+    if be4(data, 0) != 0x44495243 { return invalid_index }
+    let version = be4(data, 4)
     check_version(version)?
     let end = data.len - 20
     // The trailing checksum is not checked here, as Git's read does not check
@@ -191,29 +226,54 @@ pub fn parse_counted(data: List[byte], mut parses: int) -> Index ! IndexErrors {
     // it (trailer_holds). Every structural check below stays. Every list is
     // made at its final size: parse allocates what the index keeps, not a copy
     // of the file and each list's earlier, smaller buffers.
-    let count = be(data, 8, 4)
+    let count = be4(data, 8)
     if count > (end - 12) / 64 { return invalid_index }
     var result = empty(version)?
     (mut result.entries).reserve(count)
     var pos = 12
-    var previous = List[byte]()
-    for _ in 0..count {
+    var entries_ok = true
+    var has_special = false
+    for entry_idx in 0..count {
         let start = pos
-        if end - pos < 62 { return invalid_index }
+        let dlen = data.len
+        if pos < 0 || pos + 62 > dlen || pos + 62 > end { return invalid_index }
+        let w0 = be4(data, pos)
+        let w1 = be4(data, pos + 4)
+        let w2 = be4(data, pos + 8)
+        let w3 = be4(data, pos + 12)
+        let w4 = be4(data, pos + 16)
+        let w5 = be4(data, pos + 20)
+        let mode = be4(data, pos + 24)
+        let w7 = be4(data, pos + 28)
+        let w8 = be4(data, pos + 32)
+        let w9 = be4(data, pos + 36)
+        let flags = be2(data, pos + 60)
         var words = List[int]()
         (mut words).reserve(10)
-        for i in 0..10 { (mut words).push(be(data, pos + i * 4, 4)) }
+        (mut words).push(w0)
+        (mut words).push(w1)
+        (mut words).push(w2)
+        (mut words).push(w3)
+        (mut words).push(w4)
+        (mut words).push(w5)
+        (mut words).push(mode)
+        (mut words).push(w7)
+        (mut words).push(w8)
+        (mut words).push(w9)
         let id = oid.Oid { algorithm: "sha1", bytes: data[pos + 40..pos + 60] }
-        let flags = be(data, pos + 60, 2)
         pos += 62
         var extended = 0
         if flags & 0x4000 != 0 {
             if version == 2 || end - pos < 2 { return invalid_index }
-            extended = be(data, pos, 2)
+            extended = be2(data, pos)
             pos += 2
         }
-        var stem = 0
-        if version == 4 {
+        if mode != 0o100644 && mode != 0o100755 && mode != 0o120000 && mode != 0o160000 {
+            entries_ok = false
+        }
+        if extended & 0x9fff != 0 { entries_ok = false }
+        if flags & 0x3000 != 0 || extended & 0x2000 != 0 { has_special = true }
+        let path = if version == 4 {
             // OFS_DELTA integer: continuation increments before shifting.
             if pos == end { return invalid_index }
             var b = data[pos] as int
@@ -225,26 +285,86 @@ pub fn parse_counted(data: List[byte], mut parses: int) -> Index ! IndexErrors {
                 pos += 1
                 strip = (strip + 1) * 128 + (b & 127)
             }
-            if strip > previous.len { return invalid_index }
-            stem = previous.len - strip
+            let prev_len = if entry_idx > 0 then result.entries[entry_idx - 1].path.len else 0
+            if strip > prev_len { return invalid_index }
+            let stem = prev_len - strip
+            var stop = pos
+            while stop < end && data[stop] != 0 as byte { stop += 1 }
+            if stop == end { return invalid_index }
+            var built = List[byte]()
+            (mut built).reserve(stem + stop - pos)
+            if stem > 0 {
+                for k in 0..stem { (mut built).push(result.entries[entry_idx - 1].path[k]) }
+            }
+            for k in pos..stop { (mut built).push(data[k]) }
+            pos = stop
+            if entries_ok && !valid_path(built) { entries_ok = false }
+            built
+        } else {
+            let scan_end = if end < data.len then end else data.len
+            var stop = pos
+            var comp_start = pos
+            var path_ok = true
+            while stop < scan_end {
+                let b = data[stop]
+                if b == 0 as byte { break }
+                if b == 47 as byte {
+                    let clen = stop - comp_start
+                    if clen == 0 {
+                        path_ok = false
+                    } else if data[comp_start] == 46 as byte &&
+                        (
+                            clen == 1 ||
+                                clen == 2 && data[comp_start + 1] == 46 as byte ||
+                                clen == 4 &&
+                                    data[comp_start + 1] == 103 as byte &&
+                                    data[comp_start + 2] == 105 as byte &&
+                                    data[comp_start + 3] == 116 as byte
+                        ) {
+                        path_ok = false
+                    }
+                    comp_start = stop + 1
+                }
+                stop += 1
+            }
+            if stop == scan_end { return invalid_index }
+            let tail = stop - comp_start
+            if stop == pos || tail == 0 {
+                path_ok = false
+            } else if data[comp_start] == 46 as byte &&
+                (
+                    tail == 1 ||
+                        tail == 2 && data[comp_start + 1] == 46 as byte ||
+                        tail == 4 &&
+                            data[comp_start + 1] == 103 as byte &&
+                            data[comp_start + 2] == 105 as byte &&
+                            data[comp_start + 3] == 116 as byte
+                ) {
+                path_ok = false
+            }
+            if !path_ok { entries_ok = false }
+            let sliced = data[pos..stop]
+            pos = stop
+            sliced
         }
-        var stop = pos
-        while stop < end && data[stop] != 0 as byte { stop += 1 }
-        if stop == end { return invalid_index }
-        var path = List[byte]()
-        (mut path).reserve(stem + stop - pos)
-        for k in 0..stem { (mut path).push(previous[k]) }
-        for k in pos..stop { (mut path).push(data[k]) }
-        pos = stop
         if flags & 0xfff != name_flags(path) { return invalid_index }
         pos += 1
         if version != 4 {
-            while (pos - start) % 8 != 0 {
+            while pos - start & 7 != 0 {
                 if pos == end || data[pos] != 0 as byte { return invalid_index }
                 pos += 1
             }
         }
-        if version == 4 { previous = copy path }
+        if entries_ok && entry_idx > 0 {
+            let cmp = byte_compare(result.entries[entry_idx - 1].path, path)
+            if cmp > 0 {
+                entries_ok = false
+            } else if cmp == 0 {
+                let prev_stage = result.entries[entry_idx - 1].flags >> 12 & 3
+                let cur_stage = flags >> 12 & 3
+                if prev_stage >= cur_stage || prev_stage == 0 { entries_ok = false }
+            }
+        }
         // The entry moves into the list: a plain push would copy its three lists.
         let entry = Entry { stat: words, id: id, flags: flags, extended: extended, path: path }
         (mut result.entries).push(take entry)
@@ -254,16 +374,18 @@ pub fn parse_counted(data: List[byte], mut parses: int) -> Index ! IndexErrors {
         let signature = str_from_utf8(data[pos..pos + 4]) else |_| {
             return Unsupported("index extension non-ASCII")
         }
-        let size = be(data, pos + 4, 4)
+        let size = be4(data, pos + 4)
         pos += 8
         if size > end - pos { return invalid_index }
-        (mut result.extensions).push(Extension {
-            signature: signature,
-            data: data[pos..pos + size],
-        })
+        let ext = Extension { signature: signature, data: data[pos..pos + size] }
+        (mut result.extensions).push(take ext)
         pos += size
     }
-    check_index_counted(result, true, mut parses)?
+    if entries_ok {
+        check_index_parsed(result, has_special, mut parses)?
+    } else {
+        check_index_counted(result, true, mut parses)?
+    }
     result
 }
 
