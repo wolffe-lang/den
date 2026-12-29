@@ -6,8 +6,10 @@ know them, and one command used to do it up to seven times for two indexes: the 
 A separately compiled copy prints each build with its result, and can replace a file between two steps. The pinned
 Git works beside it on independent, stat-warmed copies.
 
-  trees-count-*         two builds in a clean or conflicted merge, pick and revert; at most one in a refused pick
-  trees-two-*           the builds of a command give at most two results, the last one the index it leaves
+  trees-count-*         at most one full build and at most one incremental update in a clean or
+                        conflicted merge, pick and revert; at most one full build in a refused pick
+  trees-two-*           the builds and updates of a command give at most two results, the last one
+                        the index it leaves
   trees-state-*         the complete state equals Git's
   trees-lying-*         a TREE record that is right about the root and wrong about one directory is not relied on:
                         no short pass, and the commit Git makes from an honest index
@@ -15,6 +17,8 @@ Git works beside it on independent, stat-warmed copies.
   trees-late-unmerged   an unmerged index put in place of the installed one before the pick's own check
   trees-late-staged     another staged file put in place before the commit takes its lock
   trees-missing         a tree just written disappears before the commit, which writes it again
+  trees-missing-unchanged  a missing unchanged tree object falls back to a full build and passes fsck
+  trees-racy-proven     a racy index declines replay_pass but still updates trees incrementally from proven
 """
 import argparse
 import hashlib
@@ -53,6 +57,11 @@ def mark(dst):
     change('index/trees.lu', '    TreeAssembly { root: oid.from_bytes("sha1", dirs[0].id)?, objects: objects, cache: cache }\n',
            '    eprint("TREES {oid.hex(oid.from_bytes("sha1", dirs[0].id)?)?} {oid.hex(object.identify("blob", cache)?)?}")\n'
            '    TreeAssembly { root: oid.from_bytes("sha1", dirs[0].id)?, objects: objects, cache: cache }\n')
+    inc_line = '    TreeAssembly { root: oid.from_bytes("sha1", root_id)?, objects: objects, cache: cache }\n'
+    if inc_line in (src / 'index/trees.lu').read_text():
+        change('index/trees.lu', inc_line,
+               '    eprint("TREES-INC {oid.hex(oid.from_bytes("sha1", root_id)?)?} {oid.hex(object.identify("blob", cache)?)?}")\n'
+               + inc_line)
     change('worktree/replay.lu', '    ReplayPass {\n        count: value.entries.len,', '    eprint("TREES-PASS")\n    ReplayPass {\n        count: value.entries.len,')
     seam = '    if (env_get("DEN_TREES_TEST") else "") == "%s" { %s }\n'
     change('refcmd/pick.lu', '    var parses = 0\n    var tx = index_start_from(',
@@ -139,20 +148,26 @@ def rows(git, den, root):
         return repo
 
     def act(repo, args, seam=''):
-        """den's capture without the marks, (root, record) of each build in order, its message, and whether it took the pass."""
+        """den's capture without the marks, (root, record) of each full build and incremental update, message, short pass."""
         os.environ['DEN_TREES_TEST'] = seam
         got = oracle['capture']([den, *args], repo, index_proof=True)
         os.environ['DEN_TREES_TEST'] = ''
-        err, builds, short = bytearray(), [], False
+        err, full_builds, inc_builds, results, short = bytearray(), [], [], [], False
         for line in bytes.fromhex(got['stderr']).splitlines(keepends=True):
             if line.startswith(b'TREES '):
-                builds.append(tuple(line.decode().split()[1:]))
+                item = tuple(line.decode().split()[1:])
+                full_builds.append(item)
+                results.append(item)
+            elif line.startswith(b'TREES-INC '):
+                item = tuple(line.decode().split()[1:])
+                inc_builds.append(item)
+                results.append(item)
             elif line == b'TREES-PASS\n':
                 short = True
             else:
                 err.extend(line)
         got['stderr'] = err.hex()
-        return got, builds, bytes(err), short
+        return got, full_builds, inc_builds, results, bytes(err), short
 
     def record(raw):
         """The TREE record's id as a blob, or none."""
@@ -169,11 +184,19 @@ def rows(git, den, root):
         expected = oracle['capture']([git, *args], prepare(kind, 'work'), index_proof=True)
         assert expected['status'] == (0 if kind == 'clean' else 1), (name, expected['stderr'])
         repo = prepare(kind, 'work')
-        got, builds, err, short = act(repo, args)
-        report('trees-count-' + name, len(builds) == 2, f'{len(builds)} builds; want 2')
-        kinds = list(dict.fromkeys(builds))
-        last = kind != 'clean' or builds and builds[-1][1] == record((repo / '.git/index').read_bytes())
-        report('trees-two-' + name, 1 <= len(kinds) <= 2 and last, f'{len(kinds)} different results in {len(builds)} builds, last is the index left: {bool(last)}')
+        got, full_builds, inc_builds, results, err, short = act(repo, args)
+        report(
+            'trees-count-' + name,
+            len(full_builds) <= 1 and len(inc_builds) <= 1 and len(results) >= 1,
+            f'{len(full_builds)} full, {len(inc_builds)} incremental; want <=1 full, <=1 incremental, >=1 total',
+        )
+        kinds = list(dict.fromkeys(results))
+        last = kind != 'clean' or results and results[-1][1] == record((repo / '.git/index').read_bytes())
+        report(
+            'trees-two-' + name,
+            1 <= len(kinds) <= 2 and last,
+            f'{len(kinds)} different results in {len(results)} builds/updates, last is the index left: {bool(last)}',
+        )
         report('trees-state-' + name, oracle['equivalent'](expected, got, 'index-stat-proven'), f'exit={got["status"]} {err[:160]!r}')
 
     def unchanged(repo, old):
@@ -181,8 +204,9 @@ def rows(git, den, root):
 
     repo = prepare('link', 'work')
     old = run(repo, 'rev-parse', 'HEAD')
-    got, builds, err, short = act(repo, ['cherry-pick', 'side'])
-    report('trees-count-refused', got['status'] != 0 and len(builds) <= 1 and unchanged(repo, old), f'{len(builds)} builds exit={got["status"]} {err[:120]!r}')
+    got, full_builds, inc_builds, results, err, short = act(repo, ['cherry-pick', 'side'])
+    report('trees-count-refused', got['status'] != 0 and len(full_builds) <= 1 and len(inc_builds) == 0 and unchanged(repo, old),
+           f'{len(full_builds)} full, {len(inc_builds)} inc exit={got["status"]} {err[:120]!r}')
 
     def tree(repo, name):
         return run(repo, 'rev-parse', name).decode().strip()
@@ -196,7 +220,7 @@ def rows(git, den, root):
         raw = lying((repo / '.git/index').read_bytes(), tree(repo, 'HEAD:' + where), tree(repo, f'{other}:{where}'))
         # For late-index the plan reads the honest file, and the lock finds this one.
         (repo / ('pending' if name == 'late-index' else '.git/index')).write_bytes(raw)
-        got, builds, err, short = act(repo, args, name if name == 'late-index' else '')
+        got, full_builds, inc_builds, results, err, short = act(repo, args, name if name == 'late-index' else '')
         made = tree(repo, 'HEAD')
         report('trees-' + ('' if name == 'late-index' else 'lying-') + name, got['status'] == 0 and made == honest and not short,
                f'exit={got["status"]} the honest commit={made == honest} short pass={short} {err[:160]!r}')
@@ -206,7 +230,7 @@ def rows(git, den, root):
     repo = prepare('clean', 'work')
     old = run(repo, 'rev-parse', 'HEAD')
     (repo / 'pending').write_bytes((other / '.git/index').read_bytes())
-    got, builds, err, short = act(repo, ['cherry-pick', 'side'], 'late-unmerged')
+    got, full_builds, inc_builds, results, err, short = act(repo, ['cherry-pick', 'side'], 'late-unmerged')
     said = all(text in err for text in (b'error: Committing is not possible because you have unmerged files.\n',
                                        b'\nhint: as appropriate to mark resolution and make a commit.\n', b'\nfatal: Exiting because of an unresolved conflict.\n'))
     report('trees-late-unmerged', got['status'] != 0 and said and unchanged(repo, old), f'exit={got["status"]} {err[:400]!r}')
@@ -221,7 +245,7 @@ def rows(git, den, root):
     old = run(repo, 'rev-parse', 'HEAD')
     subprocess.run([git, 'hash-object', '-w', '--stdin'], cwd=repo, input=b'staged\n', capture_output=True, check=True)
     (repo / 'pending').write_bytes((other / '.git/index').read_bytes())
-    got, builds, err, short = act(repo, ['cherry-pick', 'side'], 'late-staged')
+    got, full_builds, inc_builds, results, err, short = act(repo, ['cherry-pick', 'side'], 'late-staged')
     moved = run(repo, 'rev-parse', 'HEAD') != old
     ok = got['status'] == 0 and moved and run(repo, 'show', 'HEAD:d2/s2/f2') == b'staged\n' and run(repo, 'show', 'HEAD:d0/a') == b'incoming\n'
     report('trees-late-staged', ok, f'exit={got["status"]} moved={moved} {err[:200]!r}')
@@ -230,12 +254,52 @@ def rows(git, den, root):
     lost = f'.git/objects/{result[:2]}/{result[2:]}'
     assert not (repo / lost).exists()
     os.environ['DEN_TREES_PATH'] = lost
-    got, builds, err, short = act(repo, ['cherry-pick', 'side'], 'missing')
+    got, full_builds, inc_builds, results, err, short = act(repo, ['cherry-pick', 'side'], 'missing')
     whole = subprocess.run([git, 'fsck', '--full', '--strict'], cwd=repo, capture_output=True, timeout=60)
     ok = got['status'] == 0 and (repo / lost).exists() and whole.returncode == 0 and run(repo, 'rev-parse', 'HEAD^{tree}').decode().strip() == result
     report('trees-missing', ok, f'exit={got["status"]} written again={(repo / lost).exists()} fsck={whole.returncode} {err[:200]!r}')
+
+    # An unchanged loose tree missing before the command falls back to a full build and is restored.
+    repo = prepare('clean', 'work')
+    clean_tree = tree(repo, 'HEAD:d3')
+    missing_clean = repo / '.git/objects' / clean_tree[:2] / clean_tree[2:]
+    assert missing_clean.exists(), missing_clean
+    missing_clean.unlink()
+    got, full_builds, inc_builds, results, err, short = act(repo, ['cherry-pick', 'side'])
+    whole = subprocess.run([git, 'fsck', '--full', '--strict'], cwd=repo, capture_output=True, timeout=60)
+    ok = (
+        got['status'] == 0
+        and len(inc_builds) == 1
+        and len(full_builds) >= 1
+        and results[-1] == full_builds[-1]
+        and missing_clean.exists()
+        and whole.returncode == 0
+        and run(repo, 'rev-parse', 'HEAD^{tree}').decode().strip() == result
+    )
+    report(
+        'trees-missing-unchanged',
+        ok,
+        f'exit={got["status"]} full={len(full_builds)} inc={len(inc_builds)} restored={missing_clean.exists()} fsck={whole.returncode} {err[:160]!r}',
+    )
+
+    # A racy index declines replay_pass, yet the plan's proven record still drives incremental assembly.
+    repo = prepare('clean', 'work')
+    os.utime(repo / '.git/index', (1600000000, 1600000000))
+    got, full_builds, inc_builds, results, err, short = act(repo, ['cherry-pick', 'side'])
+    ok = (
+        got['status'] == 0
+        and not short
+        and len(inc_builds) == 1
+        and len(full_builds) <= 1
+        and run(repo, 'rev-parse', 'HEAD^{tree}').decode().strip() == result
+    )
+    report(
+        'trees-racy-proven',
+        ok,
+        f'exit={got["status"]} short={short} full={len(full_builds)} inc={len(inc_builds)} {err[:160]!r}',
+    )
     print(f'replay-trees: {count} rows, {len(failed)} failures {failed}; zero skips', flush=True)
-    return int(bool(failed) or count != 26)
+    return int(bool(failed) or count != 28)
 
 
 def main():
