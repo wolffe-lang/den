@@ -394,7 +394,7 @@ def sockets(pid):
         for line in proc_text(pid, 'net', table).splitlines()[1:]:
             words = line.split()
             if words[9] in held and words[3] != '0A':  # 0A is a listener.
-                unsent, unread = (int(part, 16) for part in words[4].split(':'))
+                unread, unsent = (int(part, 16) for part in words[4].split(':'))
                 found.append(dict(inode=words[9], state=words[3], unread=unread, unsent=unsent,
                                   remote_port=int(words[2].rsplit(':', 1)[1], 16), waiting=held[words[9]] in armed))
     return found
