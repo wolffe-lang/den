@@ -547,7 +547,7 @@ fn restore_checked(
         unmatched += "error: pathspec '{asked(options.words, paths, at)?}' did not match any file(s) known to git"
     }
     if unmatched != "" { return Failure(unmatched) }
-    if options.worktree { check_places(ctx, source, targets, options)? }
+    if options.worktree { check_places(ctx, source, targets, indexed, options)? }
     // Verify every blob before deleting or replacing even one worktree file,
     // through one reader for the whole restore.
     var reader = object.reader_batch(ctx.repo)
@@ -637,6 +637,7 @@ fn check_places(
     ctx: Context,
     source: List[FlatEntry],
     targets: List[List[byte]],
+    indexed: int,
     options: RestoreOptions,
 ) -> () ! WorkErrors {
     var verified = List[List[byte]](), work = path_work()
@@ -671,13 +672,14 @@ fn check_places(
         } else if kind == -2 {
             // A parent is missing, which is made, or is a file.
             let file = file_above(ctx, path)?
-            if file.len > 0 && !taken_away(source, targets, options, file) {
+            if file.len > 0 && !taken_away(source, targets, indexed, options, file) {
                 return Fatal(
                     "cannot write '{text(path)?}': '{text(file)?}' is a file, not a directory",
                 )
             }
         } else if kind == 1 {
-            let kept = first_kept(ctx, path, source, targets, options)?
+            let kept = first_kept(ctx, path, source, targets, indexed, options)?
+            if kept.len == path.len { return Fatal("cannot overwrite directory '{text(path)?}'") }
             if kept.len > 0 {
                 return Fatal("cannot overwrite directory '{text(path)?}': it holds '{text(kept)?}'")
             }
@@ -713,25 +715,32 @@ fn file_above(ctx: Context, path: List[byte]) -> List[byte] ! WorkErrors {
     List[byte]()
 }
 
-/// Whether this restore removes the file at path.
+/// Whether this restore removes the file at path: the index has it, which the
+/// first `indexed` targets are, in order, and the source has not.
 fn taken_away(
     source: List[FlatEntry],
     targets: List[List[byte]],
+    indexed: int,
     options: RestoreOptions,
     path: List[byte],
 ) -> bool {
     if options.overlay || flat_at(source, path) >= 0 { return false }
-    for target in targets { if compare(target, path) == 0 { return true } }
-    false
+    var lo = 0, hi = indexed
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if compare(targets[mid], path) < 0 { lo = mid + 1 } else { hi = mid }
+    }
+    lo < indexed && compare(targets[lo], path) == 0
 }
 
 /// What in the directory at path outlasts this restore, or none. A directory
-/// with nothing in it, or whose files all go, leaves its place.
+/// whose files all go leaves its place; an empty one is named itself.
 fn first_kept(
     ctx: Context,
     path: List[byte],
     source: List[FlatEntry],
     targets: List[List[byte]],
+    indexed: int,
     options: RestoreOptions,
 ) -> List[byte] ! WorkErrors {
     var found = List[List[byte]]()
@@ -746,9 +755,9 @@ fn first_kept(
     for i in path_order(found) {
         let info = fs_lstat(absolute(ctx, found[i])?)?
         if info[0] == 1 {
-            let below = first_kept(ctx, found[i], source, targets, options)?
+            let below = first_kept(ctx, found[i], source, targets, indexed, options)?
             if below.len > 0 { return below }
-        } else if !taken_away(source, targets, options, found[i]) {
+        } else if !taken_away(source, targets, indexed, options, found[i]) {
             return copy found[i]
         }
     }
