@@ -1,0 +1,234 @@
+// What a remote has already, by the refs it advertised (den#522). A remote that
+// has a commit has everything the commit reaches, so a push leaves that out.
+// The walk may stop early and may pass over what it cannot read: the answer is
+// then smaller and the push larger. It never names an object that no
+// advertised ref reaches, since the remote would lack it.
+use commit_format
+use object
+use oid
+use pack
+use packcmd
+use repository
+
+// The commits read, each once, in the order met. names gives a commit's place;
+// above holds its parents' names, 40 bytes each, from first[place] to
+// first[place + 1]. held: the remote has it. queued: it waits in heap, which
+// is ordered by date, newest first. live counts the waiting ones not held.
+struct Past {
+    names: pack.NameSet,
+    dates: List[int],
+    trees: List[byte],
+    above: List[byte],
+    first: List[int],
+    held: List[bool],
+    queued: List[bool],
+    heap: List[int],
+    live: int,
+}
+
+fn name_from(bytes: List[byte], at: int) -> str { str_from_utf8(bytes[at..at + 40]) else "" }
+
+fn add_name(mut out: List[byte], name: str) { for b in name.bytes() { (mut out).push(b) } }
+
+// An object, or one with no type when it cannot be read here.
+fn read_or_none(reader: object.Reader, name: str) -> object.Object {
+    let none = object.Object { kind: "", data: List[byte]() }
+    let id = oid.parse("sha1", name) else |_| { return none }
+    object.read_loaded(reader, id, pack.object_limit()) else |_| { none }
+}
+
+fn links_or_none(body: object.Object) -> List[packcmd.Link] {
+    packcmd.links(body) else |_| { List[packcmd.Link]() }
+}
+
+fn commit_date(body: object.Object) -> int {
+    let headers = object.parse_commit(body.data, "sha1") else |_| { return 0 }
+    var date = 0
+    for field in headers.fields {
+        if field.key == "committer" {
+            let raw = commit_format.raw_identity(field.value)
+            if raw.dated && raw.fits { date = raw.seconds }
+        }
+    }
+    date
+}
+
+fn heap_add(mut p: Past, place: int) {
+    var at = p.heap.len
+    (mut p.heap).push(place)
+    while at > 0 {
+        let up = (at - 1) / 2
+        if p.dates[p.heap[up]] >= p.dates[place] { break }
+        p.heap[at] = p.heap[up]
+        at = up
+    }
+    p.heap[at] = place
+    p.queued[place] = true
+    if !p.held[place] { p.live += 1 }
+}
+
+fn heap_take(mut p: Past) -> int {
+    let top = p.heap[0]
+    let last = (mut p.heap).pop() else 0
+    let count = p.heap.len
+    if count > 0 {
+        var at = 0
+        loop {
+            var down = at * 2 + 1
+            if down >= count { break }
+            if down + 1 < count && p.dates[p.heap[down + 1]] > p.dates[p.heap[down]] { down += 1 }
+            if p.dates[last] >= p.dates[p.heap[down]] { break }
+            p.heap[at] = p.heap[down]
+            at = down
+        }
+        p.heap[at] = last
+    }
+    p.queued[top] = false
+    if !p.held[top] { p.live -= 1 }
+    top
+}
+
+// The remote has the commit at place, so it has every ancestor too: those met
+// already are marked here, the others when the walk meets them.
+fn hold(mut p: Past, place: int) {
+    var todo = [place]
+    while todo.len > 0 {
+        let at = (mut todo).pop() else 0
+        if p.held[at] { continue }
+        p.held[at] = true
+        if p.queued[at] { p.live -= 1 }
+        for i in p.first[at]..p.first[at + 1] {
+            region one {
+                let parent = pack.names_place(p.names, name_from(p.above, i * 40))
+                if parent >= 0 && !p.held[parent] { (mut todo).push(parent) }
+            }
+        }
+    }
+}
+
+// Meet a commit: read it the first time, and mark it when the remote has it.
+fn meet(reader: object.Reader, mut p: Past, name: str, held: bool) {
+    let known = pack.names_place(p.names, name)
+    if known >= 0 {
+        if held { hold(mut p, known) }
+        return
+    }
+    let place = pack.names_len(p.names)
+    let _ = pack.names_add(mut p.names, name, "commit")
+    var date = 0, tree = false
+    region reading {
+        let body = read_or_none(reader, name)
+        if body.kind == "commit" {
+            date = commit_date(body)
+            for link in links_or_none(body) {
+                if link.kind == "tree" && !tree {
+                    tree = true
+                    add_name(mut p.trees, link.name)
+                } else if link.kind == "commit" {
+                    add_name(mut p.above, link.name)
+                }
+            }
+        }
+    }
+    if !tree { for _ in 0..40 { (mut p.trees).push(48 as byte) } }
+    (mut p.dates).push(date)
+    (mut p.first).push(p.above.len / 40)
+    (mut p.held).push(held)
+    (mut p.queued).push(false)
+    heap_add(mut p, place)
+}
+
+// Follow a ref's object to its commit, through tags. A tag, tree or blob the
+// remote has is named in omit, a tree also in todo. Whether a commit was met.
+fn start(
+    reader: object.Reader,
+    mut p: Past,
+    mut omit: pack.NameSet,
+    mut todo: List[byte],
+    name: str,
+    held: bool,
+) -> bool {
+    var at = copy name
+    loop {
+        var kind = "", next = ""
+        region reading {
+            let body = read_or_none(reader, at)
+            kind = copy body.kind
+            if kind == "tag" {
+                for link in links_or_none(body) { next = copy link.name }
+            }
+        }
+        if kind == "" { return false }
+        if kind == "commit" {
+            meet(reader, mut p, at, held)
+            return true
+        }
+        if held {
+            let _ = pack.names_add(mut omit, at, "")
+            if kind == "tree" { add_name(mut todo, at) }
+        }
+        if next == "" { return false }
+        at = next
+    }
+}
+
+/// The objects a push of roots may leave out, for a remote whose advertised
+/// refs are haves. Commits are walked newest first from both sides until only
+/// ancestors of haves are left; the trees of those next to a new commit are
+/// then named with all they hold. A have that is not here, or an object of
+/// one, is passed over.
+pub fn held_by(repo: repository.Repo, roots: List[str], haves: List[str]) -> pack.NameSet {
+    var omit = pack.nameset(), todo = List[byte]()
+    if haves.len == 0 { return omit }
+    var reader = object.reader_batch(repo)
+    defer object.release(mut reader)
+    var p = Past {
+        names: pack.nameset(),
+        dates: List[int](),
+        trees: List[byte](),
+        above: List[byte](),
+        first: [0],
+        held: List[bool](),
+        queued: List[bool](),
+        heap: List[int](),
+        live: 0,
+    }
+    var any = false
+    for name in haves { if start(reader, mut p, mut omit, mut todo, name, true) { any = true } }
+    if any {
+        for name in roots { let _ = start(reader, mut p, mut omit, mut todo, name, false) }
+        while p.live > 0 {
+            let at = heap_take(mut p)
+            for i in p.first[at]..p.first[at + 1] {
+                region one { meet(reader, mut p, name_from(p.above, i * 40), p.held[at]) }
+            }
+        }
+    }
+    for at in 0..p.held.len {
+        region one {
+            if p.held[at] {
+                let _ = pack.names_add(mut omit, pack.names_at(p.names, at), "")
+            } else {
+                for i in p.first[at]..p.first[at + 1] {
+                    let parent = pack.names_place(p.names, name_from(p.above, i * 40))
+                    if parent >= 0 && p.held[parent] {
+                        let tree = name_from(p.trees, parent * 40)
+                        if pack.names_add(mut omit, tree, "") { add_name(mut todo, tree) }
+                    }
+                }
+            }
+        }
+    }
+    var pos = 0
+    while pos < todo.len {
+        region one {
+            for link in links_or_none(read_or_none(reader, name_from(todo, pos))) {
+                if pack.names_add(mut omit, link.name, "") && link.kind == "tree" {
+                    add_name(mut todo, link.name)
+                }
+            }
+        }
+        pos += 40
+    }
+    omit
+}
