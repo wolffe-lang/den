@@ -113,14 +113,6 @@ fn push_tree_object(
     (mut objects).push(TreeObject { path: copy path, id: copy id, data: data })
 }
 
-fn finish_tree_assembly(
-    dirs: List[Directory],
-    take objects: List[TreeObject],
-    take cache: List[byte],
-) -> TreeAssembly ! IndexErrors {
-    TreeAssembly { root: oid.from_bytes("sha1", dirs[0].id)?, objects: objects, cache: cache }
-}
-
 struct DirtyFrame {
     rec_pos: int,
     id_off: int,
@@ -280,9 +272,8 @@ pub fn update_trees_same_paths(
             }
         }
     }
-    var root_dir = directory(List[byte](), List[byte](), -1, -1)
-    root_dir.id = cache[top.id..top.id + 20]
-    finish_tree_assembly([root_dir], take objects, take cache)?
+    let root_id = cache[top.id..top.id + 20]
+    TreeAssembly { root: oid.from_bytes("sha1", root_id)?, objects: objects, cache: cache }
 }
 
 // Whether directory is path's first n bytes, which end where path has a slash.
@@ -465,5 +456,5 @@ fn build_trees_impl(
         var child = dirs[index].children.len
         while child > 0 { child -= 1; (mut pending).push(dirs[index].children[child]) }
     }
-    finish_tree_assembly(dirs, take objects, take cache)?
+    TreeAssembly { root: oid.from_bytes("sha1", dirs[0].id)?, objects: objects, cache: cache }
 }

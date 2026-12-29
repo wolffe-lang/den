@@ -163,7 +163,8 @@ fn revert_replay(
     let short = abbrev(ctx.repo, target)?,
         subject = str_from_utf8(commit.subject(item.headers.message)?)?
     // The pass has built this same value's trees, if it found it clean.
-    let plan = revert_planned(ctx, tx.value, ids, short, subject, mut inside, pass.recorded)?
+    var proven = pass.recorded
+    let plan = revert_planned(ctx, tx.value, ids, short, subject, mut inside, mut proven)?
     let flat = flat_files(plan.files)
     // As a cherry-pick: nothing staged that the scan could not show may reach
     // the commit.
@@ -206,12 +207,19 @@ fn revert_replay(
     // The reverted commit was named on the command line: secured before any
     // object or record takes entries from it, or the pseudo-ref names it.
     repository.secure(ctx.repo, [copy target])?
-    let assembled = assembled_root(ctx, plan.files, plan.supplied, tx.value, pass.recorded, inside)?
+    let assembled = assembled_root(
+        ctx,
+        plan.files,
+        plan.supplied,
+        tx.value,
+        proven || pass.recorded,
+        inside,
+    )?
     state_file(ctx, "AUTO_MERGE", "{oid.hex(assembled.root)?}\n".bytes())?
     worktree.replay_transition(ctx, mut tx.value, flat, mut pass, assembled.record)?
     conflict_index(mut tx.value, plan.stages)?
     index.commit(mut tx)?
-    if pass.count > 0 && plan.stages.len == 0 {
+    if plan.stages.len == 0 && (pass.count > 0 || pass.recorded) {
         pass.held = index.held_after(mut tx)?
         pass.has_installed = pass.held.present
         out.pass = pass
@@ -251,9 +259,9 @@ fn revert_plan(
     short: str,
     subject: str,
     mut inside: List[oid.Oid],
-    recorded: bool,
+    mut proven: bool,
 ) -> mergetree.Plan ! commit.CommitErrors {
-    var reads = 0, proven = recorded
+    var reads = 0
     let trees = mergetree.compared_indexed(
         ctx.repo,
         ids,
@@ -287,7 +295,7 @@ fn revert_planned(
     short: str,
     subject: str,
     mut inside: List[oid.Oid],
-    recorded: bool,
+    mut proven: bool,
 ) -> mergetree.Plan ! commit.CommitErrors {
     var raised = 0, error_payload = ""
     var plan = mergetree.Plan { files: [], stages: [], messages: [], conflicts: [], supplied: [] }
@@ -300,7 +308,7 @@ fn revert_planned(
             short,
             subject,
             mut found_inside,
-            recorded,
+            mut proven,
         ) else |e| {
             match e {
                 invalid_index => { return invalid_index },
