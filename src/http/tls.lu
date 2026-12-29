@@ -174,11 +174,22 @@ fn write_bytes(mut c: Connection, data: List[byte]) -> () ! Errors {
         net_write_bytes(c.fd, data) else |_| { return io }
         return
     }
-    var tls = copy c.tls[0], at = 0
+    var at = 0
     while at < data.len {
         let end = if data.len - at > 16384 then at + 16384 else data.len
-        client.write(mut tls, data[at..end]) else |e| { return Unsupported("TLS {e}") }
+        var failed = 0
+        region sealed {
+            var tls = copy c.tls[0]
+            client.write(mut tls, data[at..end]) else |e| match e {
+                closed => { failed = 1 },
+                invalid => { failed = 2 },
+                io => { failed = 3 },
+            }
+            c.tls[0].write_seq = tls.write_seq
+        }
+        if failed == 1 { return Unsupported("TLS closed") }
+        if failed == 2 { return Unsupported("TLS invalid") }
+        if failed == 3 { return Unsupported("TLS io") }
         at = end
     }
-    c.tls[0] = tls
 }
