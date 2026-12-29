@@ -62,6 +62,8 @@ for tier in native release; do
     step "$tier-http-stall" tools/env python3 -I tools/http-stall-test.py --tier "$tier"
     step "$tier-http-progress" tools/env python3 -I tools/http-progress-test.py --tier "$tier"
     step "$tier-http-reconnect" tools/env python3 -I tools/http-reconnect-test.py --tier "$tier"
+    step "$tier-http-records-build" "$WOLF" build $flag --deny-warnings src/http_records_test.lu -o "target/$tier/http-records-test"
+    step "$tier-http-records" "target/$tier/http-records-test"
     step "$tier-http-live" tools/env python3 -I tools/http-live-test.py --tier "$tier"
     step "$tier-http-live-stall" tools/env python3 -I tools/http-live-stall-test.py --tier "$tier"
     step "$tier-large-pack" tools/env python3 -I tools/large-pack-test.py --tier "$tier"

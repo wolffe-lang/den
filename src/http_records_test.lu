@@ -1,0 +1,110 @@
+//! member: false
+
+// What a connection keeps for the records it has read: nothing. The peer is
+// this program: it seals small TLS records with a fixed key and writes them to
+// a loopback socket that an http.Connection reads. The bytes of the region that
+// holds the connection are counted after 1,000 records and after 10,000.
+use http
+use std.net
+use std.x.tls.client
+use std.x.tls.record
+
+fn repeated(value: int, count: int) -> List[byte] {
+    var out = List[byte]()
+    for _ in 0..count { (mut out).push(value as byte) }
+    out
+}
+
+fn connected(fd: int, secure: bool) -> http.Connection {
+    var c = http.idle()
+    c.fd = fd
+    c.body_mode = 1
+    c.body_left = 1000000
+    if secure {
+        c.tls = [
+            client.Client {
+                fd: fd,
+                write_key: repeated(1, 32),
+                write_iv: repeated(2, 12),
+                write_seq: 0,
+                read_key: repeated(3, 32),
+                read_iv: repeated(4, 12),
+                read_seq: 0,
+            },
+        ]
+    }
+    c
+}
+
+// count records of one byte each, a batch written before it is read.
+fn exchange(mut c: http.Connection, peer: int, secure: bool, from: int, count: int) -> int {
+    var at = 0, got = 0
+    while at < count {
+        region batch {
+            var wire = List[byte]()
+            for i in 0..50 {
+                if secure {
+                    let one = record.seal(
+                        repeated(3, 32),
+                        repeated(4, 12),
+                        from + at + i,
+                        record.content_type_application_data(),
+                        [7 as byte],
+                        0,
+                    )
+                    for b in one { (mut wire).push(b) }
+                } else {
+                    (mut wire).push(7 as byte)
+                }
+            }
+            net_write_bytes(peer, wire) else |_| { assert(false, "http-records-write") }
+            var left = 50
+            while left > 0 {
+                let part = http.body_read(mut c, left) else |_| { List[byte]() }
+                assert(part.len > 0, "http-records-read")
+                left -= part.len
+                got += part.len
+            }
+        }
+        at += 50
+    }
+    got
+}
+
+fn kept(secure: bool) -> int {
+    var server = net.listen("127.0.0.1:0") else |_| { assert(false, "listen"); return -1 }
+    let port = net.port(server) else |_| { assert(false, "port"); return -1 }
+    let near = net.connect("127.0.0.1:{port}") else |_| { assert(false, "connect"); return -1 }
+    let far = net.accept(mut server) else |_| { assert(false, "accept"); return -1 }
+    var first = 0, last = 0
+    region held {
+        var c = connected(near.fd, secure)
+        assert(exchange(mut c, far.fd, secure, 0, 1000) == 1000)
+        first = region_bytes(held)
+        assert(exchange(mut c, far.fd, secure, 1000, 9000) == 9000)
+        last = region_bytes(held)
+    }
+    net_close(near.fd) else |_| {}
+    net_close(far.fd) else |_| {}
+    net.close_listener(take server) else |_| {}
+    let name = if secure then "tls" else "plain"
+    print("RECORDS {name} after_1000={first} after_10000={last}")
+    last - first
+}
+
+fn main() -> int {
+    var failed = 0
+    for secure in [false, true] {
+        let name = if secure then "tls" else "plain"
+        let grew = kept(secure)
+        if grew == 0 {
+            print("PASS http-records-{name}")
+        } else {
+            print(
+                "FAIL http-records-{name} the connection keeps {grew} bytes more for 9,000 records",
+            )
+            failed = 1
+        }
+    }
+    failed
+}
