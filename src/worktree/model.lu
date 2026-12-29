@@ -1367,6 +1367,21 @@ fn index_lower(entries: List[index.Entry], path: List[byte]) -> int {
     lo
 }
 
+/// The place of the first entry at or under path, or -1; with after, a place
+/// this gave, the next one. Entries ascend, and names like `d-x` stand between
+/// `d` and `d/a`: what is below is searched for on its own.
+fn place_under(entries: List[index.Entry], path: List[byte], after: int) -> int {
+    var at = if after < 0 then index_lower(entries, path) else after + 1
+    if at < entries.len && under(entries[at].path, path) { return at }
+    if after >= 0 && entries[after].path.len > path.len || slashed(path) { return -1 }
+    region below {
+        var start = owned_bytes(path)
+        (mut start).push(47 as byte)
+        at = index_lower(entries, start)
+    }
+    if at < entries.len && under(entries[at].path, path) then at else -1
+}
+
 fn index_at(entries: List[index.Entry], path: List[byte]) -> int {
     let at = index_lower(entries, path)
     if at < entries.len && compare(entries[at].path, path) == 0 { return at }
