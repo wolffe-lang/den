@@ -296,3 +296,136 @@ fn common(left: List[byte], right: List[byte]) -> int {
     while n < left.len && n < right.len && left[n] == right[n] { n += 1 }
     n
 }
+
+struct InvFrame {
+    remaining: int,
+    depth: int,
+    lo: int,
+    hi: int,
+}
+
+// Compare path[depth..] against directory component data[name..end] + '/'.
+// Returns 0 iff path lies strictly inside that directory.
+fn path_vs_dir(path: List[byte], depth: int, data: List[byte], name: int, end: int) -> int {
+    let comp_len = end - name
+    for j in 0..comp_len {
+        if depth + j >= path.len { return -1 }
+        let a = path[depth + j] as int
+        let b = data[name + j] as int
+        if a != b { return a - b }
+    }
+    if depth + comp_len >= path.len { return -1 }
+    let next = path[depth + comp_len] as int
+    if next == 47 { return 0 }
+    next - 47
+}
+
+fn copy_range(mut out: List[byte], data: List[byte], from: int, to: int) {
+    for j in from..to { (mut out).push(data[j]) }
+}
+
+fn invalidate_tree_raw(data: List[byte], paths: List[List[byte]], mut out: List[byte]) -> bool {
+    let top = record_at(data, 0)
+    if top.body < 0 || top.end != 0 { return false }
+    (mut out).reserve(data.len)
+    (mut out).push(0 as byte)
+    append(mut out, "-1 {top.children}\n".bytes())
+    var frames = List[InvFrame]()
+    if top.children > 0 {
+        (mut frames).push(InvFrame { remaining: top.children, depth: 0, lo: 0, hi: paths.len })
+    }
+    var pos = top.body, copy_start = -1
+    while frames.len > 0 {
+        let last = frames.len - 1
+        if frames[last].remaining == 0 {
+            let _ = (mut frames).pop() else |_| { return false }
+            continue
+        }
+        frames[last].remaining -= 1
+        let depth = frames[last].depth, lo = frames[last].lo, hi = frames[last].hi
+        let child = record_at(data, pos)
+        if child.body < 0 || child.end == child.name { return false }
+        var sub_lo = lo, r = hi
+        while sub_lo < r {
+            let mid = (sub_lo + r) / 2
+            if path_vs_dir(paths[mid], depth, data, child.name, child.end) < 0 {
+                sub_lo = mid + 1
+            } else {
+                r = mid
+            }
+        }
+        var sub_hi = sub_lo
+        r = hi
+        while sub_hi < r {
+            let mid = (sub_hi + r) / 2
+            if path_vs_dir(paths[mid], depth, data, child.name, child.end) <= 0 {
+                sub_hi = mid + 1
+            } else {
+                r = mid
+            }
+        }
+        if sub_lo == sub_hi {
+            let next_pos = records_after(data, child.body, child.children)
+            if next_pos < 0 { return false }
+            if copy_start < 0 { copy_start = pos }
+            pos = next_pos
+        } else {
+            if copy_start >= 0 {
+                copy_range(mut out, data, copy_start, pos)
+                copy_start = -1
+            }
+            copy_range(mut out, data, child.name, child.end)
+            (mut out).push(0 as byte)
+            append(mut out, "-1 {child.children}\n".bytes())
+            pos = child.body
+            if child.children > 0 {
+                (mut frames).push(InvFrame {
+                    remaining: child.children,
+                    depth: depth + (child.end - child.name) + 1,
+                    lo: sub_lo,
+                    hi: sub_hi,
+                })
+            }
+        }
+    }
+    if copy_start >= 0 { copy_range(mut out, data, copy_start, pos) }
+    pos == data.len
+}
+
+/// Invalidate TREE ancestors of sorted unique paths in place without parsing
+/// unchanged subtrees or copying index entries. Falls back to invalidate_tree
+/// if the TREE payload is malformed.
+pub fn invalidate_tree_paths(mut value: Index, paths: List[List[byte]]) -> () ! IndexErrors {
+    if paths.len == 0 { return }
+    check_version(value.version)?
+    for path in paths {
+        if !valid_path(path) { return invalid_index }
+    }
+    var tree = -1
+    for i in 0..value.extensions.len {
+        for j in 0..i {
+            if value.extensions[j].signature == value.extensions[i].signature {
+                return invalid_index
+            }
+        }
+        if value.extensions[i].signature == "TREE" {
+            tree = i
+        } else if value.extensions[i].signature == "REUC" {
+            validate_reuc(value.extensions[i].data)?
+        } else {
+            return Unsupported("index extension {value.extensions[i].signature}")
+        }
+    }
+    if tree < 0 { return }
+    var rewritten = List[byte](), ok = false
+    region invalidate {
+        var out = List[byte]()
+        ok = invalidate_tree_raw(value.extensions[tree].data, paths, mut out)
+        if ok { rewritten = copy out }
+    }
+    if ok {
+        value.extensions[tree].data = rewritten
+        return
+    }
+    for path in paths { value = invalidate_tree(value, path)? }
+}

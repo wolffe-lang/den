@@ -383,21 +383,82 @@ fn tree_objects(
     tree
 }
 
+fn compare_bytes(a: List[byte], b: List[byte]) -> int {
+    var i = 0
+    while i < a.len && i < b.len {
+        if a[i] != b[i] { return a[i] as int - b[i] as int }
+        i += 1
+    }
+    a.len - b.len
+}
+
+fn stage_before(a: index.Entry, b: index.Entry) -> bool {
+    let cmp = compare_bytes(a.path, b.path)
+    if cmp != 0 { return cmp < 0 }
+    index.stage(a) < index.stage(b)
+}
+
 fn conflict_index(mut value: index.Index, stages: List[index.Entry]) -> () ! commit.CommitErrors {
+    if stages.len == 0 { return }
+    var sorted = List[index.Entry]()
+    (mut sorted).reserve(stages.len)
     for stage in stages {
-        value = index.invalidate_tree(value, stage.path)?
-        var entries = List[index.Entry](), inserted = false
-        for entry in value.entries {
-            let p = str_from_utf8(entry.path)?, s = str_from_utf8(stage.path)?
-            if p == s && index.stage(entry) == 0 { continue }
-            if !inserted && (p > s || p == s && index.stage(entry) > index.stage(stage)) {
-                (mut entries).push(copy stage)
-                inserted = true
-            }
-            (mut entries).push(copy entry)
+        (mut sorted).push(copy stage)
+        var i = sorted.len - 1
+        while i > 0 && stage_before(sorted[i], sorted[i - 1]) {
+            var tmp = copy sorted[i - 1]
+            sorted[i - 1] = copy sorted[i]
+            sorted[i] = take tmp
+            i -= 1
         }
-        if !inserted { (mut entries).push(copy stage) }
-        value.entries = entries
+    }
+    var paths = List[List[byte]]()
+    (mut paths).reserve(sorted.len)
+    for stage in sorted {
+        if paths.len == 0 || compare_bytes(paths[paths.len - 1], stage.path) != 0 {
+            (mut paths).push(copy stage.path)
+        }
+    }
+    index.invalidate_tree_paths(mut value, paths)?
+    var rev = List[index.Entry]()
+    (mut rev).reserve(value.entries.len + sorted.len)
+    var p_idx = paths.len - 1
+    while value.entries.len > 0 || sorted.len > 0 {
+        if value.entries.len > 0 {
+            let last_e = value.entries.len - 1
+            if index.stage(value.entries[last_e]) == 0 {
+                while p_idx > 0 && compare_bytes(paths[p_idx], value.entries[last_e].path) > 0 {
+                    p_idx -= 1
+                }
+                if compare_bytes(paths[p_idx], value.entries[last_e].path) == 0 {
+                    let _ = (mut value.entries).pop() else |_| { return invalid_index }
+                    continue
+                }
+            }
+        }
+        if sorted.len == 0 {
+            var entry = (mut value.entries).pop() else |_| { return invalid_index }
+            (mut rev).push(take entry)
+        } else if value.entries.len == 0 {
+            var entry = (mut sorted).pop() else |_| { return invalid_index }
+            (mut rev).push(take entry)
+        } else {
+            let e_at = value.entries.len - 1
+            let s_at = sorted.len - 1
+            let cmp = compare_bytes(value.entries[e_at].path, sorted[s_at].path)
+            if cmp > 0 || cmp == 0 && index.stage(value.entries[e_at]) > index.stage(sorted[s_at]) {
+                var entry = (mut value.entries).pop() else |_| { return invalid_index }
+                (mut rev).push(take entry)
+            } else {
+                var entry = (mut sorted).pop() else |_| { return invalid_index }
+                (mut rev).push(take entry)
+            }
+        }
+    }
+    (mut value.entries).reserve(rev.len)
+    while rev.len > 0 {
+        var entry = (mut rev).pop() else |_| { return invalid_index }
+        (mut value.entries).push(take entry)
     }
 }
 
