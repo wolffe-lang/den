@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+### A path that ends in a slash no longer overwrites a file
+
+- `checkout -- d/` and `restore d/`, with `d` a plain file, overwrote its unstaged
+  edit and exited 0; `rm d/` removed it and `add d/` staged it (den#496). den
+  dropped the slash as it read the path. A slash at the end asks for a directory,
+  so a file or a symbolic link of that name is no match: den now refuses in Git's
+  words and changes nothing, not the other paths given either. `d//`, `./d/`,
+  `d/.` and `d/x/..` are the same request.
+- `mv -f a d/` overwrote the file `d`, untracked files too, and `mv a none/` made a
+  file named `none`. Both are refused: the destination directory does not exist.
+  `mv d/ e` still moves the file `d`, and `mv k none/` the directory `k`, as in Git.
+- `status`, `diff` and `ls-files` list nothing for `d/`, in `diff` with pathspec
+  magic too. `sub/` still names a submodule.
+- `add` refuses a path beyond a symbolic link, and says that a path below a file
+  matches nothing where it said `fatal: io`. A path that matches nothing is named
+  before one that is ignored.
+- `mv` refuses before it moves anything where the index holds a file and the disk a
+  directory, or the reverse; it moved the file and then failed.
+- Messages name a path as it was written, not as den read it.
+
 ### A staged edit the index's cache tree hides is no longer overwritten
 
 - An index whose cache tree (its `TREE` extension) names HEAD's trees over an
