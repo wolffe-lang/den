@@ -1371,6 +1371,7 @@ fn index_lower(entries: List[index.Entry], path: List[byte]) -> int {
 /// this gave, the next one. Entries ascend, and names like `d-x` stand between
 /// `d` and `d/a`: what is below is searched for on its own.
 fn place_under(entries: List[index.Entry], path: List[byte], after: int) -> int {
+    for i in after + 1..entries.len { if under(entries[i].path, path) { return i } }
     var at = if after < 0 then index_lower(entries, path) else after + 1
     if at < entries.len && under(entries[at].path, path) { return at }
     if after >= 0 && entries[after].path.len > path.len || slashed(path) { return -1 }
