@@ -248,6 +248,17 @@
   answer.
 - `tools/push-large-test.py` holds these beside Git.
 
+### A pack is written as it is deflated
+
+- den made each entry of a pack whole in memory, twice, in lists that grew a byte at
+  a time and kept every smaller buffer until the entry was written: writing one file
+  of 32 MB took 258 MiB beside the file itself (den#530). An entry now goes to the
+  pack file a few blocks at a time. The delta window's buffers are reserved for their
+  objects, where they too kept what they had outgrown.
+- The packs are the same, byte for byte. `tests/pack-digests.json` records the digests
+  of ten pushes, and `tools/pack-memory-test.py` holds den to them, on both tiers, and
+  the writer to its memory.
+
 ### check-progress runs every step after a red one
 
 - `tools/check-progress` stopped at its first failing step, so one red row hid

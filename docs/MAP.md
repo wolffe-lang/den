@@ -277,7 +277,9 @@ identity is checked). `pack.Writer` (`writer_begin`, `writer_add`,
 `writer_finish`, `writer_discard`) writes a pack to an exclusive temporary one
 object at a time: each tried against the last ten of its type below fifty
 links, the shortest raw delta deflated and kept when smaller, the trailer
-summed by reading the file back. `wiregit.write_plan` orders a plan as
+summed by reading the file back. An entry without a delta is written as it is
+deflated (`zlib.deflating`, `deflate_step`: a block at a time, `deflate_with`'s
+bytes), never held (den#530). `wiregit.write_plan` orders a plan as
 `pack.encode` orders (type, then size descending) and writes it; `pack_file`
 plans and writes; `upload` sends the file in band-1 windows. Push plans with
 `pack_missing_observed`, less what `held_by(repo, roots, haves)` names from the
