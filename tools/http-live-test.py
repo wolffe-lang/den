@@ -53,6 +53,18 @@ the clone's process tree (/proc/PID/io rchar). A second stall is `FAIL
 --self-seconds and --output aim the self row at another repository
 (tools/http-live-stall-test.py's local server).
 
+Why: before the row stops a den clone, for its time bound or for a stall,
+it prints what den was doing, on lines that begin `WHY <row> den`: the KiB
+the clone grew in each minute, den's TCP sockets with their receive queues,
+the TCP counters that moved while it ran, each thread's state, and a stack
+when eu-stack or gdb is installed. The last line names one of three over the
+last WHY_SECONDS, with the numbers that decide it:
+  network slow     den was waiting for bytes and none lay unread;
+  den not reading  bytes lay unread in den's socket and den had not asked
+                   for them;
+  unknown          neither, in WHY_SHARE of the samples.
+Every verdict stays as it was: the name is added to `den did not finish`.
+
 Unreachable: when a read by the pinned Git in a clone row (the listing
 before, its clone, the listing after) fails because the host could not be
 reached, Git's `unable to access` line naming a failed name lookup or
@@ -95,6 +107,10 @@ READ_SECONDS = 300
 # (stall_bound); measured clean self clones took den 152-274 s and the
 # pinned Git 66-176 s in total.
 STALL_SECONDS = int(os.environ.get('DEN_LIVE_STALL_SECONDS') or 300)
+# What a stopped den was doing (Why, name_why): the time it is judged over,
+# and the share of the samples in it that must agree.
+WHY_SECONDS = 300
+WHY_SHARE = 0.8
 SECRETS = ('DEN_HTTP_TOKEN', 'DEN_HTTP_USER', 'DEN_LIVE_HTTPS_URL', 'DEN_LIVE_HTTPS_TOKEN',
            'GIT_ASKPASS', 'SSH_ASKPASS', 'DEN_TLS_ROOTS', 'GIT_SSL_CAINFO', 'GIT_SSL_CAPATH')
 
@@ -343,13 +359,183 @@ def tree_bytes(path):
     return total
 
 
-def reap(child, timeout, target=None):
+def proc_text(*parts):
+    """A /proc file's text, or '' when it cannot be read."""
+    try:
+        return Path('/proc', *map(str, parts)).read_text(errors='replace')
+    except OSError:
+        return ''
+
+
+def sockets(pid):
+    """pid's connected TCP sockets (proc(5) /proc/PID/net/tcp, matched by
+    inode with its descriptors): state, unread and unsent bytes, the remote
+    port, and whether the process waits to read it, which is an epoll set
+    of its own that holds the socket armed for input (EPOLLIN, bit 0)."""
+    held, armed = {}, set()
+    try:
+        numbers = os.listdir('/proc/%d/fd' % pid)
+    except OSError:
+        return []
+    for number in numbers:
+        try:
+            link = os.readlink('/proc/%d/fd/%s' % (pid, number))
+        except OSError:
+            continue
+        if link.startswith('socket:['):
+            held[link[8:-1]] = number
+        elif link == 'anon_inode:[eventpoll]':
+            for line in proc_text(pid, 'fdinfo', number).splitlines():
+                words = line.split()
+                if words[:1] == ['tfd:'] and int(words[3], 16) & 1:
+                    armed.add(words[1])
+    found = []
+    for table in ('tcp', 'tcp6'):
+        for line in proc_text(pid, 'net', table).splitlines()[1:]:
+            words = line.split()
+            if words[9] in held and words[3] != '0A':  # 0A is a listener.
+                unsent, unread = (int(part, 16) for part in words[4].split(':'))
+                found.append(dict(inode=words[9], state=words[3], unread=unread, unsent=unsent,
+                                  remote_port=int(words[2].rsplit(':', 1)[1], 16), waiting=held[words[9]] in armed))
+    return found
+
+
+def tcp_counters(pid):
+    """The TCP counters of pid's network namespace (proc(5) net/snmp and
+    net/netstat): a line of names, then one of values, for each group."""
+    counters = {}
+    for name in ('snmp', 'netstat'):
+        lines = [line.split() for line in proc_text(pid, 'net', name).splitlines()]
+        for names, values in zip(lines[::2], lines[1::2]):
+            if names[0] in ('Tcp:', 'TcpExt:'):
+                counters.update(zip(names[1:], map(int, values[1:])))
+    return counters
+
+
+def cpu_seconds(pid):
+    """User and system time (proc(5) stat, fields 14 and 15)."""
+    stat = proc_text(pid, 'stat')
+    words = stat[stat.rfind(')') + 2:].split()
+    return (int(words[11]) + int(words[12])) / os.sysconf('SC_CLK_TCK') if len(words) > 12 else 0.0
+
+
+def name_why(samples):
+    """(name, numbers) for samples of (time, bytes, cpu, unread, waiting),
+    judged over the last WHY_SECONDS of them. unread is None when den held
+    no connected socket."""
+    recent = [sample for sample in samples if sample[0] >= samples[-1][0] - WHY_SECONDS]
+    waiting = sum(1 for _, _, _, unread, asked in recent if unread == 0 and asked)
+    queued = sum(1 for _, _, _, unread, asked in recent if unread and not asked)
+    name = 'unknown'
+    if len(recent) >= 3 and waiting >= WHY_SHARE * len(recent):
+        name = 'network slow'
+    elif len(recent) >= 3 and queued >= WHY_SHARE * len(recent):
+        name = 'den not reading'
+    first, last = (recent[0], recent[-1]) if recent else ((0, 0, 0.0),) * 2
+    return name, 'samples=%d waiting=%d unread=%d neither=%d seconds=%d grew_kib=%d cpu_s=%.1f' % (
+        len(recent), waiting, queued, len(recent) - waiting - queued, last[0] - first[0],
+        (last[1] - first[1]) // 1024, last[2] - first[2])
+
+
+def why_selftest():
+    """name_why on made-up samples: each name, and nothing where the samples
+    are few, mixed, without a socket or too old to count."""
+    def made(count, unread, waiting, start=0):
+        return [(start + at, at * 1024, 0.0, unread, waiting) for at in range(count)]
+    cases = (('waits', made(20, 0, True), 'network slow'),
+             ('unread', made(20, 4096, False), 'den not reading'),
+             ('busy', made(20, 0, False), 'unknown'),
+             ('no-socket', made(20, None, False), 'unknown'),
+             ('mixed', made(10, 0, True) + made(10, 4096, False, 10), 'unknown'),
+             ('few', made(2, 0, True), 'unknown'),
+             ('none', [], 'unknown'),
+             ('old', made(400, 4096, False) + made(WHY_SECONDS + 1, 0, True, 400), 'network slow'))
+    wrong = ['%s is %s, not %s' % (label, name_why(samples)[0], want)
+             for label, samples, want in cases if name_why(samples)[0] != want]
+    if wrong:
+        raise SystemExit('FAIL http-live-why: ' + '; '.join(wrong))
+    print('PASS http-live-why', flush=True)
+
+
+class Why:
+    """What a clone was doing, sampled while it runs and told when the row
+    stops it. row names the row; only den's own process is looked at."""
+
+    def __init__(self, row):
+        self.row = row
+        self.samples = []
+        self.name = ''
+        self.counters = None
+
+    def sample(self, pid, at, size):
+        if self.counters is None:
+            self.counters = tcp_counters(pid)
+        connected = sockets(pid)
+        self.samples.append((at, size, cpu_seconds(pid),
+                             sum(one['unread'] for one in connected) if connected else None,
+                             any(one['waiting'] for one in connected)))
+
+    def tell(self, pid, reason):
+        def say(text):
+            print('WHY %s den%s' % (self.row, text), flush=True)
+        say(' stopped=%s after=%ds' % (reason, self.samples[-1][0] if self.samples else 0))
+        minutes, before = [], 0
+        for at, size, *_ in self.samples:
+            while len(minutes) <= at // 60:
+                minutes.append(0)
+            minutes[int(at // 60)] += (size - before) // 1024
+            before = size
+        say(' minutes grew_kib=' + ','.join(map(str, minutes)))
+        connected = sockets(pid)
+        for one in connected:
+            say(' socket state=%(state)s unread=%(unread)d unsent=%(unsent)d waiting=%(waiting)s '
+                'remote_port=%(remote_port)d' % one)
+        if not connected:
+            say(' socket none')
+        now = tcp_counters(pid)
+        moved = {name: now[name] - (self.counters or {}).get(name, 0) for name in now}
+        say(' tcp ' + (' '.join('%s=%d' % item for item in sorted(moved.items()) if item[1]) or 'none'))
+        try:
+            threads = sorted(os.listdir('/proc/%d/task' % pid), key=int)
+        except OSError:
+            threads = []
+        for thread in threads:
+            stat = proc_text(pid, 'task', thread, 'stat')
+            say(' thread %s name=%s state=%s wchan=%s syscall=%s' % (
+                thread, proc_text(pid, 'task', thread, 'comm').strip(), stat[stat.rfind(')') + 2:][:1] or '?',
+                proc_text(pid, 'task', thread, 'wchan').strip() or '?',
+                (proc_text(pid, 'task', thread, 'syscall').split() or ['?'])[0]))
+        if not threads:
+            say(' thread none')
+        self.stack(pid, say)
+        self.name, numbers = name_why(self.samples)
+        say(': %s %s' % (self.name, numbers))
+
+    @staticmethod
+    def stack(pid, say):
+        for argv in (['eu-stack', '-p', str(pid)], ['gdb', '-p', str(pid), '-batch', '-ex', 'thread apply all bt']):
+            if not shutil.which(argv[0]):
+                continue
+            try:
+                q = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+            except (OSError, subprocess.SubprocessError) as exc:
+                say(' stack tool=%s failed: %s' % (argv[0], type(exc).__name__))
+                return
+            say(' stack tool=%s exit=%d' % (argv[0], q.returncode))
+            for line in q.stdout.decode(errors='replace').splitlines()[:80]:
+                say(' stack ' + line[:200])
+            return
+        say(' stack none: neither eu-stack nor gdb is installed')
+
+
+def reap(child, timeout, target=None, why=None):
     """Wait for child by wait4 and stop it (SIGTERM, then SIGKILL 10 s later;
     this child's pid only, never a group) when its time bound ends or, with a
     target (a clone's destination), when neither the target's bytes nor the
     child's read bytes have grown for stall_bound(timeout) seconds. Returns
     the wait4 status and rusage, whether it timed out or stalled, and the
-    longest time it went without growth."""
+    longest time it went without growth. why (a Why) samples the child with
+    each look at its growth and tells what it was doing before it is stopped."""
     started = time.monotonic()
     stall, deadline, kill_at = stall_bound(timeout), started + timeout, None
     timed_out = stalled = False
@@ -365,11 +551,15 @@ def reap(child, timeout, target=None):
             if last is None or mark[0] > last[0] or mark[1] > last[1]:
                 grew = now
             last = mark
+            if why is not None:
+                why.sample(child.pid, now - started, mark[0])
             quiet = max(quiet, now - grew)
             stalled = now - grew >= stall
         if kill_at is None and (stalled or now >= deadline):
             timed_out = not stalled
-            kill_at = now + 10
+            if why is not None:
+                why.tell(child.pid, 'stall' if stalled else 'time-bound')
+            kill_at = time.monotonic() + 10
             os.kill(child.pid, signal.SIGTERM)  # This child's pid only, never a group.
         elif kill_at is not None and now >= kill_at:
             os.kill(child.pid, signal.SIGKILL)
@@ -487,6 +677,7 @@ def main():
     assert set(rows) <= {'read', 'identity', 'self', 'push'} and rows, 'rows'
     guard_selftest()
     unreachable_selftest()
+    why_selftest()
     root = Path(__file__).resolve().parent.parent
     git = str(Path(os.environ['DEN_GIT']).resolve())
     assert hashlib.sha256(Path(git).read_bytes()).hexdigest() == GIT_SHA256, 'pinned Git digest'
@@ -555,11 +746,12 @@ def main():
         def attempt(suffix):
             index = len(captures)
             paths = out / ('%03d.stdout' % index), out / ('%03d.stderr' % index)
+            why = Why(row) if target is not None and tool == 'den' else None
             started = time.monotonic()
             with open(paths[0], 'wb') as stdout, open(paths[1], 'wb') as stderr:
                 child = subprocess.Popen(list(map(str, argv)), cwd=cwd, env={**env, **tools[tool], **(extra or {})},
                                          stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr)
-            status, usage, timed_out, stalled, quiet = reap(child, timeout, target)
+            status, usage, timed_out, stalled, quiet = reap(child, timeout, target, why)
             child.returncode = os.waitstatus_to_exitcode(status)
             elapsed = time.monotonic() - started
             outputs = [hidden(path.read_bytes()) for path in paths]
@@ -567,6 +759,7 @@ def main():
                 path.write_bytes(data)
             capture = dict(label=label + suffix, argv=[hidden(str(a).encode()).decode() for a in argv],
                            exit=child.returncode, timed_out=timed_out, stalled=stalled, quiet=quiet,
+                           why=why.name if why else '',
                            elapsed=round(elapsed, 2), maxrss_kib=usage.ru_maxrss,
                            user=round(usage.ru_utime, 2), system=round(usage.ru_stime, 2),
                            stdout=outputs[0].hex(), stderr=outputs[1].hex())
@@ -784,7 +977,7 @@ def main():
                         git_exit=oracle['exit'], git_elapsed=oracle['elapsed'], git_maxrss_kib=oracle['maxrss_kib'],
                         git_user=oracle['user'], bound_kib=SELF_RSS_KIB, stall_s=stall_bound(args.self_seconds),
                         den_retries=candidate['retries'], git_retries=oracle['retries'],
-                        den_quiet_s=candidate['quiet'], git_quiet_s=oracle['quiet'],
+                        den_quiet_s=candidate['quiet'], git_quiet_s=oracle['quiet'], den_why=candidate['why'],
                         moved_retries=got['moved_retries'], excluded=got['excluded'],
                         unreachable_retries=got['unreachable_retries'])
         # A clone that stalled twice, or a remote that moved twice, has nothing else to compare.
@@ -794,7 +987,7 @@ def main():
                     problems.append('process %s differs: den exit %d stderr %r' % (
                         field, candidate['exit'], bytes.fromhex(candidate['stderr'])[:400]))
             if candidate['timed_out']:
-                problems.append('den did not finish within %d s' % args.self_seconds)
+                problems.append('den did not finish within %d s: %s' % (args.self_seconds, candidate['why']))
             if candidate['maxrss_kib'] > SELF_RSS_KIB:
                 problems.append('den peak RSS %d KiB over the predicted %d' % (candidate['maxrss_kib'], SELF_RSS_KIB))
             if not problems:
