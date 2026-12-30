@@ -1,0 +1,4 @@
+#!/bin/sh
+# Invoke the same policy as the Python adapter, then exec the pinned Git.
+set -eu
+exec python3 -I "$(dirname "$0")/fixture-git.py" "$@"
