@@ -385,7 +385,10 @@ pub fn push_plans_observed(
     let sideband = transport.http_form(url) && wire.supports(caps, "side-band-64k")
     var selected = "report-status"
     if sideband { selected = "{selected} side-band-64k" }
-    if wire.supports(caps, "ofs-delta") { selected = "{selected} ofs-delta" }
+    // Without the server's ofs-delta a delta names its base (gitprotocol-capabilities(5)).
+    let by_offset = wire.supports(caps, "ofs-delta")
+    if by_offset { selected = "{selected} ofs-delta" }
+    let deltas = if by_offset then "ofs" else "ref"
     if wire.supports(caps, "quiet") { selected = "{selected} quiet" }
     if wire.supports(caps, "object-format") { selected = "{selected} object-format=sha1" }
     if atomic { selected = "{selected} atomic" }
@@ -401,13 +404,13 @@ pub fn push_plans_observed(
     // (local, ssh, git://) as over HTTP (den#516), where it ends one request.
     var response = List[byte]()
     if roots.len > 0 && p.stream.len == 1 {
-        let file = pack_missing_observed(repo, roots, peer.haves, "ofs", mut observer)?
+        let file = pack_missing_observed(repo, roots, peer.haves, deltas, mut observer)?
         defer fs.remove(file.path) else |_| {}
         transport.write(p.stream[0], request)?
         send_raw_pack(p.stream[0], file, mut observer)?
         response = transport.message(p.stream[0], 2097152)?
     } else if roots.len > 0 {
-        let file = pack_missing_observed(repo, roots, peer.haves, "ofs", mut observer)?
+        let file = pack_missing_observed(repo, roots, peer.haves, deltas, mut observer)?
         defer fs.remove(file.path) else |_| {}
         observe.event(mut observer, observe.writing(), 0, -1, 0)
         response = transport.exchange_file(mut p, request, file.path, file.size, 2097152)?
