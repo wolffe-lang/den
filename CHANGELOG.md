@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### push sends the deltas its server takes
+
+- A server says in its offer whether a delta may name its base by its place in the
+  pack (`ofs-delta`). den left the word out of its request when a server had not
+  offered it, and sent such deltas all the same. Each delta now names its base by
+  the base's name there, as Git's do.
+
 ### Reuse index and tree work during cherry-pick, revert and merge
 
 - Cherry-pick, revert and merge reuse more of the trees and index entries they have already checked. If an index file no longer holds the expected bytes, den reads it again before relying on those records.
