@@ -91,6 +91,8 @@ pub struct Indexed {
     reverse: List[byte],
     table: Table,
     order: List[int],
+    stamp: List[int],
+    synced: bool,
 }
 
 fn empty_table() -> Table {
@@ -165,9 +167,7 @@ fn slot_hex(t: Table, slot: int) -> str ! PackErrors {
 // Pass 1: every entry's extent, CRC-32, type and size; whole objects named;
 // deltas' bases and declared target sizes recorded. The trailer is checked
 // against the SHA-1 of every byte before it.
-fn scan(path: str, mut t: Table, mut observer: observe.Observer) -> List[byte] ! PackErrors {
-    let fd = open_pack(path)?
-    defer fs_close(fd) else |_| {}
+fn scan(fd: int, mut t: Table, mut observer: observe.Observer) -> List[byte] ! PackErrors {
     let size = file_size(fd)?
     if size < 32 { return Unsupported("pack truncated") }
     let head = range_bytes(fd, 0, 12)?
@@ -517,9 +517,7 @@ fn visit_from(fd: int, mut t: Table, slot: int, mut deferred: List[int]) -> () !
 }
 
 // Pass 2: resolve every delta from the whole objects outward.
-fn resolve(path: str, mut t: Table, mut observer: observe.Observer) -> () ! PackErrors {
-    let fd = open_pack(path)?
-    defer fs_close(fd) else |_| {}
+fn resolve(fd: int, mut t: Table, mut observer: observe.Observer) -> () ! PackErrors {
     observe.event(mut observer, observe.resolving(), 0, -1, 0)
     link(mut t)
     var deferred = List[int]()
@@ -628,16 +626,29 @@ pub fn received_index_observed(
     mut r: Receiver,
     mut observer: observe.Observer,
 ) -> Indexed ! PackErrors {
-    if r.fd < 0 { return Unsupported("pack receiver closed") }
-    // The ordered mode syncs every received pack here, kept or not; the packs
-    // mode syncs only a pack it keeps, in received_install (fsync.lu), so a
-    // fetch written as loose objects syncs nothing there, as Git's does not.
-    fsync.descriptor(r.fd, "ordered") else |_| { return Unsupported("pack write failed") }
-    fs_close(r.fd) else |_| { return Unsupported("pack write failed") }
+    let ix = pending_index(r, mut observer)?
+    close_receiver(mut r)?
+    ix
+}
+
+// Transfer the temporary to its index only after close succeeds. Never retry
+// a failed close from receive_abort: the descriptor may have been reused.
+fn close_receiver(mut r: Receiver) -> () ! PackErrors {
+    let fd = r.fd
     r.fd = -1
+    fs_close(fd) else |_| { return Unsupported("pack write failed") }
+    r.path = ""
+}
+
+/// Check the received bytes through the exclusive read/write handle. The
+/// caller keeps ownership until finish_pending; on error use receive_abort.
+pub fn pending_index(r: Receiver, mut observer: observe.Observer) -> Indexed ! PackErrors {
+    if r.fd < 0 { return Unsupported("pack receiver closed") }
+    fsync.descriptor(r.fd, "ordered") else |_| { return Unsupported("pack write failed") }
+    let stamp = fs_fstat_record(r.fd) else |_| { return io }
     var t = empty_table()
-    let sum = scan(r.path, mut t, mut observer)?
-    resolve(r.path, mut t, mut observer)?
+    let sum = scan(r.fd, mut t, mut observer)?
+    resolve(r.fd, mut t, mut observer)?
     var slots = List[int]()
     for slot in 0..t.kinds.len { (mut slots).push(slot) }
     let order = order_by(t.names, slots)
@@ -648,17 +659,32 @@ pub fn received_index_observed(
     }
     let index = idx_bytes(t, order, sum)
     let reverse = rev_bytes(order, sum)
-    let path = copy r.path
-    r.path = ""
+    if !same_read_index(r.path, stamp) { return Unsupported("pack changed") }
     Indexed {
         dir: copy r.dir,
-        path: path,
+        path: copy r.path,
+        stamp: stamp,
+        synced: false,
         sum: sum,
         index: index,
         reverse: reverse,
         table: t,
         order: order,
     }
+}
+
+/// Finish the fetch's private read phase. The default sync mode covers kept
+/// packs, not small fetches written as loose objects. Ordered mode synced at
+/// indexing. Transfer cleanup from the receiver to the returned index.
+pub fn finish_pending(mut r: Receiver, mut ix: Indexed, keep: bool) -> () ! PackErrors {
+    if r.fd < 0 || r.path != ix.path || !same_read_index(ix.path, ix.stamp) {
+        return Unsupported("pack changed")
+    }
+    if keep && fsync.wanted("pack") && !fsync.wanted("ordered") {
+        fsync.descriptor(r.fd, "pack") else |_| { return io }
+        ix.synced = true
+    }
+    close_receiver(mut r)?
 }
 
 /// The number of objects in an indexed pack.
@@ -691,6 +717,30 @@ pub fn received_rank_name(ix: Indexed, rank: int) -> str ! PackErrors {
 /// The type of the object at a rank from received_rank.
 pub fn received_rank_kind(ix: Indexed, rank: int) -> str {
     kind_name(ix.table.types[ix.order[rank]])
+}
+
+/// Rebuild by the indexer's checked extent, without searching an installed
+/// index, opening a loose file or reopening the pack for every graph node.
+/// Check the reconstructed identity again before its links can be used.
+pub fn pending_body(ix: Indexed, fd: int, rank: int) -> Body ! PackErrors {
+    if rank < 0 || rank >= ix.order.len { return Unsupported("pack received rank") }
+    let slot = ix.order[rank]
+    let kind = kind_name(ix.table.types[slot])
+    let data = rebuild(fd, ix.table, slot, 0)?
+    var digest = hash.new1()
+    hash.update1(mut digest, "{kind} {data.len}\0".bytes())
+    hash.update1(mut digest, data)
+    if compare_name(ix.table.names, slot, hash.final1(take digest), 0) != 0 {
+        return Unsupported("pack object identity")
+    }
+    Body { kind: kind, data: data }
+}
+
+/// The type at a verified rank, preserving the caller's read size check.
+pub fn pending_kind(ix: Indexed, rank: int, cap: int) -> str ! PackErrors {
+    if rank < 0 || rank >= ix.order.len { return Unsupported("pack received rank") }
+    if ix.table.targets[ix.order[rank]] > cap { return Unsupported(capped(cap)) }
+    received_rank_kind(ix, rank)
 }
 
 /// One object of an indexed pack rebuilt from the temporary (slot in pack
@@ -763,7 +813,14 @@ pub fn received_install(ix: Indexed) -> str ! PackErrors {
     if check.count != ix.order.len || !same(check.pack_sum, ix.sum) {
         return Unsupported("pack index readback")
     }
+    if !same_read_index(ix.path, ix.stamp) { return Unsupported("pack changed") }
     if fs.exists("{stem}.pack") {
+        // The existing bytes do not inherit the private file's proof. Validate
+        // the pair we will actually leave in place, including a repaired idx.
+        let chosen = if fs.exists("{stem}.idx") then "{stem}.idx" else copy idx_path
+        let existing = load_read_index(chosen)?
+        if !same(existing.pack_sum, ix.sum) { return Unsupported("pack index binding") }
+        validate_pair("{stem}.pack", chosen)?
         if !fs.exists("{stem}.rev") {
             fs.move_file(rev_path, "{stem}.rev") else |_| { return io }
             rev_owned = false
@@ -776,7 +833,7 @@ pub fn received_install(ix: Indexed) -> str ! PackErrors {
         fsync.dir(ix.dir, "pack") else |_| { return io }
         return name
     }
-    if fsync.wanted("pack") && !fsync.wanted("ordered") {
+    if !ix.synced && fsync.wanted("pack") && !fsync.wanted("ordered") {
         var received = fs.open(ix.path) else |_| { return io }
         fsync.file(mut received, "pack") else |_| {
             fs.close(take received) else |_| {}

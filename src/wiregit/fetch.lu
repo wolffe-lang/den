@@ -24,7 +24,7 @@ pub fn fetch_objects_observed(
     url: str,
     mut observer: observe.Observer,
 ) -> List[wire.Ref] ! object.StoreErrors {
-    fetch_selected(repo, url, "", [], true, true, mut observer)?
+    fetch_selected(repo, url, "", [], true, true, false, mut observer)?
 }
 
 fn fetch_view(
@@ -34,7 +34,7 @@ fn fetch_view(
     download: bool,
     mut observer: observe.Observer,
 ) -> List[wire.Ref] ! object.StoreErrors {
-    fetch_selected(repo, url, source, [], download, false, mut observer)?
+    fetch_selected(repo, url, source, [], download, false, false, mut observer)?
 }
 
 /// Fetch exactly the named remote refs' objects (an explicit refspec's
@@ -55,7 +55,7 @@ pub fn fetch_names_observed(
     names: List[str],
     mut observer: observe.Observer,
 ) -> List[wire.Ref] ! object.StoreErrors {
-    fetch_selected(repo, url, "", names, true, false, mut observer)?
+    fetch_selected(repo, url, "", names, true, false, false, mut observer)?
 }
 
 // keep: a clone keeps the received pack whatever its size; a fetch keeps it
@@ -68,6 +68,7 @@ fn fetch_selected(
     names: List[str],
     download: bool,
     keep: bool,
+    fresh: bool,
     mut observer: observe.Observer,
 ) -> List[wire.Ref] ! object.StoreErrors {
     let opened = wire_url(repo.gitdir, repo.config, url, false)?
@@ -203,11 +204,28 @@ fn fetch_selected(
         // it is installed as it arrived (git-index-pack(1) appends bases).
         let request = wire.fetch_request(wants, haves, false)?
         var stream = transport.begin_stream(mut p, request)?
-        let received = receive_pack_observed(repo, mut stream, mut observer)?
-        defer pack.received_discard(received)
+        var receiver = pack.receive_begin(repo.gitdir)?
+        defer pack.receive_abort(mut receiver)
+        receive_stream(mut stream, mut receiver, mut observer)?
+        var received = pack.pending_index(receiver, mut observer)?
         transport.end_stream(mut p, take stream)?
+        check_closure(repo, roots, received, receiver.fd, fresh, mut observer)?
+        if fresh {
+            // A clone will write these as branches. Prove their type before
+            // making the pack visible, not by opening it again after install.
+            for reference in advertised {
+                if reference.id == "unborn" || !reference.name.starts_with("refs/heads/") {
+                    continue
+                }
+                let rank = pack.received_rank(received, reference.id)?
+                if rank < 0 { return not_found }
+                if pack.pending_kind(received, rank, 16777216)? != "commit" { return invalid }
+            }
+        }
+        let keeping = keep || pack.received_count(received) >= 100
+        pack.finish_pending(mut receiver, mut received, keeping)?
+        // Publication consumes the temporary on both success and failure.
         let published = publish_received_observed(repo, received, keep, mut observer)?
-        closure_received_observed(repo, roots, received, mut observer)?
         if published == 1 { installed = true }
         for root in roots {
             var mine = false
@@ -388,17 +406,17 @@ fn clone_into(
     let advertised = if plain && local {
         clone_local_objects(repo, url, mut observer)?
     } else {
-        fetch_objects_observed(repo, url, mut observer)?
+        fetch_selected(repo, url, "", [], true, true, true, mut observer)?
     }
     var selected = wire.Ref { name: "HEAD", id: "unborn", target: "", peeled: "" }
     for reference in advertised { if reference.name == "HEAD" { selected = copy reference } }
     var packed = List[refs.Packed]()
-    var reader = object.reader_batch(repo)
+    var reader = if plain && local then object.reader_batch(repo) else object.reader(repo)
     defer object.release(mut reader)
     for reference in advertised {
         if reference.name == "HEAD" || reference.id == "unborn" { continue }
         var name = copy reference.name
-        if name.starts_with("refs/heads/") {
+        if plain && local && name.starts_with("refs/heads/") {
             let body = object.read_loaded(reader, oid.parse("sha1", reference.id)?, 16777216)?
             if body.kind != "commit" { return invalid }
         }
@@ -627,5 +645,5 @@ pub fn fetch_commit_observed(
     mut observer: observe.Observer,
 ) -> () ! object.StoreErrors {
     if !object_id(sha) { return invalid }
-    let _ = fetch_selected(repo, url, sha, [], true, false, mut observer)?
+    let _ = fetch_selected(repo, url, sha, [], true, false, false, mut observer)?
 }

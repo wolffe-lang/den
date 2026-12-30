@@ -506,7 +506,7 @@ pub fn receive_import(
         io => { return io },
         not_found => { return not_found },
     }
-    // As fetch does: install (the walk reads received objects through the
+    // A received push installs first (the walk reads objects through the
     // store), then check the pushed tips' typed closure.
     publish_received(repo, ix, false)?
     closure_received(repo, roots, ix)?
@@ -598,6 +598,16 @@ pub fn receive_pack_observed(
 ) -> pack.Indexed ! object.StoreErrors {
     var receiver = pack.receive_begin(repo.gitdir)?
     defer pack.receive_abort(mut receiver)
+    receive_stream(mut s, mut receiver, mut observer)?
+    pack.received_index_observed(mut receiver, mut observer)?
+}
+
+// The fetch caller owns the exclusive temporary through the closure walk.
+fn receive_stream(
+    mut s: transport.Stream,
+    mut receiver: pack.Receiver,
+    mut observer: observe.Observer,
+) -> () ! object.StoreErrors {
     observe.event(mut observer, observe.receiving(), 0, -1, 0)
     let first = transport.stream_packet(mut s)?
     // A server that will not serve a want answers ERR (gitprotocol-v2(5)).
@@ -632,7 +642,6 @@ pub fn receive_pack_observed(
             }
         }
     }
-    pack.received_index_observed(mut receiver, mut observer)?
 }
 
 // den#118's named failure: no pack data within the bound. A literal, as a
@@ -773,6 +782,19 @@ pub fn closure_received_observed(
     ix: pack.Indexed,
     mut observer: observe.Observer,
 ) -> () ! object.StoreErrors {
+    check_closure(repo, roots, ix, -1, false, mut observer)?
+}
+
+// A nonnegative descriptor names the fetch's private temporary. The public
+// validation API still checks the object store, as does a received push.
+fn check_closure(
+    repo: repository.Repo,
+    roots: List[str],
+    ix: pack.Indexed,
+    fd: int,
+    fresh: bool,
+    mut observer: observe.Observer,
+) -> () ! object.StoreErrors {
     // The reader's packs load here, once, before the walk's regions: typing a
     // held object (object.kind_cached) inside a step never loads them.
     var reader = object.reader_open(repo)?
@@ -819,6 +841,8 @@ pub fn closure_received_observed(
                         follow(
                             mut reader,
                             ix,
+                            fd,
+                            fresh,
                             link,
                             rank,
                             kind,
@@ -864,6 +888,8 @@ pub fn closure_received_observed(
                     follow(
                         mut reader,
                         ix,
+                        fd,
+                        fresh,
                         link,
                         -1,
                         "",
@@ -931,6 +957,8 @@ fn kind_code(kind: str) -> int {
 fn follow(
     mut reader: object.Reader,
     ix: pack.Indexed,
+    fd: int,
+    fresh: bool,
     link: packcmd.Link,
     rank: int,
     kind: str,
@@ -952,7 +980,15 @@ fn follow(
         let _ = pack.names_add(mut other, link.name, known)
         return
     }
-    let body = object.read_cached(mut reader, oid.parse("sha1", link.name)?, pack.object_limit())?
+    // An existing loose copy or older pack still has to answer through the
+    // ordinary reader. A new clone has no prior objects to probe.
+    let body = if fd >= 0 &&
+        (fresh || !object.contains(mut reader, oid.parse("sha1", link.name)?)?) {
+        let pending = pack.pending_body(ix, fd, rank)?
+        object.Object { kind: pending.kind, data: pending.data }
+    } else {
+        object.read_cached(mut reader, oid.parse("sha1", link.name)?, pack.object_limit())?
+    }
     if link.kind != "" && link.kind != body.kind { return invalid }
     if body.kind != kind { return invalid }
     for child in packcmd.links(body)? {
