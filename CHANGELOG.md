@@ -14,6 +14,8 @@
 - An index written by an earlier den may hide such an edit still. The file on the
   disk has it. `den ls-files -z | xargs -0 touch -c` makes every file be read
   again, and `den status` then lists it.
+- `write-tree` had the same fault. It also wrote the index anew when it had every
+  tree already; it leaves it alone then, as Git does.
 
 ### push sends the deltas its server takes
 
