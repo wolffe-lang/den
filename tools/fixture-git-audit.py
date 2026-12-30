@@ -206,19 +206,17 @@ def audit_receivers(trace, cwd, owned, read_local):
         if not target.is_relative_to(owned.resolve()) or target == owned.resolve():
             problems.append('outside owned fixtures')
             continue
-        # Some service launches produce start events without local def_param
-        # events. Read the very repository that appeared in the service's argv,
-        # never the source worktree, and do not replace a value Git did report.
-        if any(key not in values for key in (*SETTINGS, 'core.bare')):
-            local = read_local(target)
-            if local.get('core.bare') != 'true':
+        # A service may trace its startup configuration before entering the
+        # actual receiving repository. If the trace is incomplete or says it
+        # is not bare, read that repository's local config as one snapshot;
+        # mixing it with the startup values can make a bare receiver look like
+        # the sender's worktree.
+        if values.get('core.bare') != 'true' or any(key not in values for key in SETTINGS):
+            values = read_local(target)
+            if values.get('core.bare') != 'true':
                 problems.append('not bare')
                 continue
             reads += 1
-            values = {**local, **values}
-        if values.get('core.bare') != 'true':
-            problems.append('not bare')
-            continue
         problems.extend(receiver_problems(values))
     return count, reads, problems
 
