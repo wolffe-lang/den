@@ -269,7 +269,7 @@ pub fn stage_paths_observed(
     mut observer: observe.Observer,
 ) -> List[List[byte]] ! WorkErrors {
     validate_specs(specs)?
-    let _ = index.serialize(value)?
+    index.check(value)?
     if any_slashed(specs) {
         return stage_placed(
             ctx,
