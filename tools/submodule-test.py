@@ -58,6 +58,7 @@ FOLDS = (root / 'caseprobe').exists()
 (root / 'CaseProbe').unlink()
 CASE_ROWS = re.compile(r'^hostile-case-collide-')
 proof = runpy.run_path(str(R / 'tools/index-proof.py'))
+fixture = runpy.run_path(str(R / 'tools/fixture-git.py'))
 LOOSE = re.compile(r'(^|/)objects/[0-9a-f]{2}/[0-9a-f]{38}$')
 # A gitdir's reflogs: .git/logs, and modules/<name>/logs at any depth, where
 # a name may hold '/'.
@@ -75,17 +76,21 @@ def env_with(extra):
 
 
 def run(exe, args, cwd, extra=None, data=None):
-    q = subprocess.run([str(exe), *args], cwd=cwd, input=data, capture_output=True,
+    q = subprocess.run(fixture['fixture_argv']([str(exe), *args], G), cwd=cwd, input=data, capture_output=True,
                        timeout=300, env=env_with(extra))
     return dict(status=q.returncode, stdout=q.stdout.decode('utf-8', 'backslashreplace'),
                 stderr=q.stderr.decode('utf-8', 'backslashreplace'))
 
 
 def g(*args, cwd, extra=None, data=None):
-    q = subprocess.run([str(G), *args], cwd=cwd, input=data, capture_output=True,
+    q = subprocess.run(fixture['git_argv'](str(G), *args), cwd=cwd, input=data, capture_output=True,
                        timeout=300, env=env_with(extra))
     assert q.returncode == 0, (args, cwd, q.stderr)
     return q.stdout.decode()
+
+
+def receiver(path, source=None):
+    return fixture['create_receiver'](G, path, source=source, run=lambda argv, cwd: g(*argv[1:], cwd=cwd))
 
 
 def state(path):
@@ -296,7 +301,7 @@ def remotes(w):
     """leaf <- mid (relative ../leaf.git as leafsub at deps/leaf) <- top (mid
     as midname at mid, relative; leaf at abs, file://, branch = main)."""
     for r in ('leaf', 'mid', 'top'):
-        g('init', '-q', '--bare', str(w / (r + '.git')), cwd=w)
+        receiver(w / (r + '.git'))
     src = w / 'src'
     src.mkdir()
     g('init', '-q', 'leaf', cwd=src)
@@ -543,7 +548,7 @@ def hostile_world(text, links, missing=False):
     def build(w):
         remotes(w)
         leaf = 'file://' + str(w / 'leaf.git')
-        g('init', '-q', '--bare', str(w / 'h.git'), cwd=w)
+        receiver(w / 'h.git')
         src = w / 'hsrc'
         g('init', '-q', str(src), cwd=w)
         write(src / 'x', 'x\n')
@@ -933,7 +938,7 @@ def author_seed(w, state='plain'):
     g('add', 'file', cwd=w / 'leaf')
     commit(w / 'leaf', 'leaf')
     g('branch', 'other', cwd=w / 'leaf')
-    g('clone', '-q', '--bare', 'leaf', 'leaf.git', cwd=w)
+    receiver(w / 'leaf.git', source='leaf')
     g('init', '-q', 'c', cwd=w)
     (w / 'c/top').write_text('top\n')
     g('add', 'top', cwd=w / 'c')
@@ -965,7 +970,7 @@ def author_seed(w, state='plain'):
     elif state == 'dot-remote':
         g('remote', 'add', 'origin', str(w), cwd=c)
     elif state == 'empty':
-        g('init', '-q', '--bare', 'empty.git', cwd=w)
+        receiver(w / 'empty.git')
     elif state == 'name-conflict':
         (c / '.gitmodules').write_text('[submodule "dep"]\n\tpath = elsewhere\n\turl = ignored\n')
     elif state == 'subdir':
