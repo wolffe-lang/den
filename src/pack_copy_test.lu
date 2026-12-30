@@ -1,0 +1,34 @@
+//! member: false
+
+// A repack beside a push (den#532): the packs of the repository at
+// PACK_COPY_DIR are deleted once their entries are found, before one is copied.
+// All objects named in the file PACK_COPY_NAMES (40 digits each, nothing
+// between) still arrive in a new pack at PACK_COPY_DIR/tmp, whose path is
+// printed. tools/pack-copy-test.py reads it.
+use observe
+use pack
+use std.fs
+
+fn copied(dir: str, names: List[byte]) -> int {
+    var s = pack.session_open(dir) else |_| { return 3 }
+    defer pack.session_release(mut s)
+    var w = pack.writer_begin("{dir}/tmp", names.len / 40, "ofs") else |_| { return 4 }
+    var c = pack.copy_begin(mut s, names, "ofs")
+    defer pack.copy_end(mut c)
+    let packs = "{dir}/objects/pack"
+    let listed = fs.read_dir(packs) else |_| { return 5 }
+    for file in listed { fs.remove("{packs}/{file}") else |_| { return 6 } }
+    var observer = observe.disabled()
+    pack.copy_more(mut c, mut w, s, mut observer) else |_| { return 7 }
+    for i in 0..names.len / 40 { if pack.copy_leaves(c, i) { return 8 } }
+    let (path, _) = pack.writer_finish(mut w) else |_| { return 9 }
+    print("COPIED {path}")
+    0
+}
+
+fn main() -> int {
+    let dir = env_get("PACK_COPY_DIR") else { return 2 }
+    let list = env_get("PACK_COPY_NAMES") else { return 2 }
+    let names = fs.read_bytes(list) else |_| { return 2 }
+    copied(dir, names)
+}

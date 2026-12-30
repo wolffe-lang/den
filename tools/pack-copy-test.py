@@ -22,6 +22,8 @@ What is copied, and in what form:
   pack-copy-loose       objects that lie loose too are copied from the pack
   pack-copy-left-out    a delta on an object the remote has is made; one on that
                         is copied
+  pack-copy-gone        packs deleted after den opened them are copied all the same
+                        (src/pack_copy_test.lu)
   pack-copy-mixed       a history half packed, half loose: the pack's size is at
                         most Git's and a tenth more, and 256 bytes
 
@@ -170,9 +172,10 @@ class Rows:
     def __init__(self, args):
         self.git = str(Path(os.environ['DEN_GIT']).resolve())
         assert hashlib.sha256(Path(self.git).read_bytes()).hexdigest() == GIT_SHA256, 'pinned Git digest'
-        self.den = str(R / 'target' / args.tier / 'den')
-        if not Path(self.den).is_file():
-            raise SystemExit('FAIL pack-copy-input: build target/' + args.tier + '/den first')
+        self.den, self.probe = (str(R / 'target' / args.tier / name) for name in ('den', 'pack-copy-test'))
+        for path in (self.den, self.probe):
+            if not Path(path).is_file():
+                raise SystemExit('FAIL pack-copy-input: build ' + os.path.relpath(path, R) + ' first')
         self.only = set(filter(None, args.only.split(',')))
         self.out = R / 'target/runs' / ('pack-copy-' + args.tier)
         shutil.rmtree(self.out, ignore_errors=True)
@@ -414,6 +417,29 @@ class Rows:
         code, said = self.push('den', work, remote)
         self.judge(row, work, remote, code, said, [pack], blobs[1:] + trees[1:] + commits[1:], made=blobs[1:2])
 
+    def gone(self):
+        objects, blobs, trees, commits, _ = self.history(self.versions(12))
+        pack = Pack(objects)
+        for name in commits + trees:
+            pack.add(name)
+        for n, name in enumerate(blobs):
+            pack.add(name, blobs[n - 1] if n else None)
+        work, _ = self.place('gone', commits[-1])
+        pack.write(work / '.git/objects/pack', 'a' * 40)
+        names = self.out / 'gone/names'
+        names.write_text(''.join(objects))
+        q = subprocess.run([str(self.probe)], env=dict(self.env, PACK_COPY_DIR=str(work / '.git'), PACK_COPY_NAMES=str(names)),
+                           capture_output=True, text=True, timeout=60)
+        problems = ['exit %d %s' % (q.returncode, q.stderr[-200:])] if q.returncode else []
+        if not problems:
+            path = Path(q.stdout.split()[-1])
+            lines = self.run(self.git, 'index-pack', path) and self.run(
+                self.git, 'show-index', data=path.with_suffix('.idx').read_bytes()).splitlines()
+            entries = read_pack(path, {l.split()[1]: int(l.split()[0]) for l in lines})
+            if {n: e[2] for n, e in entries.items()} != pack.streams:
+                problems.append('%d entries, not the %d of the pack as they were' % (len(entries), len(pack.streams)))
+        self.verdict('gone', problems)
+
     def mixed(self):
         sizes = {}
         objects, blobs, trees, commits, _ = self.history(self.versions(60, 6000))
@@ -516,6 +542,6 @@ def main():
     print('pack-copy: %d rows; zero skips' % rows.passed)
 
 
-GROUPS = ('forms', 'far', 'large', 'chains', 'two', 'left_out', 'mixed', 'broken', 'lie')
+GROUPS = ('forms', 'far', 'large', 'chains', 'two', 'left_out', 'gone', 'mixed', 'broken', 'lie')
 if __name__ == '__main__':
     main()
