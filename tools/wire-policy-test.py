@@ -5,8 +5,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
+
+FIXTURE_GIT = runpy.run_path(str(Path(__file__).with_name('fixture-git.py')))
 
 
 def main():
@@ -27,8 +30,9 @@ def main():
     selected_env = {k: v for k, v in os.environ.items() if k.startswith(('GIT_', 'DEN_')) or k in ('HOME', 'TZ', 'LC_ALL', 'PATH', 'TMPDIR')}
 
     def run(argv, cwd=None, data=None, check=True):
-        p = subprocess.run(list(map(str, argv)), cwd=cwd, input=data, capture_output=True, timeout=60)
-        row = dict(argv=list(map(str, argv)), cwd=str(cwd), environment=selected_env,
+        command = FIXTURE_GIT['fixture_argv'](list(map(str, argv)), git)
+        p = subprocess.run(command, cwd=cwd, input=data, capture_output=True, timeout=60)
+        row = dict(argv=command, cwd=str(cwd), environment=selected_env,
                    stdin=(data or b'').hex(), stdout=p.stdout.hex(), stderr=p.stderr.hex(), exit=p.returncode)
         with capture_path.open('a') as f:
             f.write(json.dumps(row) + '\n')
@@ -39,7 +43,8 @@ def main():
     source = out / 'source.git'
     if source.exists():
         shutil.rmtree(source)
-    run([git, 'init', '-q', '--bare', source])
+    # All targets are independent copies of this owned bare receiver.
+    FIXTURE_GIT['create_receiver'](git, source, run=run)
     def object_id(*args, data=None):
         return run([git, *args], source, data).stdout.strip().decode()
     blob = object_id('hash-object', '-w', '--stdin', data=b'one\n')
