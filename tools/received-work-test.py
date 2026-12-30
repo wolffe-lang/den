@@ -79,13 +79,15 @@ def fixture(n, base_size=1, tree_case=None):
     elif tree_case == 'type':
         # The id is present but a directory entry cannot point to a blob.
         tree_data = b'40000 a\0' + base + b'100644 b\0' + base
-    elif tree_case == 'resolved':
+    elif tree_case in ('resolved', 'resolved-missing'):
         # The only path to one blob is through a resolved tree's inserted link.
         old = b'100644 a\0' + base
         prior = add(b'tree', old)
+        if tree_case == 'resolved-missing':
+            tree_data = tree_data[:-20] + bytes(range(20))
         patch = variable(len(old)) + variable(len(tree_data)) + bytes([0x90, len(old), len(tree_data)-len(old)]) + tree_data[len(old):]
         encoded = entry(7, patch, prior)
-    tree = add(b'tree', tree_data, encoded if tree_case == 'resolved' else None)
+    tree = add(b'tree', tree_data, encoded if tree_case in ('resolved', 'resolved-missing') else None)
     identity = b'Fixture <fixture@example.invalid> 1700000000 +0000\n'
     parent = b''
     for i in range(n):
@@ -234,7 +236,7 @@ def main():
             print('PASS received-' + tag, error.decode(), 'unchanged', flush=True)
             if args.count and counts(trace)['published']:
                 errors.append('published-' + tag)
-        for tag, error in [('unreached', None), ('resolved', None),
+        for tag, error in [('unreached', None), ('resolved', None), ('resolved-missing', b'not_found'),
                            ('reached', b'Unsupported(fsck malformed tree diagnostics)'), ('type', b'invalid')]:
             entries, names = fixture(2, tree_case=tag)
             clone(binary, out/tag, pack(entries), names, prefix if args.count else (), error)
