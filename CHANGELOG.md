@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### push and serve copy what lies in a pack
+
+- What lies in a local pack was unpacked, checked, searched for deltas and
+  deflated again for every push and every fetch den serves (den#532). It is now
+  copied as it lies there, deltas too, once its CRC-32 is the one the pack's index
+  holds. A delta is copied when its base is sent as well.
+- A copied entry is not inflated. An index made for the wrong content is found by
+  `den fsck`, and by the receiver, which refuses the pack; Git does the same.
+- The pack that arrives is another one than before when objects come from a pack:
+  the deltas are those the repository has.
+
 ### An edit made as the index was written is no longer lost from sight
 
 - A file edited in the same second in which the index was written, without a change

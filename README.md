@@ -1303,9 +1303,17 @@ Serving, pushing and receiving a push have no object count (den#73). The
 closure to send is walked through one reader, whose cache rebuilds each base
 of a delta chain once (Git's `core.deltaBaseCacheLimit` names the same idea),
 with hashed sets and each object kept as its name's bytes, a type code and a
-size; the pack is then written to a temporary under `TMPDIR` one object at a
-time, each tried against the last ten of its type, and sent from the file in
-windows. A push leaves out what the remote's advertised refs reach: commits are
+size; the pack is then written to a temporary under `TMPDIR` and sent from the
+file in windows. An object that lies in a local pack is copied as its entry lies
+there, a delta too when its base is sent; only the base's distance or name is
+written anew (den#532). Every other object is made, one at a time, each tried
+against the last ten of its type; for the first one of each path the newest
+copied version of that path joins them. A copied entry is held against the CRC-32 that
+its pack's index keeps and is not inflated: what the index says of an entry is
+what den vouches for. `den fsck` checks identities, and the receiver computes
+every name and refuses a pack that does not fit. An entry with a wrong CRC is not
+sent: den makes the object from another copy, or ends before anything goes out.
+A push leaves out what the remote's advertised refs reach: commits are
 read newest first from both sides until only the remote's are left, and the
 trees next to the new commits name the rest (den#522). What is missing here is
 passed over, and a shallow remote is sent everything; the packs are never thin.
