@@ -23,6 +23,8 @@ for tier in native release; do
     tools/env python3 -I tools/validator-test.py --tier "$tier"
     tools/env python3 -I tools/fsck-tips.py --den "target/$tier/den"
     tools/env python3 -I tools/housekeeping-recovery-test.py --tier "$tier"
+    # den#559: what Git's own maintenance leaves beside the packs, read past, and gone before the packs are.
+    tools/env python3 -I tools/midx-test.py --tier "$tier"
     tools/env python3 -I tools/prune-seam-test.py --tier "$tier"
 done
 "$WOLF" conform-run src/pack_reuse_test.lu --checked --json > target/pack-reuse-checked.json
