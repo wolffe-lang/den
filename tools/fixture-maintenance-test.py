@@ -150,6 +150,22 @@ def census(held):
     return not errors
 
 
+def launcher_contracts():
+    """Exercise the launcher contracts under a TMPDIR whose path has a symlink."""
+    clean = True
+    with tempfile.TemporaryDirectory(prefix='fixture-launcher-contracts-') as scratch:
+        actual = Path(scratch).resolve() / 'physical'
+        actual.mkdir()
+        linked = actual.with_name('linked')
+        linked.symlink_to(actual, target_is_directory=True)
+        env = dict(os.environ, TMPDIR=str(linked), SHELL='/bin/sh')
+        for test in ('fixture-git-test.py', 'fixture-git-audit-test.py'):
+            result = subprocess.run([sys.executable, '-I', str(ROOT / 'tools' / test)], env=env)
+            print(f'{"PASS" if not result.returncode else "FAIL"} linked TMPDIR {test}', flush=True)
+            clean = not result.returncode and clean
+    return clean
+
+
 def source_boundary():
     held = json.loads(LAUNCH_DEBT.read_text())
     found = LAUNCH_AUDIT['source_inventory'](ROOT / 'tools')
@@ -344,6 +360,7 @@ def main():
     actions.add_argument('--self-test', action='store_true')
     actions.add_argument('--probe-corpus', action='store_true')
     actions.add_argument('--audit-source', action='store_true')
+    actions.add_argument('--check-launcher-contracts', action='store_true')
     actions.add_argument('--observe', type=Path, metavar='SUMMARY')
     arg.add_argument('--report-only', action='store_true')
     arg.add_argument('--require-launcher', action='store_true')
@@ -359,12 +376,15 @@ def main():
         arg.error('tool, --require-launcher and --report-only are observer arguments')
     if a.audit_source:
         return int(not source_boundary())
+    if a.check_launcher_contracts:
+        return int(not launcher_contracts())
     self_test()
     if a.self_test:
         return 0
     clean = census(held)
     clean = source_boundary() and clean
     if a.probe_corpus:
+        clean = launcher_contracts() and clean
         clean = corpus_probe() and clean
     return int(not clean)
 
