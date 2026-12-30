@@ -41,8 +41,11 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
+
+fixture_argv = runpy.run_path(str(Path(__file__).with_name('fixture-git.py')))['fixture_argv']
 
 GIT_SHA256 = 'c4848492938c4ebfffbefe1fbbaa68b9af90c86d1f6a20e76816c5ff37fcfa60'
 NOT_FOUND = 'fatal: not_found'
@@ -91,7 +94,7 @@ def main():
                SHELL='/bin/sh', GIT_ALLOW_PROTOCOL='file', GIT_EDITOR='true')
 
     def run(argv, cwd, data=None):
-        return subprocess.run([str(x) for x in argv], cwd=cwd, env=env, capture_output=True, timeout=120,
+        return subprocess.run(fixture_argv([str(x) for x in argv], git), cwd=cwd, env=env, capture_output=True, timeout=120,
                               input=data, stdin=None if data is not None else subprocess.DEVNULL)
 
     def g(cwd, *args):

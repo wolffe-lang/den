@@ -29,9 +29,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import time
+
+fixture_argv = runpy.run_path(str(Path(__file__).with_name('fixture-git.py')))['fixture_argv']
 
 SHAPES = {
     'crlf-under-text': dict(path='a.txt', refusal='text at a.txt (CR-LF conversion)'),
@@ -73,7 +76,7 @@ def main():
                                    '[core]\n\tautocrlf = false\n[init]\n\tdefaultBranch = main\n')
 
     def run(args, cwd, check=True):
-        p = subprocess.run([str(x) for x in args], cwd=cwd, capture_output=True, env=env)
+        p = subprocess.run(fixture_argv([str(x) for x in args], git), cwd=cwd, capture_output=True, env=env)
         if check:
             assert p.returncode == 0, (args, p.stdout, p.stderr)
         return p
