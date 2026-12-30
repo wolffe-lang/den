@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### An edit made as the index was written is no longer lost from sight
+
+- A file edited in the same second in which the index was written, without a change
+  of its size, looks unchanged; it is known by the index being no younger than the
+  file. Then `rm`, `mv`, `add` of another file, `restore`, `checkout`, `reset`,
+  `merge`, `cherry-pick`, `revert`, `rebase`, `pull`, `stash` and others wrote the
+  index again, and `status` no longer listed the edit, `commit -a` left it out, and
+  a later `checkout` could overwrite it (den#556). Whoever writes the index now
+  reads each such file, and marks the entry of a changed one to be read again.
+- An index written by an earlier den may hide such an edit still. The file on the
+  disk has it. `den ls-files -z | xargs -0 touch -c` makes every file be read
+  again, and `den status` then lists it.
+
 ### push sends the deltas its server takes
 
 - A server says in its offer whether a delta may name its base by its place in the
