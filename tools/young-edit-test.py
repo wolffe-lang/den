@@ -47,9 +47,9 @@ COMMANDS = {
     'stash-apply': (CHANGE + '"$G" stash -q', 'stash apply -q'), 'commit': (CHANGE + '"$G" add c', 'commit -qm x'), 'commit-all': (CHANGE, 'commit -qam x'),
     'commit-empty': ('', 'commit -q --allow-empty -m x'), 'commit-amend': ('', 'commit -q --amend -m y'),
     'status': ('touch c', 'status --porcelain'), 'diff': ('touch c', 'diff --quiet'), 'submodule-add': ('', 'submodule --quiet add ../part sub'),
-    'submodule-switch': ('', 'checkout -q linked'),
+    'submodule-switch': ('', 'checkout -q linked'), 'write-tree': (CHANGE + '"$G" add c', 'write-tree'), 'write-tree-again': (CHANGE + '"$G" add c; "$G" write-tree', 'write-tree'),
 }
-SAME = ['rm', 'mv', 'add', 'restore', 'checkout-branch', 'reset', 'merge-ff', 'merge-true', 'cherry-pick', 'stash', 'commit', 'rebase', 'pull', 'status']
+SAME = ['rm', 'mv', 'add', 'restore', 'checkout-branch', 'reset', 'merge-ff', 'merge-true', 'cherry-pick', 'stash', 'commit', 'rebase', 'pull', 'status', 'write-tree', 'write-tree-again']
 
 # What den does not do yet: a merge that makes a commit, beside any unstaged edit. It says so, and must leave all as it was.
 LIMITS = {'merge-true': b'den: not yet implemented: merge dirty recursive recovery\n'}

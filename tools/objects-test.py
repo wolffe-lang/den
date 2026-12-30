@@ -144,8 +144,13 @@ for bare in (False,True):
 # (Git's write-tree does not check it; its fsck does).
 indexed=root/'indexed';shutil.copytree(R/'target/corpus/two',indexed)
 idx=indexed/'.git/index';original=idx.read_bytes()
-assert run(D,['write-tree'],cwd=indexed).stdout==run(G,['write-tree'],cwd=indexed).stdout
-assert idx.read_bytes()==original
+# Its cached tree is whole, so neither tool writes it: not when the files are older than the index, nor when they are as
+# young, which used to come by chance (den#556).
+for age in (100,0):
+ os.utime(idx,(max(p.stat().st_mtime for p in indexed.iterdir() if p.is_file())//1+age,)*2);was=idx.stat()
+ for tool in (D,G):
+  assert run(tool,['write-tree'],cwd=indexed).stdout==run(G,['rev-parse','HEAD^{tree}'],cwd=indexed).stdout
+  now=idx.stat();assert (idx.read_bytes(),now.st_ino,now.st_mtime_ns)==(original,was.st_ino,was.st_mtime_ns),(age,str(tool))
 for variant in ('unknown','checksum','unmerged','extended'):
  raw=bytearray(original[:-20])
  if variant=='unknown':raw.extend(b'ZZZZ'+(0).to_bytes(4,'big'))
