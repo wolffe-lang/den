@@ -1114,13 +1114,16 @@ fn entry_under(entry: index.Entry, plan: MovePlan) -> index.Entry {
 }
 
 // entry at its place under plan's destination, its stat words fresh where the
-// file there is still what the entry says.
+// file there is still what the entry says. Where it is not, the entry keeps no
+// size: the file may have been changed in the second in which the index was
+// written, and nothing else would tell once the index is written again.
 fn moved_entry(ctx: Context, entry: index.Entry, plan: MovePlan) -> index.Entry ! WorkErrors {
-    let moved = entry_under(entry, plan)
+    var moved = entry_under(entry, plan)
     let file = read_file(ctx, moved.path, [copy moved])?
     if file.mode == moved.stat[6] && oid.equal(file.id, moved.id) {
         return entry_for(file, [copy moved], add_options())?
     }
+    moved.stat[9] = 0
     moved
 }
 
@@ -1154,6 +1157,7 @@ pub fn move_paths(ctx: Context, mut value: index.Index, plans: List[MovePlan]) -
             }
             if failed {
                 (mut kept).push(entry_under(value.entries[at], plan))
+                kept[0].stat[9] = 0
                 if !(still_there(ctx, kept[0].path) else |_| { true }) { continue }
             }
             index.omit(mut changes, value, value.entries[at].path)?

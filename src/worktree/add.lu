@@ -161,6 +161,45 @@ fn unchanged(entry: index.Entry, file: FileState, written: List[int]) -> bool {
     stat_clean(entry, file.stat, file.mode, written)
 }
 
+/// Write the index of a command that changed it: index.commit, after a look at
+/// each file that is as young as the index the command read (settle_young).
+pub fn commit_index(ctx: Context, mut tx: index.Transaction) -> () ! WorkErrors {
+    settle_young(ctx, mut tx)
+    index.commit(mut tx)?
+}
+
+/// Read each file whose entry is as young as the index tx read, and keep in
+/// tx.young only those that changed or could not be read: the write gives them
+/// a cached size of nought. One whose stat data differs shows its change by
+/// itself. Mostly there is none, and nothing is read.
+pub fn settle_young(ctx: Context, mut tx: index.Transaction) {
+    if tx.young.len == 0 { return }
+    var left = List[index.Entry]()
+    for entry in tx.young {
+        var doubt = true
+        region one {
+            doubt = hides_change(ctx, entry) else true
+        }
+        if doubt { (mut left).push(copy entry) }
+    }
+    tx.young = left
+}
+
+// Whether entry's stat data is its file's still, and its content is not. One
+// lstat and one open: a whole tree can be as young as its index, after a clone.
+// The directories above are not looked at: beyond a symbolic link the stat data
+// is another file's, or the same file is there, and status names the link.
+fn hides_change(ctx: Context, entry: index.Entry) -> bool ! WorkErrors {
+    let full = absolute(ctx, entry.path)?
+    let record = fs_lstat(full) else |e| match e {
+        not_found => { return false },
+        denied => { return denied },
+        io => { return io },
+    }
+    if !stat_matches(entry, record, entry.stat[6]) { return false }
+    !holds_blob(full, record, entry.id)?
+}
+
 /// Apply Git add's measured cache policy without IO. Every actually staged
 /// entry invalidates its TREE ancestors, even with identical stat/mode/oid.
 /// stage_paths bypasses assume-valid/skip entries before reaching this helper;

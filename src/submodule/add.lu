@@ -161,7 +161,7 @@ fn add_checkout(sub: worktree.Context, branch: str, shown: str) -> int ! worktre
     var tx = index.begin(sub.repo, 16777216, worktree.index_version(sub)?)?
     defer index.abort(mut tx)
     worktree.transition(sub, mut tx.value, tree, "hard")?
-    index.commit(mut tx)?
+    worktree.commit_index(sub, mut tx)?
     if branch != "" {
         let old = head_text(sub.repo)?
         let from = if prior.detached then oid.hex(prior.commits[0])? else copy prior.branch
@@ -325,7 +325,7 @@ fn add(ctx: worktree.Context, args: List[str], quiet: bool) -> int ! worktree.Wo
     defer index.abort(mut tx)
     let entry = index.entry_from_directory(fs_lstat(full)?, path.bytes(), target, 0, 0)?
     tx.value = worktree.stage_entry(tx.value, entry)?
-    index.commit(mut tx)?
+    worktree.commit_index(ctx, mut tx)?
     repository.publish_config_path(file, before, after)?
     let root_ctx = worktree.discover(ctx.root)?
     var metadata = index.begin(ctx.repo, 16777216, worktree.index_version(ctx)?)?
@@ -333,6 +333,6 @@ fn add(ctx: worktree.Context, args: List[str], quiet: bool) -> int ! worktree.Wo
     var stage = worktree.add_options()
     stage.force = true
     let _ = worktree.stage_paths(root_ctx, mut metadata.value, [".gitmodules".bytes()], stage)?
-    index.commit(mut metadata)?
+    worktree.commit_index(ctx, mut metadata)?
     0
 }

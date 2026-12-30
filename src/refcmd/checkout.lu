@@ -213,7 +213,7 @@ fn switch_branch(args: List[str], mut observer: observe.Observer) -> int ! commi
             mut observer,
         )?
         observe.event(mut observer, observe.index(), 0, 1, 0)
-        index.commit(mut tx)?
+        worktree.commit_index(ctx, mut tx)?
         observe.event(mut observer, observe.index(), 1, 1, 0)
     }
     if creating && target.len > 0 {
@@ -395,7 +395,7 @@ fn reset(args: List[str], mut observer: observe.Observer) -> int ! commit.Commit
         defer index.abort(mut tx)
         worktree.transition_observed(ctx, mut tx.value, tree, mode, mut observer)?
         observe.event(mut observer, observe.index(), 0, 1, 0)
-        index.commit(mut tx)?
+        worktree.commit_index(ctx, mut tx)?
         observe.event(mut observer, observe.index(), 1, 1, 0)
     }
     if !quiet && mode == "mixed" {

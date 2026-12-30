@@ -165,7 +165,7 @@ fn refresh_known(
         }
         start = end
     }
-    if triggered { index.commit(mut tx)? }
+    if triggered { worktree.commit_index(ctx, mut tx)? }
 }
 
 fn stat_only_names(

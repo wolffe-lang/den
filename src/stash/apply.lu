@@ -239,7 +239,7 @@ pub fn apply(ctx: worktree.Context, stash: oid.Oid, name: str) -> Outcome ! comm
     }
     worktree.merge_check(ctx, tx.value, merged) else |e| match e {
         Failure(text) => {
-            index.commit(mut tx)?
+            worktree.commit_index(ctx, mut tx)?
             return Outcome { status: 128, messages: messages, error: text, report: true }
         },
         _ => { return Unsupported("stash apply safety: {e}") },
@@ -269,7 +269,7 @@ pub fn apply(ctx: worktree.Context, stash: oid.Oid, name: str) -> Outcome ! comm
     fs_write_chunk(fd, "{oid.hex(assembly.root)?}\n".bytes())?
     worktree.transition(ctx, mut tx.value, merged, "merge")?
     restore_index(mut tx.value, ours, merged, conflicts, stages)?
-    index.commit(mut tx)?
+    worktree.commit_index(ctx, mut tx)?
     Outcome {
         status: if conflicts.len > 0 then 1 else 0,
         messages: messages,
