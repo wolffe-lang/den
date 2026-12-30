@@ -27,8 +27,10 @@ def test():
             commands = []
             receiver = root / 'receiver.git'
             make = policy['create_receiver']
-            make(git, receiver, source=source, run=lambda argv, cwd: commands.append((argv, cwd)))
-            expected = ['init', '-q', '--bare', receiver] if source is None else ['clone', '-q', '--bare', source, receiver]
+            options = ('--no-local',) if source is not None else ()
+            make(git, receiver, source=source, clone_args=options,
+                 run=lambda argv, cwd: commands.append((argv, cwd)))
+            expected = ['init', '-q', '--bare', receiver] if source is None else ['clone', '-q', '--bare', *options, source, receiver]
             assert commands == [([git, *FLAGS, *expected], root), *[([git, *FLAGS, 'config', '--local', k, v], receiver) for k, v in SETTINGS]], commands
         launcher = TOOLS / 'fixture-git'
         shell_env = dict(os.environ, DEN_GIT=str(root / 'git'), SHELL='/bin/sh')

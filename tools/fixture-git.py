@@ -25,7 +25,7 @@ def fixture_argv(argv, git):
     return argv
 
 
-def create_receiver(git, path, *, source=None, run=None):
+def create_receiver(git, path, *, source=None, clone_args=(), run=None):
     """Create an owned bare fixture, then configure its separate Git receiver."""
     path = Path(path).resolve()
     if run is None:
@@ -34,7 +34,7 @@ def create_receiver(git, path, *, source=None, run=None):
     if source is None:
         setup = ('init', '-q', '--bare', path)
     else:
-        setup = ('clone', '-q', '--bare', source, path)
+        setup = ('clone', '-q', '--bare', *clone_args, source, path)
     run(git_argv(git, *setup), path.parent)
     for key, value in (*POLICY, QUIET_RECEIVER[-2:]):
         run(git_argv(git, 'config', '--local', key, value), path)
