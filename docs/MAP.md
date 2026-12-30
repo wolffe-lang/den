@@ -262,12 +262,15 @@ syncs no worktree path); the pack, refs, index and configuration writers keep
 theirs.
 
 den#73 (the bounds at scale): `pack.NameSet` (`nameset`, `names_add`,
-`names_has`, `names_value`, `names_len`) holds object names and a type each by
+`names_meet`, `names_has`, `names_value`, `names_len`) holds object names and a type each by
 open addressing on a name's leading 60 bits, as bytes and ints, so a walk adds
 to it from inside its own regions. `wiregit.walk_plan(repo, roots, omit)`
 walks a typed closure through one batch reader and returns a `Plan` (40 name
-bytes, a type code and a size an object; `plan_len`, `plan_name`,
-`plan_into`), each step in its own region; `have_set` is the omitted closure
+bytes, a type code, a size and a path's number an object; `plan_len`, `plan_name`,
+`plan_into`), each step in its own region. It reads commits, trees and tags for
+their links, and types a file from its storage (`object.named_kind`,
+`pack.session_typed`) while `object.hold_packs` keeps the packs open;
+`walk_checked` reads files too, for what came from elsewhere (den#532). `have_set` is the omitted closure
 of haves, `plan_more` adds the closure of more roots (include-tag's tags), and
 `closure` keeps its names-list answer for its other callers.
 `object.read_object`, `read_loaded` and `read_cached` open a loose file once: one
@@ -286,7 +289,11 @@ links, the shortest raw delta deflated and kept when smaller, the trailer
 summed by reading the file back. An entry without a delta is written as it is
 deflated (`zlib.deflating`, `deflate_step`: a block at a time, `deflate_with`'s
 bytes), never held (den#530). `wiregit.write_plan` orders a plan as
-`pack.encode` orders (type, then size descending) and writes it; `pack_file`
+`pack.encode` orders (type, then size descending) and writes it: first what
+`pack.Copier` (`copy_begin`, `copy_more`, `copy_made`, `copy_end`) can take from
+the local packs as it is stored, CRC compared and only a delta's base written
+anew, then the rest through the writer, to which `copy_offer` and `writer_offer`
+show the newest copied version of each path (den#532). `pack_file`
 plans and writes; `upload` sends the file in band-1 windows. Push plans with
 `pack_missing_observed`, less what `held_by(repo, roots, haves)` names from the
 advertised refs; it streams the file to a stream peer, and over HTTP
