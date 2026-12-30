@@ -18,6 +18,10 @@ Over file, ssh, http and https:
   push-missing-lacking-*   the remote also has a branch that is not here
   push-missing-empty-*     a remote without refs: everything
   push-missing-delete-*    a branch deleted: no pack
+  push-missing-offset-*    twelve versions of a file, to a server that offers
+                           ofs-delta: deltas come, each by its base's offset
+  push-missing-by-name-*   the same to one that does not offer it: deltas come,
+                           each by its base's name, none by offset
 
 Over file:
   push-missing-merge       a merge of a branch older than the remote's
@@ -195,6 +199,7 @@ class Rows:
                     got['pack'] += int(fields[1])
                 else:
                     got['sent'].add(fields[1])
+        got['forms'] = self.forms(remote)
         got['refs'] = self.run(self.git, 'for-each-ref', '--format=%(refname) %(objectname)', cwd=remote)
         fsck = subprocess.run([self.git, 'fsck', '--full'], cwd=remote, env=self.env, capture_output=True, timeout=120)
         lines = (fsck.stdout + fsck.stderr).decode(errors='replace').splitlines()
@@ -208,6 +213,16 @@ class Rows:
         saved.rename(where)
         return got
 
+    def forms(self, remote):
+        """The remote's packed entries by form, from each one's first byte (gitformat-pack(5))."""
+        count = dict(whole=0, offset=0, name=0)
+        for index in (remote / 'objects/pack').glob('*.idx'):
+            pack = index.with_suffix('.pack').read_bytes()
+            for line in self.run(self.git, 'show-index', data=index.read_bytes()).splitlines():
+                code = pack[int(line.split()[0])] >> 4 & 7
+                count['offset' if code == 6 else 'name' if code == 7 else 'whole'] += 1
+        return count
+
     def verdict(self, row, problems, evidence):
         print(('FAIL ' if problems else 'PASS ') + 'push-missing-' + row +
               (' ' + '; '.join(problems) if problems else '') + ' ' + json.dumps(evidence, sort_keys=True), flush=True)
@@ -217,7 +232,7 @@ class Rows:
             self.passed += 1
 
     def shown(self, got):
-        return {key: len(got[key]) if key == 'sent' else got[key] for key in ('exit', 'pack', 'sent', 'body', 'posts')
+        return {key: len(got[key]) if key == 'sent' else got[key] for key in ('exit', 'pack', 'sent', 'body', 'posts', 'forms')
                 if key in got}
 
     def beside(self, row, where, transport, specs, count=None, more=0):
@@ -278,6 +293,37 @@ class Rows:
                     ('delete', where, [':refs/heads/gone'], 0)):
                 if self.wanted(name):
                     self.beside(name + '-' + transport, root, transport, specs, count)
+
+    def deltas(self):
+        """What a push may send as a delta is the server's to say. Git leaves ofs-delta
+        out of its offer where repack.useDeltaBaseOffset is false (seen, not documented)."""
+        r = random.Random(532)
+        text = [b'%06d a line of the file\n' % r.randrange(10 ** 6) for _ in range(800)]
+        for name, offered in (('offset', 'true'), ('by-name', 'false')):
+            if not self.wanted(name):
+                continue
+            where = self.place(name)
+            work, remote = self.repository(where)
+            for n in range(12):
+                text[r.randrange(len(text))] = b'version %d\n' % n
+                self.commit(work, 'version', versions=b''.join(text))
+            self.receiving(remote)
+            self.run(self.git, 'config', 'repack.useDeltaBaseOffset', offered, cwd=remote)
+            offer = self.run(self.git, 'receive-pack', '--http-backend-info-refs', remote)
+            assert ('ofs-delta' in offer) == (offered == 'true'), 'the server\'s offer'
+            good, bad = ('offset', 'name') if offered == 'true' else ('name', 'offset')
+            for transport in TRANSPORTS:
+                g, d = (self.push(tool, where, transport, ['main:refs/heads/main']) for tool in ('git', 'den'))
+                problems = []
+                for tool, got in (('git', g), ('den', d)):
+                    if got['exit'] or got['fsck']:
+                        problems.append('%s: exit %d %s %s' % (tool, got['exit'], got['stderr'], got['fsck']))
+                    elif got['forms'][bad] or not got['forms'][good]:
+                        problems.append('%s sent %d deltas by offset and %d by name' % (
+                            tool, got['forms']['offset'], got['forms']['name']))
+                if g['refs'] != d['refs'] or g['sent'] != d['sent']:
+                    problems.append('other refs or objects than Git\'s')
+                self.verdict(name + '-' + transport, problems, dict(git=self.shown(g), den=self.shown(d)))
 
     def merge(self):
         where = self.place('merge')
@@ -415,6 +461,7 @@ def main():
     parser.add_argument('--only', default='', help='comma-separated row names, without prefix and transport')
     rows = Rows(parser.parse_args())
     rows.common()
+    rows.deltas()
     for name in ('merge', 'revert', 'borrowed', 'shallow', 'damaged', 'graphs', 'lie'):
         if name == 'damaged' or rows.wanted(name):
             getattr(rows, name)()
