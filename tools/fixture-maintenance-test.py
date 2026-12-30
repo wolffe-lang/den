@@ -90,7 +90,14 @@ def inspect_all(paths):
     return starts, children
 
 
+def exit_status(value):
+    # bool is an int in Python, but JSON writes it as true or false. Match the
+    # process exit status even for tools that use sys.exit(not all(rows)).
+    return int(value) if isinstance(value, int) else int(value is not None)
+
+
 def self_test():
+    assert [exit_status(x) for x in (None, False, True, 3, 'error')] == [0, 0, 1, 3, 1]
     with tempfile.TemporaryDirectory(prefix='fixture-trace-test-') as temporary:
         trace = Path(temporary) / 'trace'
         rows = [dict(event='start', argv=['git', 'commit']),
@@ -188,7 +195,7 @@ def run_observed(held, tool, args, output, report_only):
         except SystemExit as exc:
             if exc.code is not None and not isinstance(exc.code, int):
                 print(exc.code, file=sys.stderr)
-            code = (exc.code if isinstance(exc.code, int) else int(exc.code is not None))
+            code = exit_status(exc.code)
         except Exception:
             traceback.print_exc()
             code = 1
