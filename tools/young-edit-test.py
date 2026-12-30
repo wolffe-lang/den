@@ -12,6 +12,7 @@ hand, then one command works on another file, or on none. Each row then asks thr
   young-edit-<command>    the edit is there
   young-same-<command>    `b` is as young, and not edited: nothing is listed, and the index holds its size, as Git's does
   young-big, young-link   a file read in several parts and changed in the last; a symbolic link as young, and not changed
+  young-mv-<edit>-<age>   an edited file is moved: its entry keeps the size it had, unless nothing else would show the edit
   young-read-<command>    a marked copy names each file it reads, each time: with old times only those the command is about; with `b` as
                           young as the index, `b` too"""
 import argparse
@@ -160,6 +161,18 @@ def main():
             seen.append((code, held, run(work, git, 'status', '--porcelain').stdout))
         rows, failed = rows + 1, failed + (seen[0] != seen[1])
         print('PASS' if seen[0] == seen[1] else 'FAIL', f'young-{name}', f'Git {seen[0]} den {seen[1]}', flush=True)
+    # The edit shows by itself: by its size, or since the entry is older than the index. (By its ctime too, once a second has passed.)
+    for name, body, young in (('longer-old', b'changed much\n', False), ('longer-young', b'changed much\n', True), ('same-old', b'EDIT\n', False)):
+        seen = []
+        for tool in (git, den):
+            ready('', False, young)
+            (work / 'b').write_bytes(body)
+            os.utime(work / 'b', (YOUNG if young else OLD,) * 2)
+            code = run(work, tool, 'mv', 'b', 'd', check=False).returncode
+            said = run(work, git, 'ls-files', '--debug', '--', 'd').stdout.decode()
+            seen.append((code, [x.split()[1] for x in said.splitlines() if x.lstrip().startswith('size:')]))
+        rows, failed = rows + 1, failed + (seen[0] != seen[1])
+        print('PASS' if seen[0] == seen[1] else 'FAIL', f'young-mv-{name}', f'Git {seen[0]} den {seen[1]}', flush=True)
     mark(top / 'src')
     run(top, a.wolf, 'build', '--deny-warnings', top / 'src/den.lu', '-o', top / 'marked')
     for name, words in READ.items():
