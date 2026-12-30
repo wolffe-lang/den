@@ -1,0 +1,285 @@
+#!/usr/bin/env python3
+"""Inventory fixture copies and observe real Git children without changing Git's config.
+
+The early gate checks the inventory and trace detector. A fixture proof runs
+one existing program with --observe; the trace belongs to that program, not
+an isolated imitation of its Git setup. Predictions before suppressing work:
+corpus, and the attribute-config and text-attributes seeds, start maintenance.
+A foreground child is still a fixture failure: joining avoids a race but does
+not establish that fixture preparation starts no automatic work.
+"""
+import argparse
+import ast
+from collections import Counter
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tempfile
+import traceback
+
+ROOT = Path(__file__).resolve().parents[1]
+HERE = Path(__file__).resolve()
+INVENTORY = ROOT / 'tests/fixture-maintenance.json'
+
+
+def inventory():
+    """Every direct shutil.copytree consumer, including extensionless Python tools."""
+    names = set()
+    for path in (ROOT / 'tools').iterdir():
+        if not path.is_file() or path == HERE:
+            continue
+        text = path.read_text(errors='replace')
+        if 'shutil.copytree' not in text:
+            continue
+        tree = ast.parse(text, filename=str(path))
+        if any(isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+               and isinstance(node.func.value, ast.Name) and node.func.value.id == 'shutil'
+               and node.func.attr == 'copytree' for node in ast.walk(tree)):
+            names.add(path.name)
+    return names
+
+
+def command(argv):
+    """Return the automatic Git subcommand, never matching commit messages."""
+    if not argv:
+        return None
+    first = os.path.basename(argv[0])
+    if first in ('git-maintenance', 'git-gc'):
+        first, args = first[4:], argv[1:]
+    elif first == 'git':
+        args = argv[1:]
+        while args and (args[0] in ('-c', '-C') or args[0].startswith('--config-env=')):
+            args = args[2:] if args[0] in ('-c', '-C') else args[1:]
+        if not args:
+            return None
+        first, args = args[0], args[1:]
+    else:
+        return None
+    if first == 'maintenance' and args and args[0] == 'run' and '--auto' in args[1:]:
+        return 'maintenance'
+    if first == 'gc' and '--auto' in args:
+        return 'gc'
+    return None
+
+
+def inspect(path):
+    starts, children = 0, Counter()
+    if path.exists():
+        with path.open(encoding='utf-8', errors='replace') as lines:
+            for line in lines:
+                event = json.loads(line)
+                if event.get('event') == 'start':
+                    starts += 1
+                elif event.get('event') == 'child_start':
+                    argv = event.get('argv', [])
+                    kind = command(argv)
+                    if kind:
+                        children[kind, '--detach' in argv] += 1
+    return starts, children
+
+
+def inspect_all(paths):
+    starts, children = 0, Counter()
+    for path in paths:
+        count, found = inspect(path)
+        starts += count
+        children.update(found)
+    return starts, children
+
+
+def self_test():
+    with tempfile.TemporaryDirectory(prefix='fixture-trace-test-') as temporary:
+        trace = Path(temporary) / 'trace'
+        rows = [dict(event='start', argv=['git', 'commit']),
+                dict(event='child_start', argv=['git', 'maintenance', 'run', '--auto', '--detach']),
+                dict(event='child_start', argv=['/opt/git/bin/git', '-c', 'x.y=z', 'maintenance', 'run', '--auto', '--no-detach']),
+                dict(event='child_start', argv=['git-gc', '--auto']),
+                dict(event='child_start', argv=['git', 'maintenance', 'run', '--task=commit-graph']),
+                dict(event='child_start', argv=['git', 'gc']),
+                dict(event='child_start', argv=['git', 'commit', '-m', 'maintenance run --auto'])]
+        trace.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+        assert inspect(trace) == (1, {('maintenance', True): 1, ('maintenance', False): 1, ('gc', False): 1})
+        assert inspect(trace.with_name('missing')) == (0, {})
+        trace.write_text(json.dumps(rows[0]) + '\n')
+        assert inspect(trace) == (1, {})
+    print('PASS fixture-maintenance-self-test trace distinguishes automatic, manual, and missing children', flush=True)
+
+
+def census(held):
+    found = inventory()
+    listed = set(held['copy_tools'])
+    errors = []
+    if len(listed) != len(held['copy_tools']):
+        errors.append('inventory repeats a tool')
+    for name in sorted(found - listed):
+        errors.append('unclassified copy tool ' + name)
+    for name in sorted(listed - found):
+        errors.append('obsolete copy tool ' + name)
+    probes = {key.split(':', 1)[0] for key in held['trace_probes']}
+    for name in sorted(set(held['producers']) | probes | set(held['no_git'])):
+        if not (ROOT / 'tools' / name).is_file():
+            errors.append('missing tool ' + name)
+    for error in errors:
+        print('FAIL fixture-maintenance-census ' + error, flush=True)
+    if not errors:
+        print(f'PASS fixture-maintenance-census {len(found)} copy tools; {len(held["producers"])} shared producers', flush=True)
+    return not errors
+
+
+def run_observed(held, tool, args, output, report_only):
+    """Inject tracing only in exec environments, after callers build overrides."""
+    tool = tool.resolve(strict=True)
+    if tool.parent != ROOT / 'tools':
+        raise ValueError('only tools in this checkout can be observed')
+    output = output.resolve()
+    if not output.parent.is_dir() or output.exists():
+        raise ValueError('the summary must be a new file in an existing directory')
+    launches = []
+    saved_process, saved_argv = subprocess.Popen, sys.argv
+
+    with tempfile.TemporaryDirectory(prefix='fixture-git-', dir=output.parent) as temporary:
+        directory = Path(temporary)
+
+        class Traced(saved_process):
+            def __init__(self, argv, *pos, **kw):
+                env = dict(os.environ if kw.get('env') is None else kw['env'])
+                explicit = env.get('GIT_TRACE2_EVENT')
+                path = (directory / str(len(launches))) if explicit is None else Path(explicit)
+                if explicit is None:
+                    env['GIT_TRACE2_EVENT'] = str(path)
+                    kw['env'] = env
+                stack = [f for f in reversed(traceback.extract_stack()[:-1])
+                         if Path(f.filename).parent == tool.parent and Path(f.filename) != HERE]
+                scope = stack[0] if stack else None
+                where = f'{Path(scope.filename).name}:{scope.lineno}' if scope else tool.name
+                contract = None
+                if explicit is not None or 'GIT_TRACE' in env:
+                    contract = next((held['trace_probes'][key] for f in stack
+                                     if (key := f'{Path(f.filename).name}:{f.name}') in held['trace_probes']), None)
+                self.observation = dict(site=where, path=path, private=explicit is not None,
+                                        contract=contract, argv=argv, observed=None)
+                launches.append(self.observation)
+                super().__init__(argv, *pos, **kw)
+
+            def wait(self, *pos, **kw):
+                code = super().wait(*pos, **kw)
+                entry = self.observation
+                if entry['private'] and entry['observed'] is None and entry['path'].is_absolute():
+                    # These probes may delete the trace just after subprocess.run.
+                    entry['observed'] = inspect(entry['path'])
+                return code
+
+        code = 0
+        try:
+            subprocess.Popen = Traced
+            sys.argv = [str(tool), *args]
+            runpy.run_path(str(tool), run_name='__main__')
+        except SystemExit as exc:
+            if exc.code is not None and not isinstance(exc.code, int):
+                print(exc.code, file=sys.stderr)
+            code = (exc.code if isinstance(exc.code, int) else int(exc.code is not None))
+        except Exception:
+            traceback.print_exc()
+            code = 1
+        finally:
+            subprocess.Popen, sys.argv = saved_process, saved_argv
+
+        by_site = {}
+        starts = 0
+        probes = []
+        problems = []
+        for entry in launches:
+            where, path = entry['site'], entry['path']
+            count, children = entry['observed'] if entry['observed'] is not None else inspect(path)
+            starts += count
+            contract = entry['contract']
+            if contract and count:
+                mode = contract['mode']
+                if mode == 'by-setup-flag':
+                    settings = [value for value in entry['argv'] if isinstance(value, str)
+                                and value.startswith('maintenance.auto=')]
+                    mode = 'joined' if settings and settings[-1] == 'maintenance.auto=true' else 'none'
+                ok = (bool(children) and not any(detached for _, detached in children)
+                      if mode == 'joined' else not children)
+                probes.append(dict(site=where, reason=contract['reason'], mode=mode,
+                                   starts=count, children=sum(children.values()), passed=ok))
+                if not ok:
+                    problems.append(f'{where}: trace probe expected {mode}, found {sum(children.values())} child(ren)')
+            elif entry['private']:
+                problems.append(f'{where}: unclassified or empty private trace')
+            elif children:
+                by_site.setdefault(where, Counter()).update(children)
+        details = [{'site': where, 'kind': kind, 'detached': detached, 'count': count}
+                   for where, children in sorted(by_site.items())
+                   for (kind, detached), count in sorted(children.items())]
+        for row in details:
+            problems.append(f'{row["site"]}: {row["count"]} automatic {row["kind"]} child(ren); detach={row["detached"]}')
+        if not starts and tool.name not in held['no_git']:
+            problems.append('no Git start in the observer trace')
+        data = dict(tool=tool.name, exit=code, launches=len(launches), git_starts=starts,
+                    automatic_children=details, trace_probes=probes, problems=problems)
+        output.write_text(json.dumps(data, indent=2) + '\n')
+    for problem in problems:
+        print(f'FAIL fixture-maintenance {tool.name} {problem}', flush=True)
+    if not code and not problems:
+        print(f'PASS fixture-maintenance {tool.name} git_starts={starts} automatic_children=0', flush=True)
+    return code or (1 if problems and not report_only else 0)
+
+
+def corpus_probe():
+    """Exercise the real shared launcher on the smallest history it builds."""
+    fixture = runpy.run_path(str(ROOT / 'tools/corpus.py'))['git']
+    with tempfile.TemporaryDirectory(prefix='fixture-corpus-probe-') as temporary:
+        work = Path(temporary)
+        trace = work / 'trace.jsonl'
+        repo = work / 'repo'
+        repo.mkdir()
+        fixture(repo, 'init', '-q', '-b', 'main', '--template=')
+        old = os.environ.get('GIT_TRACE2_EVENT')
+        try:
+            os.environ['GIT_TRACE2_EVENT'] = str(trace)
+            fixture(repo, 'commit', '-q', '--allow-empty', '-m', 'fixture trace probe')
+        finally:
+            if old is None:
+                os.environ.pop('GIT_TRACE2_EVENT', None)
+            else:
+                os.environ['GIT_TRACE2_EVENT'] = old
+        starts, children = inspect(trace)
+    if not starts or children:
+        print(f'FAIL fixture-maintenance corpus.py git_starts={starts} automatic_children={sum(children.values())}', flush=True)
+        return False
+    print(f'PASS fixture-maintenance corpus.py git_starts={starts} automatic_children=0', flush=True)
+    return True
+
+
+def main():
+    arg = argparse.ArgumentParser(description=__doc__)
+    actions = arg.add_mutually_exclusive_group()
+    actions.add_argument('--self-test', action='store_true')
+    actions.add_argument('--probe-corpus', action='store_true')
+    actions.add_argument('--observe', type=Path, metavar='SUMMARY')
+    arg.add_argument('--report-only', action='store_true')
+    arg.add_argument('tool', nargs='?', type=Path)
+    arg.add_argument('args', nargs=argparse.REMAINDER)
+    a = arg.parse_args()
+    held = json.loads(INVENTORY.read_text())
+    if a.observe:
+        if a.tool is None:
+            arg.error('--observe needs a tool path')
+        return run_observed(held, a.tool, a.args, a.observe, a.report_only)
+    if a.tool or a.report_only:
+        arg.error('tool and --report-only are observer arguments')
+    self_test()
+    if a.self_test:
+        return 0
+    clean = census(held)
+    if a.probe_corpus:
+        clean = corpus_probe() and clean
+    return int(not clean)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

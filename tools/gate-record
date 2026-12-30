@@ -67,7 +67,7 @@ leaf() {
     # leaves stay on the main runner unless explicitly assigned here.
     case "$part:$name" in
         all:*) ;;
-        *:fetch-toolchain|*:fetch-oracle) ;;
+        *:fetch-toolchain|*:fetch-oracle|*:fixture-maintenance) ;;
         distribution:corpus|distribution:newest-wolf|distribution:static) ;;
         distribution:*|*:newest-wolf|*:static) return 0 ;;
         *:build|*:evidence-modes) ;;
@@ -142,6 +142,7 @@ PY
 )
     export DEN_GIT
 fi
+leaf fixture-maintenance tools/env python3 -I tools/fixture-maintenance-test.py --probe-corpus
 leaf format tools/check-fmt
 leaf check-sync python3 -I tools/check-sync
 leaf build tools/build --all

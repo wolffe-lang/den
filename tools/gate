@@ -24,6 +24,7 @@ print(p[0])
 PY
 )
 export DEN_GIT
+tools/env python3 -I tools/fixture-maintenance-test.py --probe-corpus
 tools/check-fmt
 python3 -I tools/check-sync
 tools/build --all
