@@ -120,7 +120,7 @@ def main():
         (origin / '.gitignore').write_text('*.o\nbuild/\nbuild-output\nbuild-tree/\nignored-tree/\n')
         run([git, 'add', '.'], origin)
         run([git, 'commit', '-qm', 'base'], origin)
-        fixture['create_receiver'](git, remote, source=origin, run=run)
+        run([git, 'clone', '-q', '--bare', origin, remote], root)
         run([git, 'clone', '-q', remote.as_uri(), work], root)
         run([git, 'config', 'gc.auto', '0'], work)
         if mode in ('merge', 'rebase'):
