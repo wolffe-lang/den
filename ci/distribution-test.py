@@ -11,10 +11,10 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 RECORDER = ROOT / 'tools/gate-record'
-SHARED = {'fetch-toolchain', 'fetch-oracle', 'corpus'}
+SHARED = {'fetch-toolchain', 'fetch-oracle', 'fixture-maintenance', 'corpus'}
 MOVED = {'newest-wolf', 'static'}
 INTEGRATION = {'progress', 'wire', 'http', 'housekeeping', 'submodule'}
-RUNTIME_SHARED = {'fetch-toolchain', 'fetch-oracle', 'build', 'evidence-modes'}
+RUNTIME_SHARED = {'fetch-toolchain', 'fetch-oracle', 'fixture-maintenance', 'build', 'evidence-modes'}
 
 
 def listing(*args):
@@ -76,6 +76,13 @@ class Distribution(unittest.TestCase):
         self.assertEqual((ROOT / 'tools/mkden').read_text().splitlines().count('tools/build --static'), 2)
         self.assertIn('--release --no-cache --deny-warnings', (ROOT / 'tools/build').read_text())
         direct = (ROOT / 'tools/gate').read_text()
+        check = ' '.join(complete['fixture-maintenance'])
+        self.assertEqual(direct.splitlines().count(check), 1)
+        self.assertLess(direct.index('export DEN_GIT'), direct.index(check))
+        self.assertLess(direct.index(check), direct.index('tools/build --all'))
+        for part in (runtime, integration, builds):
+            names = list(part)
+            self.assertLess(names.index('fetch-oracle'), names.index('fixture-maintenance'))
         for name in MOVED | INTEGRATION:
             self.assertEqual(direct.splitlines().count(' '.join(complete[name])), 1)
 
