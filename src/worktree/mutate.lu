@@ -1114,17 +1114,31 @@ fn entry_under(entry: index.Entry, plan: MovePlan) -> index.Entry {
 }
 
 // entry at its place under plan's destination, its stat words fresh where the
-// file there is still what the entry says. Where it is not, the entry keeps no
-// size: the file may have been changed in the second in which the index was
-// written, and nothing else would tell once the index is written again.
+// file there is still what the entry says. Where it is not, the entry keeps its
+// words, and loses its size when nothing else would tell (hidden_by_time).
 fn moved_entry(ctx: Context, entry: index.Entry, plan: MovePlan) -> index.Entry ! WorkErrors {
     var moved = entry_under(entry, plan)
     let file = read_file(ctx, moved.path, [copy moved])?
     if file.mode == moved.stat[6] && oid.equal(file.id, moved.id) {
         return entry_for(file, [copy moved], add_options())?
     }
-    moved.stat[9] = 0
+    if hidden_by_time(ctx, moved, file.stat, file.mode) { moved.stat[9] = 0 }
     moved
+}
+
+// Whether a changed file passes for entry's by its stat data, and only the time
+// of the index the command read shows that it may have changed: the edit was
+// made in the second in which that index was written, and the index is about to
+// get a later time.
+fn hidden_by_time(ctx: Context, entry: index.Entry, record: List[int], mode: int) -> bool {
+    let written = index_time(ctx)
+    (written[0] < 0 || entry.stat[2] >= written[0]) && stat_matches(entry, record, mode)
+}
+
+// hidden_by_time for a file that could not be read.
+fn unread_hidden(ctx: Context, entry: index.Entry) -> bool ! WorkErrors {
+    let record = fs_lstat(absolute(ctx, entry.path)?) else |_| { return false }
+    hidden_by_time(ctx, entry, record, entry.stat[6])
 }
 
 /// Execute prevalidated renames and refresh each moved entry's own metadata.
@@ -1157,7 +1171,7 @@ pub fn move_paths(ctx: Context, mut value: index.Index, plans: List[MovePlan]) -
             }
             if failed {
                 (mut kept).push(entry_under(value.entries[at], plan))
-                kept[0].stat[9] = 0
+                if unread_hidden(ctx, kept[0]) else true { kept[0].stat[9] = 0 }
                 if !(still_there(ctx, kept[0].path) else |_| { true }) { continue }
             }
             index.omit(mut changes, value, value.entries[at].path)?

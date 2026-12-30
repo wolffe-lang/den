@@ -547,7 +547,8 @@
    ["directory_there", "let info = fs_lstat(work_seen(\"stat\", absolute(ctx, path)?)) else |_| { return false }"],
    ["source_look", "let there = fs_lstat(work_seen(\"stat\", absolute(ctx, target)?)) else |e| match e {"],
    ["moves_checked", "let dest_info = fs_lstat(work_seen(\"stat\", absolute(ctx, bare)?)) else |e| match e {"],
-   ["still_there", "let _ = fs_lstat(work_seen(\"stat\", absolute(ctx, path)?)) else |e| match e {"]
+   ["still_there", "let _ = fs_lstat(work_seen(\"stat\", absolute(ctx, path)?)) else |e| match e {"],
+   ["unread_hidden", "let record = fs_lstat(work_seen(\"stat\", absolute(ctx, entry.path)?)) else |_| { return false }"]
   ],
   "worktree/replay.lu": [
    ["replay_path", "let dir = fs_lstat(work_seen(\"stat\", parent))?"],
