@@ -1,13 +1,14 @@
 """Observe only lane-owned Git fixtures and a lane-owned failing editor.
 No hook or editor implementation source is read; the tiny editor is test input.
 """
-import json,os,pathlib,shutil,subprocess
+import json,os,pathlib,runpy,shutil,subprocess
 R=pathlib.Path(__file__).resolve().parent.parent;G=os.environ['DEN_GIT']
+git_argv=runpy.run_path(str(R/'tools/fixture-git.py'))['git_argv']
 base=R/'target/vc03-commit-phases'
 if base.exists():shutil.rmtree(base)
 base.mkdir();rows=[]
 def git(repo,*args,data=None,env=None):
- p=subprocess.run([G,*args],cwd=repo,input=data,env=env,capture_output=True)
+ p=subprocess.run(git_argv(G,*args),cwd=repo,input=data,env=env,capture_output=True)
  rows.append(dict(repo=repo.name,args=args,status=p.returncode,stdout=p.stdout.hex(),stderr=p.stderr.hex()))
  return p
 editor=base/'editor'
