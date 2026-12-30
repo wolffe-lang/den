@@ -396,6 +396,13 @@ fn dispatch(
     }
     refreshed_files += snapshot.files.len
     let racy = refresh_observed(mut tx.value, snapshot.files, written.len > 0)?
+    // The ordinary scan and -a's have read each file as young as the index, and
+    // racy holds those that changed. A replay's scan takes its own way.
+    if written.len > 0 || value.all {
+        tx.young = List[index.Entry]()
+    } else {
+        worktree.settle_young(ctx, mut tx)
+    }
     let trees = if recorded { recorded_commit_trees(tx.value)? } else { commit_trees(tx.value)? }
     let unchanged = matched &&
         recorded &&

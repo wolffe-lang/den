@@ -169,7 +169,7 @@ fn push(
     var warnings = List[str]()
     let scan = worktree.scan_index_with_warnings(ctx, refresh.value, false, mut warnings)?
     commit.refresh_index(mut refresh.value, scan.files)?
-    index.commit(mut refresh)?
+    worktree.commit_index(ctx, mut refresh)?
     var written = index.held_after(mut refresh)?
     let head = copy scan.head
     if head.commits.len == 0 {
@@ -234,7 +234,7 @@ fn push(
             })?
         }
     }
-    index.commit(mut tx)?
+    worktree.commit_index(ctx, mut tx)?
     orig_head(ctx, entry.head)?
     commit.publish_ref(
         ctx,

@@ -1203,7 +1203,7 @@ fn merge_command_with(
             Failure(text) => {
                 eprint("error: {text}")
                 if fast { return 1 }
-                index.commit(mut tx)?
+                worktree.commit_index(ctx, mut tx)?
                 eprint("Merge with strategy ort failed.")
                 return 2
             },
@@ -1219,7 +1219,7 @@ fn merge_command_with(
         let path = "{ctx.repo.gitdir}/AUTO_MERGE.lock"
         let file = fs.create_new_with_mode(path, 0o666) else |e| match e {
             exists => {
-                index.commit(mut tx)?
+                worktree.commit_index(ctx, mut tx)?
                 eprint(
                     "error: update_ref failed for ref 'AUTO_MERGE': cannot lock ref 'AUTO_MERGE': {lock_text(path)}\nMerge with strategy ort failed.",
                 )
@@ -1260,7 +1260,7 @@ fn merge_command_with(
         )?
     }
     conflict_index(mut tx.value, plan.stages)?
-    index.commit(mut tx)?
+    worktree.commit_index(ctx, mut tx)?
     for line in plan.messages { print(line) }
     if fast && !quiet { print("Fast-forward") }
     if squash {
@@ -1373,7 +1373,7 @@ fn merge_abort(ctx: worktree.Context) -> int ! commit.CommitErrors {
         },
         _ => { return Fatal("merge abort: {e}") },
     }
-    index.commit(mut tx)?
+    worktree.commit_index(ctx, mut tx)?
     merge_orig(ctx, head.commits)?
     commit.publish_ref(
         ctx,

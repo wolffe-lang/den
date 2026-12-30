@@ -511,7 +511,8 @@
   "worktree/add.lu": [
    ["path_present", "let _ = fs_lstat(work_seen(\"stat\", absolute(ctx, path)?)) else |e| match e {"],
    ["named_record", "let info = fs_lstat(work_seen(\"stat\", absolute(ctx, path[0..i])?)) else |e| match e {"],
-   ["named_record", "fs_lstat(work_seen(\"stat\", absolute(ctx, unslashed(path))?)) else |e| match e {"]
+   ["named_record", "fs_lstat(work_seen(\"stat\", absolute(ctx, unslashed(path))?)) else |e| match e {"],
+   ["hides_change", "let record = fs_lstat(work_seen(\"stat\", absolute(ctx, entry.path)?)) else |e| match e {"]
   ],
   "worktree/attributes.lu": [
    ["attributes_data", "let named = fs_lstat(work_seen(\"stat\", full)) else |e| match e {"],
@@ -683,6 +684,12 @@
    ["read_cached", "counted"],
    ["read_cached", "}"],
    ["read_cached_uncounted", "fn read_cached_uncounted(mut r: Reader, id: oid.Oid, max_output: int) -> Object ! StoreErrors {"]
+  ]
+ },
+ "young-edit-test.py mark": {
+  "worktree/scan.lu": [
+   ["read_into", "eprint(\"READ {str_from_utf8(path) else \"?\"}\")"],
+   ["hash_file", "eprint(\"READ {str_from_utf8(path) else \"?\"}\")"]
   ]
  }
 }

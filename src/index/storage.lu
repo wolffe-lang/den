@@ -6,12 +6,16 @@ use repository
 
 /// An exclusive index.lock transaction. Call abort in a defer immediately after
 /// begin; commit consumes its active state, not the value. Never copy a live one.
+/// young: the entries of the index as read that are as young as that index. A
+/// file changed in that second at the same size has their stat data still, so
+/// they say nothing of it (young_entries).
 pub struct Transaction {
     gitdir: str,
     fd: int,
     active: bool,
     value: Index,
     written: List[byte],
+    young: List[Entry],
 }
 
 /// What a read of the index saw, for a later transaction to keep instead of
@@ -114,6 +118,7 @@ pub fn begin_matching(
         }
     }
     let value = read_matching(repo, cap, selected, installed, mut matched)?
+    let young = young_entries(repo.gitdir, value)
     success = true
     Transaction {
         gitdir: repo.gitdir,
@@ -121,6 +126,7 @@ pub fn begin_matching(
         active: true,
         value: value,
         written: List[byte](),
+        young: young,
     }
 }
 
@@ -164,6 +170,7 @@ pub fn begin_from_counted(
         }
     }
     let value = kept_or_parsed(repo, cap, selected, take held, mut parses)?
+    let young = young_entries(repo.gitdir, value)
     success = true
     Transaction {
         gitdir: repo.gitdir,
@@ -171,6 +178,7 @@ pub fn begin_from_counted(
         active: true,
         value: value,
         written: List[byte](),
+        young: young,
     }
 }
 
@@ -319,6 +327,50 @@ pub fn abort(mut tx: Transaction) {
     }
 }
 
+// The entries whose file may have changed since without a sign of it: their
+// mtime falls in the second in which this index was written, or later. Once the
+// index is written again, its later time would make them pass for unchanged. A
+// submodule, an entry asked not to be looked at, and one whose cached size is
+// nought already are none of these. No file is read.
+fn young_entries(gitdir: str, value: Index) -> List[Entry] {
+    var out = List[Entry]()
+    let record = fs_lstat("{gitdir}/index") else |_| { return out }
+    if record.len != 20 { return out }
+    let second = record[14] & 4294967295
+    for entry in value.entries {
+        if entry.stat[2] >= second &&
+            stage(entry) == 0 &&
+            entry.stat[9] != 0 &&
+            entry.stat[6] != 0o160000 &&
+            entry.flags & 0x8000 == 0 &&
+            entry.extended & 0x6000 == 0 {
+            (mut out).push(copy entry)
+        }
+    }
+    out
+}
+
+// Every entry of young that value still holds as it was read, with no word on
+// its file (tx.young is emptied by who has looked at them): its cached size
+// becomes nought, so that status reads the file whatever its times say, as
+// Git's index does for a changed one.
+fn doubt_young(mut value: Index, young: List[Entry]) {
+    var at = 0
+    for entry in young {
+        while at < value.entries.len && byte_compare(value.entries[at].path, entry.path) < 0 {
+            at += 1
+        }
+        if at == value.entries.len { return }
+        if byte_compare(value.entries[at].path, entry.path) != 0 ||
+            !oid.equal(value.entries[at].id, entry.id) {
+            continue
+        }
+        var same = true
+        for i in 0..10 { if value.entries[at].stat[i] != entry.stat[i] { same = false } }
+        if same { value.entries[at].stat[9] = 0 }
+    }
+}
+
 /// Serialize, write, sync and close index.lock without publishing it. The active
 /// transaction remains owned; install publishes it, abort discards it. Ordinary
 /// preparation failures clean the lock. This lets commit prepare before ref CAS.
@@ -331,6 +383,7 @@ pub fn prepare_injected(mut tx: Transaction, fail: str) -> () ! IndexErrors {
     if !tx.active || tx.fd < 0 { return invalid }
     var ready = false
     defer { if !ready { abort(mut tx) } }
+    doubt_young(mut tx.value, tx.young)
     let data = serialize_for_write(tx.value)?
     if fail == "write" { return io }
     fs_write_chunk(tx.fd, data)?

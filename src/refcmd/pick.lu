@@ -679,14 +679,14 @@ fn pick_replay(
     // file (tests/review/hidden-edit.json).
     if !changed && pass.count == 0 && !worktree.staged_shown(ctx, tx.value, flat)? {
         index.drop_tree(mut tx.value)
-        index.commit(mut tx)?
+        worktree.commit_index(ctx, mut tx)?
         eprint(
             "error: the index holds staged changes that its cache tree hid; cherry-pick would have committed or overwritten them.\nhint: The cache tree was wrong and den has dropped it, so status now lists those changes.\nhint: Commit or stash them, then run the cherry-pick again.",
         )
         return Fatal("cherry-pick failed")
     }
     if changed {
-        index.commit(mut tx)?
+        worktree.commit_index(ctx, mut tx)?
         eprint(
             "error: your local changes would be overwritten by cherry-pick.\nhint: commit your changes or stash them to proceed.",
         )
@@ -717,7 +717,7 @@ fn pick_replay(
         if flat.len == 0 && plan.files.len > 0 { flat = flat_files(plan.files) }
         worktree.merge_check(ctx, tx.value, flat) else |e| match e {
             Failure(text) => {
-                index.commit(mut tx)?
+                worktree.commit_index(ctx, mut tx)?
                 eprint("error: {text}")
                 return Fatal("cherry-pick failed")
             },
@@ -726,7 +726,7 @@ fn pick_replay(
     }
     replay_write(ctx, "AUTO_MERGE", "{oid.hex(assembled.root)?}\n".bytes()) else |e| match e {
         exists => {
-            index.commit(mut tx)?
+            worktree.commit_index(ctx, mut tx)?
             eprint(
                 "error: update_ref failed for ref 'AUTO_MERGE': cannot lock ref 'AUTO_MERGE': {lock_text("{ctx.repo.gitdir}/AUTO_MERGE.lock")}",
             )
@@ -751,7 +751,7 @@ fn pick_replay(
         worktree.replay_transition(ctx, mut tx.value, flat, mut pass, assembled.record)?
     }
     conflict_index(mut tx.value, plan.stages)?
-    index.commit(mut tx)?
+    worktree.commit_index(ctx, mut tx)?
     if !rebasing && plan.stages.len == 0 && (pass.count > 0 || pass.recorded) {
         pass.held = index.held_after(mut tx)?
         pass.has_installed = pass.held.present
@@ -909,7 +909,7 @@ fn pick_reset(ctx: worktree.Context, target: oid.Oid) -> () ! commit.CommitError
     defer index.abort(mut tx)
     let target_files = worktree.flatten_tree(ctx.repo, target)?
     worktree.abort_merge(ctx, mut tx.value, target_files)?
-    index.commit(mut tx)?
+    worktree.commit_index(ctx, mut tx)?
     merge_orig(ctx, head.commits)?
     commit.publish_ref(
         ctx,
@@ -1032,7 +1032,7 @@ fn replay_refresh(ctx: worktree.Context) -> () ! commit.CommitErrors {
     defer index.abort(mut tx)
     let snapshot = worktree.scan_index(ctx, tx.value)?
     commit.refresh_index(mut tx.value, snapshot.files)?
-    index.commit(mut tx)?
+    worktree.commit_index(ctx, mut tx)?
 }
 
 fn replay_lock_scope(ctx: worktree.Context) -> () ! commit.CommitErrors {
