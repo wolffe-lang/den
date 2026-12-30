@@ -1,5 +1,6 @@
 """Source and Trace2 witnesses for the fixture Git entry point."""
 import ast
+from collections import Counter
 import json
 import os
 from pathlib import Path
@@ -107,6 +108,32 @@ def source_hits(path, text):
     return hits
 
 
+def source_inventory(tools):
+    """Keep each outstanding path/count, not a blanket exemption for its file."""
+    outstanding = {}
+    for path in sorted(tools.iterdir()):
+        if not path.is_file():
+            continue
+        text = path.read_text(errors='replace')
+        if path.suffix != '.py' and not text.startswith('#!'):
+            continue
+        found = source_hits(path.name, text)
+        if found:
+            outstanding[path.name] = dict(sorted(Counter(kind for _, kind in found).items()))
+    return outstanding
+
+
+def source_changes(found, held):
+    """Report changes either way, so fixed launch paths leave the inventory."""
+    for tool in sorted(set(found) | set(held)):
+        live = found.get(tool, {})
+        previous = held.get(tool, {})
+        for kind in sorted(set(live) | set(previous)):
+            now, then = live.get(kind, 0), previous.get(kind, 0)
+            if now != then:
+                yield f'{tool}: {kind} raw launches, recorded {then}, found {now}'
+
+
 def trace_launches(path, git):
     """Only top-level pinned Git; a recursive child inherits its parent's policy."""
     starts = 0
@@ -123,6 +150,43 @@ def trace_launches(path, git):
             if tuple(argv[1:1 + len(FLAGS)]) != FLAGS:
                 unsafe.append(argv)
     return starts, unsafe
+
+
+def subcommand(argv):
+    if not argv:
+        return ''
+    name = os.path.basename(argv[0])
+    if name in ('git-receive-pack', 'git-upload-pack'):
+        return name.removeprefix('git-')
+    if name != 'git':
+        return ''
+    index = 1
+    while index < len(argv):
+        value = argv[index]
+        if value in ('-C', '-c', '--config-env', '--git-dir', '--work-tree'):
+            index += 2
+        elif value.startswith('--') and value != '--version':
+            index += 1
+        else:
+            return value
+    return ''
+
+
+def trace_receivers(path):
+    """Return each Git receiver's local readiness, independent of client type."""
+    receivers = {}
+    values = {}
+    with path.open(encoding='utf-8', errors='replace') as records:
+        for line in records:
+            event = json.loads(line)
+            sid = event.get('sid')
+            if event.get('event') == 'start':
+                argv = event.get('argv', [])
+                if subcommand(argv) == 'receive-pack':
+                    receivers[sid] = argv[-1]
+            elif event.get('event') == 'def_param' and event.get('scope') == 'local':
+                values.setdefault(sid, {})[event['param']] = event['value']
+    return [(path, receiver_problems(values.get(sid, {}))) for sid, path in receivers.items()]
 
 
 def receiver_problems(values):

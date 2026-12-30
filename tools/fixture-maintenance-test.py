@@ -3,8 +3,10 @@
 
 The early gate checks the inventory and trace detector. A fixture proof runs
 one existing program with --observe; the trace belongs to that program, not
-an isolated imitation of its Git setup. Predictions before suppressing work:
-corpus, and the attribute-config and text-attributes seeds, start maintenance.
+an isolated imitation of its Git setup. --require-launcher additionally checks
+that Git roots use the launcher and owned receivers have fixture settings.
+Predictions before suppressing work: corpus, and the attribute-config and
+text-attributes seeds, start maintenance.
 A foreground child is still a fixture failure: joining avoids a race but does
 not establish that fixture preparation starts no automatic work.
 """
@@ -23,6 +25,10 @@ import traceback
 ROOT = Path(__file__).resolve().parents[1]
 HERE = Path(__file__).resolve()
 INVENTORY = ROOT / 'tests/fixture-maintenance.json'
+LAUNCH_AUDIT = runpy.run_path(str(ROOT / 'tools/fixture-git-audit.py'))
+LAUNCH_DEBT = ROOT / 'tests/fixture-git-raw.json'
+# An identity probe must report on the real binary, not on an adapter.
+IDENTITY_PROBE = ('--version', 'version')
 
 
 def inventory():
@@ -144,7 +150,18 @@ def census(held):
     return not errors
 
 
-def run_observed(held, tool, args, output, report_only):
+def source_boundary():
+    held = json.loads(LAUNCH_DEBT.read_text())
+    found = LAUNCH_AUDIT['source_inventory'](ROOT / 'tools')
+    wrong = list(LAUNCH_AUDIT['source_changes'](found, held))
+    for witness in wrong:
+        print(f'FAIL fixture-git-source {witness}', flush=True)
+    if not wrong:
+        print(f'PASS fixture-git-source {len(held)} tools with recorded launch paths', flush=True)
+    return not wrong
+
+
+def run_observed(held, tool, args, output, report_only, require_launcher=False):
     """Inject tracing only in exec environments, after callers build overrides."""
     tool = tool.resolve(strict=True)
     if tool.parent != ROOT / 'tools':
@@ -165,6 +182,11 @@ def run_observed(held, tool, args, output, report_only):
                 path = (directory / str(len(launches))) if explicit is None else Path(explicit)
                 if explicit is None:
                     env['GIT_TRACE2_EVENT'] = str(path)
+                if require_launcher:
+                    # Observe effective Git config. This lists keys to trace; it
+                    # does not set their values on the producer or receiver.
+                    env['GIT_TRACE2_CONFIG_PARAMS'] = ','.join(LAUNCH_AUDIT['SETTINGS'])
+                if explicit is None or require_launcher:
                     kw['env'] = env
                 stack = [f for f in reversed(traceback.extract_stack()[:-1])
                          if Path(f.filename).parent == tool.parent and Path(f.filename) != HERE]
@@ -211,6 +233,16 @@ def run_observed(held, tool, args, output, report_only):
             count, children = entry['observed'] if entry['observed'] is not None else inspect(path)
             starts += count
             contract = entry['contract']
+            if require_launcher and not contract and count and path.is_file():
+                pin = os.environ['DEN_GIT']
+                _, unsafe = LAUNCH_AUDIT['trace_launches'](path, pin)
+                for argv in unsafe:
+                    subcommand = LAUNCH_AUDIT['subcommand'](argv)
+                    if subcommand not in IDENTITY_PROBE:
+                        problems.append(f'{where}: raw fixture Git launch ({subcommand or "unknown command"})')
+                for _, unready in LAUNCH_AUDIT['trace_receivers'](path):
+                    if unready:
+                        problems.append(f'{where}: owned Git receiver missing {", ".join(unready)}')
             if contract and count:
                 mode = contract['mode']
                 if mode == 'by-setup-flag':
@@ -275,8 +307,10 @@ def main():
     actions = arg.add_mutually_exclusive_group()
     actions.add_argument('--self-test', action='store_true')
     actions.add_argument('--probe-corpus', action='store_true')
+    actions.add_argument('--audit-source', action='store_true')
     actions.add_argument('--observe', type=Path, metavar='SUMMARY')
     arg.add_argument('--report-only', action='store_true')
+    arg.add_argument('--require-launcher', action='store_true')
     arg.add_argument('tool', nargs='?', type=Path)
     arg.add_argument('args', nargs=argparse.REMAINDER)
     a = arg.parse_args()
@@ -284,13 +318,16 @@ def main():
     if a.observe:
         if a.tool is None:
             arg.error('--observe needs a tool path')
-        return run_observed(held, a.tool, a.args, a.observe, a.report_only)
-    if a.tool or a.report_only:
-        arg.error('tool and --report-only are observer arguments')
+        return run_observed(held, a.tool, a.args, a.observe, a.report_only, a.require_launcher)
+    if a.tool or a.report_only or a.require_launcher:
+        arg.error('tool, --require-launcher and --report-only are observer arguments')
+    if a.audit_source:
+        return int(not source_boundary())
     self_test()
     if a.self_test:
         return 0
     clean = census(held)
+    clean = source_boundary() and clean
     if a.probe_corpus:
         clean = corpus_probe() and clean
     return int(not clean)

@@ -33,6 +33,8 @@ exec "$DEN_GIT" fetch origin
 ./tools/fixture-git fetch origin
 '''
     assert source('shell-case', shell) == [(2, 'fetch')]
+    changes = list(audit['source_changes']({'sample.py': {'commit': 2}}, {'sample.py': {'commit': 1}}))
+    assert changes == ['sample.py: commit raw launches, recorded 1, found 2']
 
     with tempfile.TemporaryDirectory(prefix='fixture-boundary-contract-') as scratch:
         path = Path(scratch) / 'trace.jsonl'
@@ -44,6 +46,15 @@ exec "$DEN_GIT" fetch origin
         path.write_text(''.join(json.dumps(row) + '\n' for row in controls))
         verdict = audit['trace_launches'](path, '/pinned/bin/git')
         assert verdict == (2, [raw]), verdict
+        receiver = dict(event='start', sid='git-root/remote', argv=['git-receive-pack', '/owned/remote.git'])
+        flags = {'gc.auto': '0', 'maintenance.auto': 'false', 'receive.autogc': 'false'}
+        parameters = [dict(event='def_param', sid='git-root/remote', scope='local', param=k, value=v)
+                      for k, v in flags.items()]
+        path.write_text(''.join(json.dumps(row) + '\n' for row in [receiver, *parameters]))
+        assert audit['trace_receivers'](path) == [('/owned/remote.git', [])]
+        parameters[-1]['scope'] = 'command'  # the receiver's own setting matters
+        path.write_text(''.join(json.dumps(row) + '\n' for row in [receiver, *parameters]))
+        assert audit['trace_receivers'](path) == [('/owned/remote.git', ['receive.autogc'])]
     flags = {'gc.auto': '0', 'maintenance.auto': 'false', 'receive.autogc': 'false'}
     assert not audit['receiver_problems'](flags)
     flags.pop('receive.autogc')
