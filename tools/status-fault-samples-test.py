@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prove the warm-status fault gate retains every sample in run order."""
+"""Prove the warm-status gate keeps every fault sample in run order, and what its window row refuses."""
 import contextlib
 import io
 from pathlib import Path
@@ -28,6 +28,16 @@ def check():
             module['report_counts']('warm', tool, result[2])
         assert capture.getvalue() == 'FAULT-SAMPLES warm ' + tool + '=' + ','.join(map(str, want)) + '\n', \
             'sample line missing, reordered or truncated'
+    judge, good = module['judge_window'], (0, b'expected', b'')
+    run = lambda peak: dict(before=1, peak=peak, held=1, large=1, start_faults=1, window_faults=1)
+    for word, seen, outputs in [('', [run(100000), run(100192), run(100000)], [good] * 3),
+                                ('over the bound', [run(100000), run(100001), run(132769)], [good] * 3),
+                                ('over the bound', [run(165536)] * 3, [good] * 3),
+                                ('differ', [run(100000), run(100000), run(104097)], [good] * 3),
+                                ('did not open', [run(100000), {}, run(100000)], [good] * 3),
+                                ('from Git', [run(100000)] * 3, [good, good, (0, b'other', b'')])]:
+        said = '; '.join(judge(seen, outputs, good, 132768))
+        assert word in said if word else not said, 'window verdict: %r for %r' % (said, word)
 
 
 if __name__ == '__main__':

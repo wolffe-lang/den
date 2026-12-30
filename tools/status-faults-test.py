@@ -1,7 +1,28 @@
 #!/usr/bin/env python3
-"""status's memory, counted in minor page faults: one warm `status --porcelain`
-on the speed rows' fixture (tools/status-fixture.py: 454 files), den against
-its bound and beside the pinned Git.
+"""status's memory: one warm `status --porcelain` on the speed rows' fixture
+(tools/status-fixture.py: 454 files), den against its bounds and beside the
+pinned Git.
+
+What it holds (den#540). tools/status-window.c, preloaded into the unchanged
+den, stands before the C library's allocator and keeps the bytes that are live
+from the first look for the repository to the first write of the result. The
+loader, the libraries and den's own start lie before that window, and no kernel
+has a say in it: the count is of blocks asked for, not of pages mapped.
+
+  status-window-warm-native    at most 1,160,888 bytes over what was live before
+  status-window-warm-release   the same
+
+The bound is the most den held in 31 runs on each tier, 1,128,120 bytes, plus
+half a chunk of 64 KiB. One more chunk kept to status's end held 1,192,120 at
+the least. The runs differ by 80 bytes; the row reads three and refuses if they
+differ by more than 4 KiB. status holds its files' paths, and its lists grow in
+steps: at a path of 20 characters it held 32 KiB less than at 119. So the
+fixture for this row lies at a path of 119 characters, wherever the checkout is.
+The page faults up to the window and inside it are printed, and bound to
+nothing. If a change makes den hold less, or the toolchain moves, measure again
+by the same rule; never raise the bound by hand.
+
+Its page faults, from exec to exit.
 
 Each tool runs 9 times from the restored warm index with optional locks off
 (GIT_OPTIONAL_LOCKS=0), straight from this process. A run's faults are the
@@ -60,6 +81,9 @@ import sys
 
 R = Path(__file__).resolve().parent.parent
 BOUND = {'native': 415, 'release': 365}
+CHUNK = 65536
+HELD = {'native': 1160888, 'release': 1160888}
+LENGTH = 119
 PAGE = 4096
 RUNS = 9
 
@@ -84,6 +108,47 @@ def least_faults(argv, repo, index, warm, env, keep=()):
     return min(counts), first, counts
 
 
+def window(argv, repo, index, warm, env, keep, shim, report):
+    """What the counter in shim says of one warm run, and the run's output."""
+    index.write_bytes(warm)
+    report.unlink(missing_ok=True)
+    q = subprocess.run(argv, cwd=repo, env=dict(env, LD_PRELOAD=str(shim), STATUS_WINDOW_REPORT=str(report)),
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=120, pass_fds=keep)
+    line = report.read_text() if report.exists() else ''
+    return {key: int(value) for key, value in (word.split('=') for word in line.split())}, (
+        q.returncode, q.stdout, q.stderr)
+
+
+def judge_window(seen, outputs, theirs, bound):
+    """What is wrong with the runs of the window, if anything."""
+    if not all(seen):
+        return ['the window did not open and close']
+    problems = [] if all(out == theirs for out in outputs) else ['den status under the counter differs from Git\'s']
+    peaks = [run['peak'] for run in seen]
+    if max(peaks) - min(peaks) > 4096:
+        problems.append('the runs differ: %s' % ','.join(map(str, peaks)))
+    if max(peaks) > bound:
+        problems.append('%d bytes held, %d over the bound %d' % (max(peaks), max(peaks) - bound, bound))
+    return problems
+
+
+def fixture(root):
+    """The fixture made at root, a new directory: its work tree, index and warm index."""
+    q = subprocess.run([sys.executable, '-I', '-B', str(R / 'tools/status-fixture.py'), '--root', str(root)],
+                       capture_output=True, timeout=600)
+    if q.returncode:
+        raise SystemExit('FAIL status-faults-fixture: ' + q.stderr.decode('utf-8', 'replace')[-300:])
+    return root / 'case', root / 'case/.git/index', (root / 'warm.index').read_bytes()
+
+
+def padded(root):
+    """A directory beside root, its path LENGTH characters long."""
+    short = str(root) + '-'
+    if len(short) >= LENGTH:
+        raise SystemExit('FAIL status-window-path: the checkout\'s path is %d characters too long' % (len(short) + 1 - LENGTH))
+    return Path(short + 'p' * (LENGTH - len(short)))
+
+
 def report_counts(name, tool, counts):
     print(f'FAULT-SAMPLES {name} {tool}=' + ','.join(map(str, counts)), flush=True)
 
@@ -104,27 +169,35 @@ def main():
         raise SystemExit('FAIL status-faults-input: build target/%s/den first' % a.tier)
     git = str(Path(os.environ['DEN_GIT']).resolve())
     root = R / 'target' / ('status-faults-' + a.tier)
-    if root.exists():
-        shutil.rmtree(root)
-    q = subprocess.run([sys.executable, '-I', '-B', str(R / 'tools/status-fixture.py'), '--root', str(root)],
-                       capture_output=True, timeout=600)
-    if q.returncode:
-        raise SystemExit('FAIL status-faults-fixture: ' + q.stderr.decode('utf-8', 'replace')[-300:])
-    repo = root / 'case'
-    index = repo / '.git/index'
-    warm = (root / 'warm.index').read_bytes()
+    far = padded(root)
+    for path in (root, far):
+        if path.exists():
+            shutil.rmtree(path)
+    repo, index, warm = fixture(root)
     env = dict(os.environ, GIT_OPTIONAL_LOCKS='0')
     image = os.memfd_create('den-' + a.tier)
     with open(den, 'rb') as source, os.fdopen(os.dup(image), 'wb') as copy:
         shutil.copyfileobj(source, copy)
     in_memory = '/proc/self/fd/%d' % image
     mine, ours, den_counts = least_faults([in_memory, 'status', '--porcelain'], repo, index, warm, env, (image,))
+    held_at = fixture(far)
+    shim, report = far / 'status-window.so', far / 'window'
+    subprocess.run(['cc', '-O2', '-Wall', '-Werror', '-shared', '-fPIC', str(R / 'tools/status-window.c'), '-o', str(shim),
+                    '-ldl'], check=True)
+    runs = [window([in_memory, 'status', '--porcelain'], *held_at, env, (image,), shim, report) for _ in range(3)]
     os.close(image)
     theirs_faults, theirs, git_counts = least_faults([git, 'status', '--porcelain'], repo, index, warm, env)
     # Keep formatting and output outside both measurement loops. Do not sort
     # the observations or discard any on a bound failure.
     report_counts(name, 'den', den_counts)
     report_counts(name, 'git', git_counts)
+    held_name, seen = 'status-window-warm-' + a.tier, [run for run, _ in runs]
+    held_problems = judge_window(seen, [out for _, out in runs], theirs, HELD[a.tier])
+    for run in seen:
+        print('WINDOW %s %s' % (held_name, ' '.join('%s=%d' % pair for pair in run.items())), flush=True)
+    print(('FAIL ' if held_problems else 'PASS ') + held_name + ' ' + (
+        '; '.join(held_problems) or 'at most %d bytes held, bound %d' % (max(run['peak'] for run in seen), HELD[a.tier])),
+        flush=True)
     problems = []
     if ours != theirs:
         problems.append('den status exit %d differs from Git\'s %d, or its output does' % (ours[0], theirs[0]))
@@ -134,7 +207,8 @@ def main():
     print(('PASS ' if not problems else 'FAIL ') + name + ('' if not problems else ' ' + '; '.join(problems)),
           flush=True)
     shutil.rmtree(root)
-    if problems:
+    shutil.rmtree(far)
+    if problems or held_problems:
         raise SystemExit(1)
 
 
