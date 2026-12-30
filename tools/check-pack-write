@@ -22,6 +22,7 @@ for tier in native release; do
     # den#532: what lies in a pack is sent as it lies there.
     "$WOLF" build $flag --deny-warnings src/pack_copy_test.lu -o "target/$tier/pack-copy-test"
     tools/env python3 -I tools/pack-copy-test.py --tier "$tier"
+    tools/env python3 -I tools/push-work-test.py --wolf "$WOLF" --tier "$tier"
     "$WOLF" build $flag --deny-warnings probes/pack-write-client/main.lu -o "target/$tier/pack-write-client"
     "$WOLF" build $flag --deny-warnings probes/pack-client/main.lu -o "target/$tier/pack-client"
     tools/env python3 -I tools/pack-write-test.py --tier "$tier"

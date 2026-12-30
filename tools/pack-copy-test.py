@@ -32,8 +32,11 @@ One place of the pack broken, small, above 64 KiB and above 1 MiB:
                         sound loose copy: a sound pack arrives, the broken bytes
                         do not; without: nothing is sent and no ref moves
   pack-copy-lie         an index that gives an object another's entry, with its
-                        true CRC: Git sends it and is refused, and so is den; no
-                        ref moves
+                        true CRC, with a sound loose copy and without: Git sends
+                        it and is refused, and so is den; no ref moves
+  pack-copy-type-*      a tree that calls another tree a file, packed and loose;
+                        nothing else names that tree, or a commit calls it one:
+                        den itself refuses, and sends nothing
 
 Run through tools/env with the pinned Git.
 """
@@ -515,18 +518,52 @@ class Rows:
             pack.add(name)
         pack.add(blobs[1], lie=blobs[0])
         problems, shown = [], {}
-        for tool in ('git', 'den'):
-            work, remote = self.place('lie-' + tool, commits[-1])
+        for tool, copies in (('git', blobs[1:]), ('den', blobs[1:]), ('git', []), ('den', [])):
+            work, remote = self.place('lie-%s-%d' % (tool, len(copies)), commits[-1])
             pack.write(work / '.git/objects/pack', 'a' * 40)
-            self.loose(work / '.git', objects, blobs[1:])
+            self.loose(work / '.git', objects, copies)
             code, said = self.push(tool, work, remote)
             entries, refs, _, fsck = self.received(remote)
-            shown[tool] = [code, said.strip().splitlines()[-1][-90:] if said.strip() else '']
+            shown['%s, %d sound copies' % (tool, len(copies))] = [code, said.strip().splitlines()[-1][-90:] if said.strip() else '']
             if not code or not said.strip():
                 problems.append('%s: exit %d and %r, not a named failure' % (tool, code, said))
             if entries or refs or fsck:
                 problems.append('%s: the remote changed: %r %r' % (tool, refs, fsck[:2]))
         self.verdict('lie', problems, shown)
+
+    def type(self):
+        """A tree that calls another tree a file: alone, and beside a commit that calls it a tree."""
+        for stored, beside in (('packed', False), ('loose', False), ('packed', True), ('loose', True)):
+            objects, blobs, trees, commits, _ = self.history(self.versions(2))
+            wrong = b'100644 f\0' + bytes.fromhex(trees[0])
+            tree = name_of('tree', wrong)
+            objects[tree] = ('tree', wrong)
+            text = objects[commits[1]][1].replace(trees[1].encode(), tree.encode())
+            names = [trees[0], blobs[0], tree]
+            if beside:
+                names.append(commits[0])
+            else:
+                text = text.replace(b'parent %s\n' % commits[0].encode(), b'')
+            tip = name_of('commit', text)
+            objects[tip] = ('commit', text)
+            names.append(tip)
+            row = 'type-%s-%s' % (stored, 'beside' if beside else 'alone')
+            work, remote = self.place(row, tip)
+            if stored == 'packed':
+                pack = Pack(objects)
+                for name in names:
+                    pack.add(name)
+                pack.write(work / '.git/objects/pack', 'a' * 40)
+            else:
+                self.loose(work / '.git', objects, names)
+            code, said = self.push('den', work, remote)
+            entries, refs, _, fsck = self.received(remote)
+            problems = []
+            if not code or '(push: invalid)' not in said:
+                problems.append('exit %d and %r, not a refusal of den\'s own' % (code, said))
+            if entries or refs or fsck:
+                problems.append('the remote changed: %d objects, %r, %r' % (len(entries), refs, fsck[:2]))
+            self.verdict(row, problems, dict(said=said.strip()[-80:]))
 
 
 def main():
@@ -543,6 +580,6 @@ def main():
     print('pack-copy: %d rows; zero skips' % rows.passed)
 
 
-GROUPS = ('forms', 'far', 'large', 'chains', 'two', 'left_out', 'gone', 'mixed', 'broken', 'lie')
+GROUPS = ('forms', 'far', 'large', 'chains', 'two', 'left_out', 'gone', 'mixed', 'broken', 'lie', 'type')
 if __name__ == '__main__':
     main()
