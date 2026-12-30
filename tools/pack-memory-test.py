@@ -19,9 +19,10 @@
                            cat-file -p and the pack writer's reader say is what
                            tests/loose-refusals.json recorded, from before the object
                            was read in windows
-  pack-memory-same-*       den pushes a repository, from loose objects and from a
-                           pack: the pack that arrives has the digest recorded in
-                           tests/pack-digests.json, and git fsck is clean
+  pack-memory-same-*       den pushes a repository: from loose objects, the pack that
+                           arrives has the digest recorded in
+                           tests/pack-digests.json; from one pack that Git made, it
+                           is that pack, byte for byte (den#532). git fsck is clean
   FIGURE lines             the peak memory, processor time and pack size of den and
                            of the pinned Git for the same push. No verdict.
 
@@ -301,10 +302,14 @@ class Test:
                     self.run(self.git, 'repack', '-adq', cwd=work)
                 row = name + '-' + source
                 den, git = self.push('den', work, name), self.push('git', work, name)
-                made[row] = [den['bytes'], den['digest']]
+                if source == 'loose':
+                    made[row], wanted = [den['bytes'], den['digest']], known.get(row)
+                else:
+                    pack, = (work / '.git/objects/pack').glob('*.pack')
+                    wanted = [pack.stat().st_size, hashlib.sha256(pack.read_bytes()).hexdigest()]
                 problems = ['%s: exit %d %s' % (tool, got['exit'], got['said']) for tool, got in (('den', den), ('git', git)) if got['exit']]
-                if not self.args.record and known.get(row) != made[row]:
-                    problems.append('a pack of %d bytes, %s; recorded: %s' % (den['bytes'], den['digest'][:16], known.get(row)))
+                if wanted != [den['bytes'], den['digest']] and not (self.args.record and source == 'loose'):
+                    problems.append('a pack of %d bytes, %s, not %s' % (den['bytes'], den['digest'][:16], wanted))
                 self.verdict('same-' + row, problems)
                 print('FIGURE %s | %s' % (row, ' | '.join('%s: peak=%.1f MiB cpu=%.2f s pack=%d' % (
                     tool, got['peak'] / MIB, got['cpu'], got['bytes']) for tool, got in (('den', den), ('git', git)))), flush=True)
