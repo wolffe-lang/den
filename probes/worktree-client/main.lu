@@ -103,8 +103,13 @@ fn exercise(root: str) -> int ! worktree.WorkErrors {
     add.all = true
     let staged = worktree.stage_paths(ctx, mut tx.value, [], add)?
     assert(staged.len == 3)
-    index.commit(mut tx)?
-    let tree = index.write_tree(repo, 1000000000)?
+    worktree.commit_index(ctx, mut tx)?
+    // As `write-tree` does: who writes the index looks at the files as young as
+    // it first. index.commit alone would doubt them all, and have them reread.
+    tx = index.begin(repo, 1000000000, 0)?
+    var work = object.PresenceWork { checks: 0, loose: 0, reads: 0, reserved: 0 }
+    let tree = index.write_tree_held(repo, mut tx, mut work)?.root
+    worktree.commit_index(ctx, mut tx)?
     let fixture_message = "fixture\n".bytes()
     let body = object.build_commit(
         tree,
@@ -131,7 +136,7 @@ fn exercise(root: str) -> int ! worktree.WorkErrors {
     let kept_paths = worktree.stage_paths(ctx, mut tx.value, [raw("a")], worktree.add_options())?
     assert(kept_paths.len == 0)
     assert(hex(tx.value.extensions[0].data) == hex(kept))
-    index.commit(mut tx)?
+    worktree.commit_index(ctx, mut tx)?
     // With the index's mtime in `a`'s own second, `a` is racily clean: the
     // oracle stages it again and invalidates TREE even for this same-inode
     // no-op add.
@@ -143,7 +148,7 @@ fn exercise(root: str) -> int ! worktree.WorkErrors {
     let noop_paths = worktree.stage_paths(ctx, mut tx.value, [raw("a")], worktree.add_options())?
     assert(noop_paths.len == 1)
     assert(hex(tx.value.extensions[0].data) == hex(expected_noop.extensions[0].data))
-    index.commit(mut tx)?
+    worktree.commit_index(ctx, mut tx)?
     fs.write_text("{root}/a", "changed\n")?
     fs.write_text("{root}/untracked", "new\n")?
     let dirty = worktree.scan(ctx)?
@@ -154,7 +159,7 @@ fn exercise(root: str) -> int ! worktree.WorkErrors {
         raw("a"),
     ], worktree.
         RestoreOptions { staged: false, worktree: true, source: "", overlay: false, words: [] })?
-    index.commit(mut tx)?
+    worktree.commit_index(ctx, mut tx)?
     assert(fs.read_text("{root}/a")? == "first\n")
     let source_restore_before = repository.read_bytes("{repo.gitdir}/index", 1000000000)?
     fs.write_text("{root}/a", "second unstaged edit\n")?
@@ -180,7 +185,7 @@ fn exercise(root: str) -> int ! worktree.WorkErrors {
     fs.write_text("{root}/a", "first\n")?
     let plans = worktree.plan_moves(ctx, tx.value, [raw("dir/b")], raw("moved"), false, false)?
     worktree.move_paths(ctx, mut tx.value, plans)?
-    index.commit(mut tx)?
+    worktree.commit_index(ctx, mut tx)?
     assert(fs.read_text("{root}/moved")? == "second\n")
     assert(!fs.exists("{root}/dir/b"))
     tx = index.begin(repo, 1000000000, 0)?
@@ -194,7 +199,7 @@ fn exercise(root: str) -> int ! worktree.WorkErrors {
         words: [],
     })?
     assert(removed.len == 1)
-    index.commit(mut tx)?
+    worktree.commit_index(ctx, mut tx)?
     assert(fs.exists("{root}/a"))
     fs.write_text("{root}/.gitignore", "a\nlink\nuntracked\n!visible\nliteral\\*name\n")?
     assert(worktree.query_ignore(ctx, "a", false)?.ignored)
