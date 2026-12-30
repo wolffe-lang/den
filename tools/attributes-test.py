@@ -24,7 +24,9 @@ import runpy
 import shutil
 import subprocess
 
-fixture_argv = runpy.run_path(str(Path(__file__).with_name('fixture-git.py')))['fixture_argv']
+_fixture = runpy.run_path(str(Path(__file__).with_name('fixture-git.py')))
+fixture_argv = _fixture['fixture_argv']
+QUIET_RECEIVER = _fixture['QUIET_RECEIVER']
 
 ACCEPTED = {
     'pax-notes': ('notes/px/.gitattributes',
@@ -103,6 +105,7 @@ def main():
         run([git, 'add', '.'], origin)
         run([git, 'commit', '-qm', 'base'], origin)
         run([git, 'clone', '-q', '--bare', origin, remote], root)
+        run([git, *QUIET_RECEIVER], remote)
         run([git, 'clone', '-q', remote.as_uri(), work], root)
         run([git, 'config', 'gc.auto', '0'], work)
         if mode in ('pull-merge', 'pull-rebase'):

@@ -9,7 +9,9 @@ import runpy
 import shutil
 import subprocess
 
-fixture_argv = runpy.run_path(str(Path(__file__).with_name('fixture-git.py')))['fixture_argv']
+_fixture = runpy.run_path(str(Path(__file__).with_name('fixture-git.py')))
+fixture_argv = _fixture['fixture_argv']
+QUIET_RECEIVER = _fixture['QUIET_RECEIVER']
 
 PIN = 'c4848492938c4ebfffbefe1fbbaa68b9af90c86d1f6a20e76816c5ff37fcfa60'
 
@@ -97,6 +99,7 @@ def main():
         changed = payload(lines)
         remote = case / 'remote.git'
         run(git, ['clone', '-q', '--bare', seed, remote], root)
+        g(remote, *QUIET_RECEIVER)
         g(seed, 'remote', 'add', 'origin', remote.as_uri())
         commands = {
             'status': ['status', '--porcelain'], 'add': ['add', 'sample.dat'],

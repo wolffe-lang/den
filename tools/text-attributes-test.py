@@ -12,7 +12,9 @@ import runpy
 import shutil
 import subprocess
 
-fixture_argv = runpy.run_path(str(Path(__file__).with_name('fixture-git.py')))['fixture_argv']
+_fixture = runpy.run_path(str(Path(__file__).with_name('fixture-git.py')))
+fixture_argv = _fixture['fixture_argv']
+QUIET_RECEIVER = _fixture['QUIET_RECEIVER']
 
 
 def main():
@@ -214,6 +216,7 @@ def main():
             run(git, ['commit', '-qm', 'base'], origin)
             remote = case / 'remote.git'
             run(git, ['clone', '-q', '--bare', origin, remote], root)
+            run(git, QUIET_RECEIVER, remote)
             seed = case / 'seed'
             run(git, ['clone', '-q', remote.as_uri(), seed], root)
             (origin / 'a.txt').write_bytes(b'next\r\n' if crlf else b'next\n')
