@@ -196,7 +196,7 @@ fn refresh_status(ctx: Context, snapshot: Snapshot) -> () ! WorkErrors {
         if !entry_as_scanned(tx.value.entries[at], snapshot.index.entries[at]) { return }
         tx.value.entries[at] = copy fresh[k]
     }
-    index.commit(mut tx)?
+    commit_index(ctx, mut tx)?
 }
 
 /// Whether status may refresh prior: stage 0, neither assume-valid nor
@@ -327,7 +327,7 @@ fn add_command(ctx: Context, args: List[str], mut observer: observe.Observer) ->
         mut warnings,
         mut observer,
     )?
-    if !options.dry_run && changed.len > 0 { index.commit(mut tx)? }
+    if !options.dry_run && changed.len > 0 { commit_index(ctx, mut tx)? }
     if options.verbose || options.dry_run {
         for path in changed {
             print("{if path_present(ctx, path)? then "add" else "remove"} '{text(path)?}'")
@@ -382,7 +382,7 @@ fn remove_command(ctx: Context, args: List[str]) -> int ! WorkErrors {
     defer index.abort(mut tx)
     if any_slashed(paths) { paths = settled(tx.value, paths) }
     let removed = remove_checked(ctx, mut tx.value, paths, options)?
-    if !options.dry_run && removed.len > 0 { index.commit(mut tx)? }
+    if !options.dry_run && removed.len > 0 { commit_index(ctx, mut tx)? }
     if !options.quiet { for path in removed { print("rm '{text(path)?}'") } }
     0
 }
@@ -453,7 +453,7 @@ fn restore_command(ctx: Context, args: List[str], checkout: bool) -> int ! WorkE
     defer index.abort(mut tx)
     if any_slashed(paths) { paths = settled(tx.value, paths) }
     restore_checked(ctx, mut tx.value, paths, options)?
-    if options.staged || options.source == "" { index.commit(mut tx)? }
+    if options.staged || options.source == "" { commit_index(ctx, mut tx)? }
     0
 }
 
@@ -496,7 +496,10 @@ fn move_command(ctx: Context, args: List[str]) -> int ! WorkErrors {
     var tx = index.begin(ctx.repo, 1000000000, index_version(ctx)?)?
     defer index.abort(mut tx)
     let plans = moves_checked(ctx, tx.value, sources, destination, force, skip)?
-    if !dry_run && plans.len > 0 { move_paths(ctx, mut tx.value, plans)?; index.commit(mut tx)? }
+    if !dry_run && plans.len > 0 {
+        move_paths(ctx, mut tx.value, plans)?
+        commit_index(ctx, mut tx)?
+    }
     if verbose || dry_run {
         for plan in plans { print("Renaming {text(plan.source)?} to {text(plan.destination)?}") }
     }

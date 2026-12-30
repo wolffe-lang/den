@@ -21,6 +21,13 @@ def client(*argv,**kwargs):return run([C,*map(str,argv)],**kwargs)
 def fresh(name):
  p=base/name;p.mkdir();git(p,'init','-q');return p
 
+# The client writes an index without a look at the files. An entry as young as its index then loses its cached size
+# (den#556, the rows named young below), so everywhere else the files are older than their index.
+def aged(*repos):
+ for repo in repos:
+  for p in repo.rglob('*'):
+   if '.git' not in p.relative_to(repo).parts:os.utime(p,(1600000000,1600000000),follow_symlinks=False)
+
 def compare_indexes(a,b):
  x,y=(a/'.git/index').read_bytes(),(b/'.git/index').read_bytes()
  xx,yy,n=P['canonical_pair'](x,y,P['proof'](a,x),P['proof'](b,y))
@@ -37,7 +44,7 @@ for version in (2,3,4):
  repo=fresh(f'format-{version}')
  for name in ('a','a./file','a0/file','long-name-'+'x'*200,'space name'):
   p=repo/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(name.encode()+b'\n')
- (repo/'link').symlink_to('a');os.chmod(repo/'a',0o755)
+ (repo/'link').symlink_to('a');os.chmod(repo/'a',0o755);aged(repo)
  git(repo,'-c',f'index.version={version}','add','.')
  git(repo,'add','-N','--','space name') # Existing path stays fully staged.
  git(repo,'write-tree')
@@ -73,6 +80,7 @@ for version in (2,3,4):
  for mode in ('100644','100755'):
   a=fresh(f'git-add-{version}-{mode}');b=fresh(f'den-add-{version}-{mode}')
   for repo in (a,b):(repo/'file').write_bytes(b'payload\n')
+  aged(a,b)
   option='--chmod=+x' if mode=='100755' else '--chmod=-x'
   git(a,'-c',f'index.version={version}','add',option,'file')
   client('add',b/'.git',version,b/'file','file',mode)
@@ -104,6 +112,7 @@ for version in (2,3,4):
  a=fresh(f'git-ita-{version}');b=fresh(f'den-ita-{version}')
  for repo in (a,b):
   (repo/'d').mkdir();(repo/'d/pending').write_bytes(b'not staged\n')
+ aged(a,b)
  git(a,'-c',f'index.version={version}','add','-N','d/pending')
  client('add',b/'.git',version,b/'d/pending','d/pending','100644',8192)
  assert (a/'.git/index').read_bytes()==(b/'.git/index').read_bytes()
@@ -112,6 +121,7 @@ for version in (2,3,4):
  proof_rows+=compare_indexes(a,b)
  # A nonempty root plus an ITA-only child must not publish extra loose objects.
  for repo in (a,b):(repo/'kept').write_bytes(b'kept\n')
+ aged(a,b)
  git(a,'add','kept')
  client('add',b/'.git',version,b/'kept','kept','100644')
  assert git(a,'write-tree')==client('write-tree',b/'.git')
@@ -122,12 +132,23 @@ for version in (2,3,4):
  a=fresh(f'git-fresh-mixed-{version}');b=fresh(f'den-fresh-mixed-{version}')
  for repo in (a,b):
   (repo/'d').mkdir();(repo/'d/pending').write_bytes(b'pending\n');(repo/'kept').write_bytes(b'kept\n')
+ aged(a,b)
  git(a,'-c',f'index.version={version}','add','-N','d/pending')
  git(a,'add','kept')
  client('add',b/'.git',version,b/'d/pending','d/pending','100644',8192)
  client('add',b/'.git',version,b/'kept','kept','100644')
  assert git(a,'write-tree')==client('write-tree',b/'.git')
  proof_rows+=compare_indexes(a,b)
+
+# Written by one who has not looked at the files: an entry as young as the index read says "read me", an older one stays.
+for version in (2,3,4):
+ repo=fresh(f'young-{version}')
+ for name in ('old','young'):(repo/name).write_bytes(name.encode()+b'\n')
+ os.utime(repo/'old',(1600000000,1600000000));os.utime(repo/'young',(1600000100,1600000100))
+ git(repo,'-c',f'index.version={version}','add','.');os.utime(repo/'.git/index',(1600000100,1600000100))
+ client('rewrite',repo/'.git',0)
+ sizes=[x.split()[1] for x in git(repo,'ls-files','--debug').decode().splitlines() if x.lstrip().startswith('size:')]
+ assert sizes==['4','0'],('young',version,sizes)
 
 # True held lock waits on our pipe; release affects only this owned process.
 repo=fresh('held-lock')

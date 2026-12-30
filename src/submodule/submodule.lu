@@ -210,7 +210,7 @@ fn checkout_detached(
     var tx = index.begin(sub.repo, 16777216, worktree.index_version(sub)?)?
     defer index.abort(mut tx)
     worktree.transition(sub, mut tx.value, tree, if whole || force then "hard" else "switch")?
-    index.commit(mut tx)?
+    worktree.commit_index(sub, mut tx)?
     let before = head_text(sub.repo)?
     let from = if current.detached || current.branch == "" {
         if current.commits.len == 1 then oid.hex(current.commits[0])? else "HEAD"

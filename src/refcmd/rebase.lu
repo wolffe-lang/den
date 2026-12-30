@@ -331,7 +331,7 @@ fn rebase_resume(ctx: worktree.Context, action: str) -> int ! commit.CommitError
         // Rebase abort/skip use hard restoration, unlike cherry-pick's reset --merge.
         let target_files = worktree.flatten_tree(ctx.repo, target)?
         rebase_reset(ctx, mut tx.value, target_files)?
-        index.commit(mut tx)?
+        worktree.commit_index(ctx, mut tx)?
         if action == "--abort" {
             // The rebase's own record of the original HEAD, durable already.
             refs.set_head_secured(
@@ -850,7 +850,7 @@ fn rebase_command_with(args: List[str], reflog: str, quiet: bool) -> int ! commi
     // Refuse before anything moves, as a cherry-pick does.
     if !worktree.staged_shown(ctx, tx.value, onto_files)? {
         index.drop_tree(mut tx.value)
-        index.commit(mut tx)?
+        worktree.commit_index(ctx, mut tx)?
         eprint(
             "error: the index holds staged changes that its cache tree hid; rebase would have committed or overwritten them.\nhint: The cache tree was wrong and den has dropped it, so status now lists those changes.\nhint: Commit or stash them, then run the rebase again.",
         )
@@ -864,7 +864,7 @@ fn rebase_command_with(args: List[str], reflog: str, quiet: bool) -> int ! commi
         Unsupported(feature) => { return Unsupported(feature) },
         _ => { return Failure("could not detach HEAD: {e}") },
     }
-    index.commit(mut tx)?
+    worktree.commit_index(ctx, mut tx)?
     merge_orig(ctx, head.commits) else |e| match e {
         Fatal(text) => { eprint("error: {text}") },
         _ => { return Failure("ORIG_HEAD: {e}") },

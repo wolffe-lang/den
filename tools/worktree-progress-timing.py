@@ -54,12 +54,12 @@ def overlay(root):
     p.write_text(text + MARK)
     p = root / 'src/worktree/commands.lu'
     text = call(p.read_text(), r'let changed = stage_paths_(?:with_warnings|observed)', 'add-stage')
-    text = around(text, '    if !options.dry_run && changed.len > 0 { index.commit(mut tx)? }', 'add-index')
+    text = around(text, '    if !options.dry_run && changed.len > 0 { commit_index(ctx, mut tx)? }', 'add-index')
     p.write_text(text)
     p = root / 'src/stash/command.lu'
     text = replace(p.read_text(), 'use std.fs\n', 'use std.fs\nuse std.time\n')
     text = around(text, '    let scan = worktree.scan_index_with_warnings(ctx, refresh.value, false, mut warnings)?', 'stash-scan')
-    text = around(text, '    commit.refresh_index(mut refresh.value, scan.files)?\n    index.commit(mut refresh)?', 'stash-index')
+    text = around(text, '    commit.refresh_index(mut refresh.value, scan.files)?\n    worktree.commit_index(ctx, mut refresh)?', 'stash-index')
     text = call(text, r'let entry = construct_counted', 'stash-objects')
     text = before(text, '    publish(ctx, entry) else |e| match e {', 'stash-ref-begin')
     text = before(text, '    let tree = copy scan.head_entries', 'stash-ref-end')

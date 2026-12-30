@@ -141,7 +141,7 @@ fn revert_replay(
         replay_scanned(ctx, mut tx.value, mut unmerged, mut changed)?
     }
     if item.parents.len > 1 {
-        index.commit(mut tx)?
+        worktree.commit_index(ctx, mut tx)?
         eprint("error: commit {oid.hex(target)?} is a merge but no -m option was given.")
         return Fatal("revert failed")
     }
@@ -150,7 +150,7 @@ fn revert_replay(
         eprint(
             "error: your local changes would be overwritten by revert.\nhint: commit your changes or stash them to proceed.",
         )
-        index.commit(mut tx)?
+        worktree.commit_index(ctx, mut tx)?
         return Fatal("revert failed")
     }
     // The trees of HEAD, the reverted commit and its parent are compared and
@@ -176,7 +176,7 @@ fn revert_replay(
     // the commit.
     if pass.count == 0 && !worktree.staged_shown(ctx, tx.value, flat)? {
         index.drop_tree(mut tx.value)
-        index.commit(mut tx)?
+        worktree.commit_index(ctx, mut tx)?
         eprint(
             "error: the index holds staged changes that its cache tree hid; revert would have committed or overwritten them.\nhint: The cache tree was wrong and den has dropped it, so status now lists those changes.\nhint: Commit or stash them, then run the revert again.",
         )
@@ -207,7 +207,7 @@ fn revert_replay(
         if flat.len == 0 && plan.files.len > 0 { flat = flat_files(plan.files) }
         worktree.merge_check_supplied(ctx, tx.value, flat, supplied) else |e| match e {
             Failure(text) => {
-                index.commit(mut tx)?
+                worktree.commit_index(ctx, mut tx)?
                 eprint("error: {text}")
                 return Fatal("revert failed")
             },
@@ -248,7 +248,7 @@ fn revert_replay(
         worktree.replay_transition(ctx, mut tx.value, flat, mut pass, assembled.record)?
     }
     conflict_index(mut tx.value, plan.stages)?
-    index.commit(mut tx)?
+    worktree.commit_index(ctx, mut tx)?
     if plan.stages.len == 0 && (pass.count > 0 || pass.recorded) {
         pass.held = index.held_after(mut tx)?
         pass.has_installed = pass.held.present

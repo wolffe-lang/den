@@ -197,7 +197,7 @@ fn empty_submodule(sub: worktree.Context, full: str) -> () ! worktree.WorkErrors
     var tx = index.begin(sub.repo, 16777216, worktree.index_version(sub)?)?
     defer index.abort(mut tx)
     worktree.transition(sub, mut tx.value, List[worktree.FlatEntry](), "hard")?
-    index.commit(mut tx)?
+    worktree.commit_index(sub, mut tx)?
     let before = config_text(sub.repo)?
     var after = ""
     for line in before.split("\n") {

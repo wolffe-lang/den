@@ -167,6 +167,40 @@ fn hash_file(
     }
 }
 
+/// Whether the file at full, which an lstat just told as record, holds the blob
+/// id. It is opened once and not looked at again: a file that changes while it
+/// is read gives another id, or has a later time by which it is found.
+fn holds_blob(full: str, record: List[int], id: oid.Oid) -> bool ! WorkErrors {
+    if record[0] == 3 {
+        return oid.equal(object.identify("blob", fs.read_link(full)?)?, id)
+    }
+    if record[0] != 0 || record[1] < 0 { return false }
+    var file = fs.File { fd: fs_open_mode(full, 21)? }
+    defer fs.close(take file) else |_| {}
+    var digest = hash.new1(), total = 0
+    hash.update1(mut digest, "blob {record[1]}\0".bytes())
+    while total <= record[1] {
+        // One byte more than there should be: a read that falls short of it has
+        // met the end, and needs no other to say so.
+        let left = record[1] - total + 1
+        let want = if left > 65536 then 65536 else left
+        var got = 0
+        region chunk {
+            let part = fs_read_chunk(file.fd, want) else |e| match e {
+                eof => { break },
+                io => { return io },
+            }
+            got = part.len
+            hash.update1(mut digest, part)
+        }
+        total += got
+        if got < want && total == record[1] { break }
+    }
+    if total != record[1] { return false }
+    let found = oid.from_bytes("sha1", hash.final1(take digest)) else |_| { return invalid }
+    oid.equal(found, id)
+}
+
 /// A tracked path's worktree side, as a diff against the index needs it
 /// (den#101). present is false for a path that is absent or a directory now.
 /// clean: its lstat is stat-clean against the entry (status's rule: all ten
