@@ -1584,22 +1584,30 @@ pub fn session_contains(mut s: Session, name: str) -> bool ! PackErrors {
 /// session_contains for a SHA-1 digest already in its 20-byte index form.
 /// Other widths never match.
 pub fn session_contains_bytes(mut s: Session, raw: List[byte]) -> bool ! PackErrors {
-    if !s.loaded { return false }
+    let (i, _) = session_place(mut s, raw)?
+    i >= 0
+}
+
+// The first pack that has the name, in the session's order, and its slot in
+// that pack's index; (-1, -1) when none does.
+fn session_place(mut s: Session, raw: List[byte]) -> (int, int) ! PackErrors {
+    if !s.loaded { return (-1, -1) }
     for k in 0..s.order.len {
         let i = s.order[k]
         hold_index(mut s, i)?
-        if slot_named_cached(s.indexes[i], raw, mut s.windows)? >= 0 {
+        let slot = slot_named_cached(s.indexes[i], raw, mut s.windows)?
+        if slot >= 0 {
             var j = k
             while j > 0 {
                 s.order[j] = s.order[j - 1]
                 j -= 1
             }
             s.order[0] = i
-            return true
+            return (i, slot)
         }
     }
     if s.incomplete { return Unsupported("pack missing index") }
-    false
+    (-1, -1)
 }
 
 /// An unloaded session with no base cache: what a repository carries until

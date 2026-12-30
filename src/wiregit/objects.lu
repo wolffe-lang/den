@@ -315,40 +315,48 @@ pub fn write_plan_observed(
     // 1 Unsupported, 2 Pathspec, 3 Fatal, 4 Failure) and raised once the region
     // is freed.
     var error_payload = "", raised = 0
+    // What a pack holds is copied from it (den#532); the rest is made, in order.
+    var copier = pack.copy_begin(mut reader.packs, plan.names, mode)
+    defer pack.copy_end(mut copier)
     observe.event(mut observer, observe.compressing(), 0, plan_len(plan), 0)
-    for i in order {
-        region one {
-            let name = plan_name(plan, i)?
-            write_one(mut w, mut reader, name) else |e| match e {
-                invalid => { return invalid },
-                invalid_oid => { return invalid_oid },
-                unsupported_format => { return unsupported_format },
-                bad_header => { return bad_header },
-                bad_size => { return bad_size },
-                bad_oid => { return bad_oid },
-                truncated => { return truncated },
-                dictionary => { return dictionary },
-                checksum => { return checksum },
-                limit => { return limit },
-                trailing => { return trailing },
-                unsupported_level => { return unsupported_level },
-                not_found => { return not_found },
-                denied => { return denied },
-                io => { return io },
-                exists => { return exists },
-                unsupported => { return unsupported },
-                Unsupported(message) => {
-                    error_payload = copy message
-                    raised = 1
-                    break
-                },
-                ambiguous => { return ambiguous },
-                cross_device => { return cross_device },
+    while w.written < plan_len(plan) {
+        pack.copy_more(mut copier, mut w, reader.packs, mut observer)?
+        for i in order {
+            if !pack.copy_leaves(copier, i) { continue }
+            region one {
+                let name = plan_name(plan, i)?
+                write_one(mut w, mut reader, name) else |e| match e {
+                    invalid => { return invalid },
+                    invalid_oid => { return invalid_oid },
+                    unsupported_format => { return unsupported_format },
+                    bad_header => { return bad_header },
+                    bad_size => { return bad_size },
+                    bad_oid => { return bad_oid },
+                    truncated => { return truncated },
+                    dictionary => { return dictionary },
+                    checksum => { return checksum },
+                    limit => { return limit },
+                    trailing => { return trailing },
+                    unsupported_level => { return unsupported_level },
+                    not_found => { return not_found },
+                    denied => { return denied },
+                    io => { return io },
+                    exists => { return exists },
+                    unsupported => { return unsupported },
+                    Unsupported(message) => {
+                        error_payload = copy message
+                        raised = 1
+                        break
+                    },
+                    ambiguous => { return ambiguous },
+                    cross_device => { return cross_device },
+                }
             }
+            pack.copy_made(mut copier, i, w)
+            observe.event(mut observer, observe.compressing(), w.written, plan_len(plan), w.offset)
         }
-        observe.event(mut observer, observe.compressing(), w.written, plan_len(plan), w.offset)
+        if raised == 1 { return Unsupported(error_payload) }
     }
-    if raised == 1 { return Unsupported(error_payload) }
     observe.event(mut observer, observe.compressing(), w.written, plan_len(plan), w.offset)
     let (path, size) = pack.writer_finish(mut w)?
     finished = true

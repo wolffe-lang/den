@@ -1,0 +1,586 @@
+// Stored entries sent as they lie (den#532). An object that a loaded pack
+// holds goes into the pack being written as its entry's own bytes. They are
+// held against the CRC-32 that pack's index keeps for them and never inflated:
+// a wrong name in an index is for fsck, and for the receiver, to find. Only the
+// base of a delta is written anew: as a distance, or as a name. What cannot be
+// copied is left to the caller, who makes it from its content.
+use observe
+
+/// The planned objects' places. For each: its name (20 bytes), the pack it is
+/// copied from (-1: the caller makes it), where its entry starts and ends there
+/// and that entry's CRC, its delta base (another planned object, or -1), and
+/// once it is written (at, else -1) where, and how deep its chain is there.
+/// order lists the copied ones by pack, then offset; pack p's are those from
+/// first[p] to first[p + 1]. far and far_at are the current pack's entries of
+/// objects that are copied from another, by offset.
+pub struct Copier {
+    names: List[byte],
+    source: List[int],
+    from: List[int],
+    stop: List[int],
+    crc: List[int],
+    base: List[int],
+    at: List[int],
+    depth: List[int],
+    order: List[int],
+    first: List[int],
+    far: List[int],
+    far_at: List[int],
+    widened: bool,
+    files: List[int],
+    held: int,
+    waiting: List[int],
+    sums: List[int],
+    form: int,
+    begun: bool,
+}
+
+// As many packs stay open at once, as indexes do (held_index_cap).
+fn held_pack_cap() -> int { 64 }
+
+// Where a pack of the session keeps the object, or a place of -1.
+fn locate(
+    mut s: Session,
+    raw: List[byte],
+    mut place: int,
+    mut offset: int,
+    mut crc: int,
+) -> () ! PackErrors {
+    let (i, slot) = session_place(mut s, raw)?
+    if i < 0 { return }
+    entry_words(s.indexes[i], slot, mut s.windows, mut offset, mut crc)?
+    if offset >= 12 && offset < s.ends[i] { place = i }
+}
+
+// An entry's offset and CRC as its index has them.
+fn entry_words(
+    index: Index,
+    slot: int,
+    mut windows: IndexWindows,
+    mut offset: int,
+    mut crc: int,
+) -> () ! PackErrors {
+    if hot(windows) && index.fd >= 0 {
+        let word = batch_position(index, 24 * index.count + 4 * slot, mut windows)?
+        offset = be32(windows.pages, word)
+        if offset >= 2147483648 { offset = slot_pack_offset(index, slot)? }
+        let sum = batch_position(index, 20 * index.count + 4 * slot, mut windows)?
+        crc = be32(windows.pages, sum)
+        return
+    }
+    offset = slot_pack_offset(index, slot)?
+    crc = slot_crc(index, slot)?
+}
+
+/// The places of the planned objects (names: 40 digits each) in the session's
+/// packs, which are opened now and stay open, so that a repack beside this
+/// command takes nothing away. mode is the writer's.
+pub fn copy_begin(mut s: Session, names: List[byte], mode: str) -> Copier {
+    let count = names.len / 40
+    var c = Copier {
+        names: List[byte](),
+        source: List[int](),
+        from: List[int](),
+        stop: List[int](),
+        crc: List[int](),
+        base: List[int](),
+        at: List[int](),
+        depth: List[int](),
+        order: List[int](),
+        first: List[int](),
+        far: List[int](),
+        far_at: List[int](),
+        widened: false,
+        files: List[int](),
+        held: 0,
+        waiting: List[int](),
+        sums: List[int](),
+        form: if mode == "ofs" then 6 else if mode == "ref" then 7 else 0,
+        begun: false,
+    }
+    (mut c.names).reserve(20 * count)
+    (mut c.source).reserve(count)
+    (mut c.from).reserve(count)
+    (mut c.crc).reserve(count)
+    (mut c.at).reserve(count)
+    (mut c.depth).reserve(count)
+    for i in 0..count {
+        for k in 20 * i..20 * i + 20 {
+            let high = nibble(names[2 * k] as int), low = nibble(names[2 * k + 1] as int)
+            (mut c.names).push((high * 16 + low) as byte)
+        }
+        var place = -1, offset = 0, crc = 0
+        if s.loaded {
+            region one {
+                let raw = c.names[20 * i..20 * i + 20]
+                locate(mut s, raw, mut place, mut offset, mut crc) else |_| { place = -1 }
+            }
+        }
+        (mut c.source).push(place)
+        (mut c.from).push(offset)
+        (mut c.crc).push(crc)
+        (mut c.at).push(-1)
+        (mut c.depth).push(0)
+    }
+    by_source(mut c, s.paths.len)
+    if c.order.len == 0 { return c }
+    (mut c.stop).reserve(count)
+    (mut c.base).reserve(count)
+    for _ in 0..count {
+        (mut c.stop).push(0)
+        (mut c.base).push(-1)
+    }
+    c.sums = crc32_table()
+    four_tables(mut c.sums)
+    for p in 0..s.paths.len {
+        (mut c.files).push(-1)
+        if c.first[p] < c.first[p + 1] && c.held < held_pack_cap() {
+            c.files[p] = open_source(s, p)
+            if c.files[p] >= 0 { c.held += 1 }
+        }
+    }
+    c
+}
+
+// order and first, from source and from.
+fn by_source(mut c: Copier, packs: int) {
+    for _ in 0..packs + 1 { (mut c.first).push(0) }
+    for p in c.source { if p >= 0 { c.first[p + 1] += 1 } }
+    for p in 0..packs { c.first[p + 1] += c.first[p] }
+    region sorting {
+        var keys = List[int](), next = copy c.first
+        (mut keys).reserve(c.first[packs])
+        for i in 0..c.source.len { if c.source[i] >= 0 { (mut keys).push(i) } }
+        order_keys(mut keys, c.from)
+        (mut c.order).reserve(keys.len)
+        for _ in 0..keys.len { (mut c.order).push(0) }
+        for i in keys {
+            let p = c.source[i]
+            c.order[next[p]] = i
+            next[p] += 1
+        }
+    }
+}
+
+// keys put in the order of their values, equal ones as they were.
+fn order_keys(mut keys: List[int], values: List[int]) {
+    var top = 0, steps = 0
+    for k in keys { if values[k] > top { top = values[k] } }
+    let bits = if keys.len >= 65536 then 16 else 8
+    let buckets = 1 << bits
+    var other = copy keys, counts = List[int](), shift = 0, in_other = false
+    for _ in 0..buckets + 1 { (mut counts).push(0) }
+    while shift < 63 && top >> shift > 0 {
+        let moved = if in_other {
+            radix_pass(other, values, mut keys, shift, buckets, mut counts, mut steps)
+        } else {
+            radix_pass(keys, values, mut other, shift, buckets, mut counts, mut steps)
+        }
+        if moved { in_other = !in_other }
+        shift += bits
+    }
+    if in_other { for k in 0..keys.len { keys[k] = other[k] } }
+}
+
+// The pack file of index p, checked as every read checks it, or -1.
+fn open_source(s: Session, p: int) -> int {
+    var out = -1
+    region opening {
+        let fd = open_pack("{s.paths[p][0..s.paths[p].len - 4]}.pack") else |_| -1
+        if fd >= 0 {
+            let end = rebound(fd, s.indexes[p], s.ends[p]) else |_| -1
+            if end == s.ends[p] { out = fd } else { fs_close(fd) else |_| {} }
+        }
+    }
+    out
+}
+
+/// Close the packs copy_begin opened.
+pub fn copy_end(mut c: Copier) {
+    for p in 0..c.files.len {
+        if c.files[p] >= 0 { fs_close(c.files[p]) else |_| {} }
+        c.files[p] = -1
+    }
+    c.held = 0
+}
+
+/// Whether object i is still to be made by the caller.
+pub fn copy_leaves(c: Copier, i: int) -> bool { c.source[i] < 0 && c.at[i] < 0 }
+
+/// Object i was the last one added to w: deltas on it can now be copied.
+pub fn copy_made(mut c: Copier, i: int, w: Writer) {
+    c.at[i] = w.last
+    c.depth[i] = w.depth
+}
+
+/// Copy into w every entry that can be, a base always before the deltas on it.
+/// The first call goes through the packs in the order their entries lie. An
+/// entry whose base is still to be written waits for a later call, after the
+/// caller has made what copy_leaves names; when nothing is left to make, those
+/// that wait for each other are left to it too, so each round writes something.
+pub fn copy_more(
+    mut c: Copier,
+    mut w: Writer,
+    s: Session,
+    mut observer: observe.Observer,
+) -> () ! PackErrors {
+    if c.order.len == 0 { return }
+    if !c.begun {
+        c.begun = true
+        for p in 0..c.files.len {
+            if c.first[p] < c.first[p + 1] { copy_pack(mut c, mut w, s, p, mut observer)? }
+        }
+    }
+    var moved = true
+    while moved && c.waiting.len > 0 {
+        moved = false
+        var kept = 0
+        for k in 0..c.waiting.len {
+            let i = c.waiting[k]
+            let b = c.base[i], p = c.source[i]
+            if c.at[b] < 0 {
+                c.waiting[kept] = i
+                kept += 1
+                continue
+            }
+            moved = true
+            if c.depth[b] >= 50 {
+                c.source[i] = -1
+                continue
+            }
+            let fd = if c.files[p] >= 0 then c.files[p] else open_source(s, p)
+            defer { if fd >= 0 && c.files[p] != fd { fs_close(fd) else |_| {} } }
+            if fd < 0 { c.source[i] = -1 } else { copy_one(mut c, mut w, fd, i)? }
+            observe.event(mut observer, observe.compressing(), w.written, w.count, w.offset)
+        }
+        while c.waiting.len > kept { let _ = (mut c.waiting).pop() else 0 }
+    }
+    for i in 0..c.source.len { if copy_leaves(c, i) { return } }
+    for i in c.waiting { c.source[i] = -1 }
+    (mut c.waiting).clear()
+}
+
+// The entries of one pack, in the order they lie there: neighbours are read
+// together, up to 64 KiB, and written together.
+fn copy_pack(
+    mut c: Copier,
+    mut w: Writer,
+    s: Session,
+    p: int,
+    mut observer: observe.Observer,
+) -> () ! PackErrors {
+    let last = c.first[p + 1]
+    var k = c.first[p]
+    let fd = if c.files[p] >= 0 then c.files[p] else open_source(s, p)
+    defer { if fd >= 0 && c.files[p] != fd { fs_close(fd) else |_| {} } }
+    if fd < 0 || !entry_stops(mut c, s.indexes[p], p, s.ends[p]) {
+        for n in k..last { c.source[c.order[n]] = -1 }
+        return
+    }
+    (mut c.far).clear()
+    (mut c.far_at).clear()
+    c.widened = false
+    while k < last {
+        let i = c.order[k]
+        let start = c.from[i]
+        var until = c.stop[i], next = k + 1
+        if until - start > 65536 {
+            var verdict = 0
+            region head {
+                let bytes = range_bytes(fd, start, 64) else |_| { List[byte]() }
+                verdict = weigh(mut c, s, p, bytes, 0, bytes.len, i)
+            }
+            if verdict == 1 { copy_one(mut c, mut w, fd, i)? }
+            set_aside(mut c, i, verdict)
+        } else {
+            while next < last {
+                let j = c.order[next]
+                if c.from[j] - until > 4096 || c.stop[j] - start > 65536 { break }
+                until = c.stop[j]
+                next += 1
+            }
+            region run { copy_run(mut c, mut w, s, p, fd, k, next, until)? }
+        }
+        k = next
+        observe.event(mut observer, observe.compressing(), w.written, w.count, w.offset)
+    }
+}
+
+// What weigh found: the entry waits, or the caller makes the object.
+fn set_aside(mut c: Copier, i: int, verdict: int) {
+    if verdict == 0 { c.source[i] = -1 }
+    if verdict == 2 { (mut c.waiting).push(i) }
+}
+
+// The entries order[k..next], which lie before until and are read at once.
+// While each follows the one before it unchanged, the bytes read are written
+// as they are; out holds the output from the first one that does not.
+fn copy_run(
+    mut c: Copier,
+    mut w: Writer,
+    s: Session,
+    p: int,
+    fd: int,
+    k: int,
+    next: int,
+    until: int,
+) -> () ! PackErrors {
+    let start = c.from[c.order[k]]
+    let bytes = range_bytes(fd, start, until - start) else |_| { List[byte]() }
+    var out = List[byte](), mixed = false, lo = 0, hi = 0
+    for n in k..next {
+        let i = c.order[n]
+        let a = c.from[i] - start, b = c.stop[i] - start
+        if b > bytes.len {
+            c.source[i] = -1
+            continue
+        }
+        var verdict = weigh(mut c, s, p, bytes, a, b, i)
+        if verdict == 1 && crc_fours(c.sums, 0, bytes, a, b) != c.crc[i] { verdict = 0 }
+        set_aside(mut c, i, verdict)
+        if verdict != 1 { continue }
+        let at = w.offset + (if mixed then out.len else hi - lo)
+        let (head, stream) = moved_head(c, i, bytes, a, b, at)
+        if !mixed && head.len == 0 && (hi == lo || hi == a) {
+            if hi == lo { lo = a }
+            hi = b
+        } else {
+            if !mixed {
+                mixed = true
+                (mut out).reserve(until - start + 1024)
+                for x in lo..hi { (mut out).push(bytes[x]) }
+            }
+            for x in head { (mut out).push(x) }
+            for x in stream..b { (mut out).push(bytes[x]) }
+        }
+        written(mut c, mut w, i, at)
+    }
+    if mixed {
+        write_part(mut w, out)?
+    } else if hi - lo == bytes.len {
+        if hi > lo { write_part(mut w, bytes)? }
+    } else {
+        write_part(mut w, bytes[lo..hi])?
+    }
+}
+
+fn write_part(mut w: Writer, bytes: List[byte]) -> () ! PackErrors {
+    fs_write_chunk(w.fd, bytes) else |_| { return Unsupported("pack write failed") }
+    w.offset += bytes.len
+}
+
+fn written(mut c: Copier, mut w: Writer, i: int, at: int) {
+    let b = c.base[i]
+    c.at[i] = at
+    c.depth[i] = if b < 0 then 0 else c.depth[b] + 1
+    w.written += 1
+}
+
+// One entry of any length, its base written already. Its CRC is known only
+// after its last byte: a wrong one takes back what was written of it.
+fn copy_one(mut c: Copier, mut w: Writer, fd: int, i: int) -> () ! PackErrors {
+    let start = w.offset, length = c.stop[i] - c.from[i]
+    var crc = 0, pos = 0, whole = true
+    while pos < length {
+        region window {
+            let want = if length - pos > 1048576 then 1048576 else length - pos
+            let bytes = range_bytes(fd, c.from[i] + pos, want) else |_| { List[byte]() }
+            crc = crc_fours(c.sums, crc, bytes, 0, bytes.len)
+            if bytes.len == 0 || bytes.len == length && crc != c.crc[i] {
+                whole = false
+                break
+            }
+            if pos == 0 {
+                let (head, stream) = moved_head(c, i, bytes, 0, bytes.len, start)
+                if head.len > 0 { write_part(mut w, head)? }
+                write_part(mut w, bytes[stream..])?
+            } else {
+                write_part(mut w, bytes)?
+            }
+            pos += bytes.len
+        }
+    }
+    if whole && crc == c.crc[i] {
+        written(mut c, mut w, i, start)
+        return
+    }
+    c.source[i] = -1
+    if w.offset == start { return }
+    fs_truncate(w.fd, start) else |_| { return Unsupported("pack write failed") }
+    let _ = fs_seek(w.fd, start, 0) else |_| { return Unsupported("pack write failed") }
+    w.offset = start
+}
+
+// Where each entry of pack p ends: at the nearest offset after its own in the
+// whole index, or where the pack does. One pass over the offsets, and memory
+// only for the entries copied, however many the pack has.
+fn entry_stops(mut c: Copier, index: Index, p: int, end: int) -> bool {
+    let first = c.first[p], last = c.first[p + 1]
+    for k in first..last { c.stop[c.order[k]] = end }
+    var windows = index_windows(), slot = 0, good = true
+    while slot < index.count {
+        region part {
+            let count = if index.count - slot > 16384 then 16384 else index.count - slot
+            let bytes = index_span(index, 1032 + 24 * index.count + 4 * slot, 4 * count) else |_| {
+                List[byte]()
+            }
+            if bytes.len != 4 * count { good = false; break }
+            for n in 0..count {
+                var offset = be32(bytes, 4 * n)
+                if offset >= 2147483648 {
+                    offset = far_offset(index, slot + n, mut windows) else |_| -1
+                }
+                var lo = first, hi = last
+                while lo < hi {
+                    let mid = (lo + hi) / 2
+                    if c.from[c.order[mid]] < offset { lo = mid + 1 } else { hi = mid }
+                }
+                if lo > first {
+                    let i = c.order[lo - 1]
+                    if offset < c.stop[i] { c.stop[i] = offset }
+                }
+            }
+            slot += count
+        }
+    }
+    good
+}
+
+// An offset from the index's table of large ones, read through windows.
+fn far_offset(index: Index, slot: int, mut windows: IndexWindows) -> int ! PackErrors {
+    if index.fd < 0 { return slot_pack_offset(index, slot)? }
+    offset_in_file(index.fd, index.size, index.count, mut windows, slot)?
+}
+
+// An entry's header in bytes[a..b], the entry lying at offset in its pack:
+// its type, where its stream starts, and an offset delta's distance. A base's
+// name ends where the stream starts. Type 0 for what is not a sound header.
+fn stored_header(bytes: List[byte], a: int, b: int, offset: int) -> (int, int, int) {
+    let none = (0, 0, 0)
+    let (size, after) = entry_size(bytes, a) else |_| { return none }
+    if after >= b || size > object_limit() { return none }
+    let kind = bytes[a] as int >> 4 & 7
+    if kind >= 1 && kind <= 4 { return (kind, after, 0) }
+    if kind == 7 { return if b - after > 20 then (7, after + 20, 0) else none }
+    if kind != 6 { return none }
+    var x = bytes[after] as int, pos = after + 1
+    var distance = x & 127
+    while x >= 128 {
+        if pos >= b || distance >= offset / 128 { return none }
+        x = bytes[pos] as int
+        pos += 1
+        distance = (distance + 1) * 128 + (x & 127)
+    }
+    if pos >= b || distance <= 0 || distance > offset - 12 { return none }
+    (6, pos, distance)
+}
+
+// Whether the entry of object i in bytes[a..b] can be copied: 1 now, 2 once
+// its base (recorded here) is written, 0 not at all.
+fn weigh(
+    mut c: Copier,
+    s: Session,
+    p: int,
+    bytes: List[byte],
+    a: int,
+    b: int,
+    i: int,
+) -> int {
+    let (kind, stream, distance) = stored_header(bytes, a, b, c.from[i])
+    if kind == 0 { return 0 }
+    if kind <= 4 { return 1 }
+    if c.form == 0 { return 0 }
+    var offset = c.from[i] - distance
+    if kind == 7 {
+        let raw = bytes[stream - 20..stream]
+        var reads = 0
+        let slot = slot_named_work(s.indexes[p], raw, mut reads) else |_| -1
+        if slot < 0 { return 0 }
+        offset = slot_pack_offset(s.indexes[p], slot) else |_| -1
+    }
+    var base = entry_owner(c, p, offset)
+    if base < 0 && !c.widened && c.first[p + 1] - c.first[p] < c.order.len {
+        widen(mut c, s.indexes[p], p)
+        base = entry_owner(c, p, offset)
+    }
+    if base < 0 { return 0 }
+    c.base[i] = base
+    if c.at[base] < 0 { return 2 }
+    if c.depth[base] < 50 then 1 else 0
+}
+
+// The planned object whose entry in pack p starts at offset, or -1.
+fn entry_owner(c: Copier, p: int, offset: int) -> int {
+    var lo = c.first[p], hi = c.first[p + 1]
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if c.from[c.order[mid]] < offset { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < c.first[p + 1] && c.from[c.order[lo]] == offset { return c.order[lo] }
+    lo = 0
+    hi = c.far.len
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if c.far_at[mid] < offset { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < c.far.len && c.far_at[lo] == offset { c.far[lo] } else { -1 }
+}
+
+// A base that pack p's own copied entries do not include may still be planned,
+// and copied from another pack: find all such entries of p, once.
+fn widen(mut c: Copier, index: Index, p: int) {
+    c.widened = true
+    region wide {
+        var places = List[int](), offsets = List[int](), keys = List[int]()
+        for i in 0..c.source.len {
+            if c.source[i] == p { continue }
+            var reads = 0, offset = -1
+            region one {
+                let raw = c.names[20 * i..20 * i + 20]
+                let slot = slot_named_work(index, raw, mut reads) else |_| -1
+                if slot >= 0 { offset = slot_pack_offset(index, slot) else |_| -1 }
+            }
+            if offset >= 0 {
+                (mut keys).push(places.len)
+                (mut places).push(i)
+                (mut offsets).push(offset)
+            }
+        }
+        order_keys(mut keys, offsets)
+        for k in keys {
+            (mut c.far).push(places[k])
+            (mut c.far_at).push(offsets[k])
+        }
+    }
+}
+
+// What replaces the front of an entry that is written at a place in the new
+// pack, and where in bytes the rest starts: nothing, and the entry's own start,
+// when it can stay as it is.
+fn moved_head(
+    c: Copier,
+    i: int,
+    bytes: List[byte],
+    a: int,
+    b: int,
+    at: int,
+) -> (List[byte], int) {
+    var head = List[byte]()
+    let base = c.base[i]
+    if base < 0 { return (head, a) }
+    let (kind, stream, distance) = stored_header(bytes, a, b, c.from[i])
+    if kind == c.form && (kind == 7 || distance == at - c.at[base]) { return (head, a) }
+    var x = bytes[a] as int, pos = a + 1
+    (mut head).push((x & 143 | c.form << 4) as byte)
+    while x >= 128 {
+        x = bytes[pos] as int
+        (mut head).push(bytes[pos])
+        pos += 1
+    }
+    if c.form == 6 {
+        for y in offset_bytes(at - c.at[base]) { (mut head).push(y) }
+    } else {
+        for k in 20 * base..20 * base + 20 { (mut head).push(c.names[k]) }
+    }
+    (head, stream)
+}

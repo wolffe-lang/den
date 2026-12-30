@@ -53,6 +53,33 @@ pub fn crc32_update(table: List[int], crc: int, data: List[byte], end: int) -> i
     c ^ 4294967295
 }
 
+// crc32_table followed by the tables of a byte with one, two or three after
+// it, by feeding zero through the same recurrence: the four contributions are
+// independent, because each update is linear in the bits of its input.
+fn four_tables(mut table: List[int]) {
+    (mut table).reserve(1024)
+    for k in 0..768 {
+        let x = table[k]
+        let next = table[x & 255] ^ x >> 8
+        (mut table).push(next)
+    }
+}
+
+// CRC-32 continued over data[from..to] (start from 0), four bytes a step.
+fn crc_fours(table: List[int], crc: int, data: List[byte], from: int, to: int) -> int {
+    var c = crc ^ 4294967295, pos = from
+    while to - pos >= 4 {
+        let a = (c ^ data[pos] as int) & 255
+        let b = (c >> 8 ^ data[pos + 1] as int) & 255
+        let d = (c >> 16 ^ data[pos + 2] as int) & 255
+        let e = (c >> 24 ^ data[pos + 3] as int) & 255
+        c = table[768 + a] ^ table[512 + b] ^ table[256 + d] ^ table[e]
+        pos += 4
+    }
+    for j in pos..to { c = table[(c ^ data[j] as int) & 255] ^ c >> 8 }
+    c ^ 4294967295
+}
+
 /// Apply exact copy/insert instructions, inclusive output cap and owned result.
 /// No instruction may read outside its base or overflow the declared target.
 pub fn apply_delta(base: List[byte], src: List[byte], cap: int) -> List[byte] ! DeltaErrors {

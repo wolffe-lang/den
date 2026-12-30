@@ -271,7 +271,8 @@ pub fn encode_with(reuse: Reuse, bodies: List[Body], mode: str) -> (Encoded, int
 /// per-object cap (object_limit) kept. Deltas are tried against the
 /// previous 10 objects of the same type (depth 50, as encode does), whose
 /// bodies are the only ones held, in buffers the writer owns (a caller adds
-/// from inside its own region). finish appends the trailer.
+/// from inside its own region). finish appends the trailer. last and depth are
+/// the last added object's place and how deep its chain is.
 pub struct Writer {
     path: str,
     fd: int,
@@ -286,6 +287,8 @@ pub struct Writer {
     depths: List[int],
     filled: int,
     next: int,
+    last: int,
+    depth: int,
     tables: zlib.Tables,
 }
 
@@ -329,6 +332,8 @@ pub fn writer_begin(dir: str, count: int, mode: str) -> Writer ! PackErrors {
             depths: depths,
             filled: 0,
             next: 0,
+            last: 0,
+            depth: 0,
             tables: zlib.tables(),
         }
     }
@@ -499,6 +504,8 @@ fn write_entry(mut w: Writer, body: Body, name: str, indexed: bool) -> int ! Pac
     // the writer owns, each reserved for its object: grown a byte at a time, a
     // buffer leaves every smaller one behind until the writer ends.
     w.written += 1
+    w.last = start
+    w.depth = depth
     if large || w.mode == "none" { return crc }
     let k = w.next
     (mut w.data[k]).reset()
