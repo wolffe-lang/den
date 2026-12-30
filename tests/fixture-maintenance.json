@@ -185,6 +185,23 @@
     "status-refresh-test.py",
     "transition-obstruction-test.py"
   ],
+  "remote_census": {
+    "submodule-clone": ["submodule-test.py", "--tier", "native", "--family", "clone"],
+    "submodule-fetch": ["submodule-test.py", "--tier", "native", "--family", "fetch"],
+    "submodule-recurse": ["submodule-test.py", "--tier", "native", "--family", "recurse"],
+    "submodule-author-add": ["submodule-test.py", "--tier", "native", "--family", "author-add"],
+    "pull-scan": ["pull-scan-test.py", "--tier", "native", "--no-count"],
+    "fetch-damage": ["fetch-damage-test.py", "--tier", "native"],
+    "wire-policy": ["wire-policy-test.py", "--tier", "native"],
+    "local-path": ["local-path-test.py", "--tier", "native"],
+    "day-to-day-dates": ["day-to-day-test.py", "--tier", "native", "--family", "dates"],
+    "day-to-day-decorations": ["day-to-day-test.py", "--tier", "native", "--family", "decorations"],
+    "day-to-day-config": ["day-to-day-test.py", "--tier", "native", "--family", "config"],
+    "index-trailer": ["index-trailer-test.py", "--tier", "native"],
+    "index-damage": ["index-damage-test.py", "--tier", "native"],
+    "diff-refresh": ["diff-refresh-test.py", "--tier", "native"],
+    "diff-racy": ["diff-racy-test.py", "--tier", "native"]
+  },
   "settled_consumers": {
     "refs-cleanup-measure.py": "Copies the retained refs seed before observing switch and reset on independent copies.",
     "refs-tag-date-measure.py": "Copies the retained refs seed before producing a dated object and tag reflog.",
