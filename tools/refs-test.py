@@ -4,6 +4,7 @@ R = pathlib.Path(__file__).resolve().parent.parent
 ap = argparse.ArgumentParser(); ap.add_argument('--tier', default='native'); a = ap.parse_args()
 G = os.environ['DEN_GIT']; D = str(R / f'target/{a.tier}/den')
 O = runpy.run_path(str(R / 'tools/oracle.py'))
+git_argv = runpy.run_path(str(R / 'tools/fixture-git.py'))['git_argv']
 mode = a.tier + ('-packed' if os.environ.get('DEN_PACKED_FIXTURES') == '1' else '')
 pack_fixture = runpy.run_path(str(R / 'tools/packed-fixture.py'))['pack_fixture']
 base = R / f'target/refs-oracle-{mode}'
@@ -11,7 +12,7 @@ if base.exists(): shutil.rmtree(base)
 base.mkdir(parents=True)
 seed = base / 'seed'; seed.mkdir()
 def git(*args):
-    p = subprocess.run([G, *args], cwd=seed, capture_output=True)
+    p = subprocess.run(git_argv(G, *args), cwd=seed, capture_output=True)
     assert p.returncode == 0, (args, p.stdout, p.stderr)
     return p.stdout.decode().strip()
 git('init', '-q')
@@ -122,7 +123,7 @@ for case in cases:
     def restore():
         if repo.exists(): shutil.rmtree(repo)
         shutil.copytree(fixture, repo, symlinks=True)
-    restore(); expected = O['capture']([G, *case['args']], repo, index_proof=True)
+    restore(); expected = O['capture'](git_argv(G, *case['args']), repo, index_proof=True)
     restore(); actual = O['capture']([D, *case['args']], repo, index_proof=True)
     good = O['equivalent'](expected, actual, 'index-stat-proven')
     rows.append(dict(case=case, git=expected, den=actual, equal=good))
@@ -151,7 +152,7 @@ for i, (args, feature) in enumerate([
 ]):
     repo = base / f'unsupported-{i}'
     shutil.copytree(seed, repo)
-    expected = O['capture']([G, *args], repo)
+    expected = O['capture'](git_argv(G, *args), repo)
     shutil.rmtree(repo); shutil.copytree(seed, repo)
     before = O['snapshot'](repo); work = O['worktree_snapshot'](repo)
     actual = O['capture']([D, *args], repo)

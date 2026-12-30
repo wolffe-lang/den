@@ -26,9 +26,11 @@ by the extension of the index before it, with a new checksum.
 
 --make DIR leaves a repository with d1/b staged and hidden in DIR, and runs nothing.
 """
-import argparse, hashlib, json, os, pathlib, shutil, struct, subprocess, tempfile
+import argparse, hashlib, json, os, pathlib, runpy, shutil, struct, subprocess, tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+_FIXTURE = runpy.run_path(str(ROOT / "tools/fixture-git.py"))
+git_argv, fixture_argv = _FIXTURE["git_argv"], _FIXTURE["fixture_argv"]
 PATHS = ('d0/a', 'd0/b', 'd1/a', 'd1/b', 'd2/s2/f2', 'top')
 COMMANDS = {
     'pick': (['cherry-pick', 'side'], 'd0/a'),
@@ -79,7 +81,7 @@ def main():
         print('PASS' if ok else 'FAIL', name, detail, flush=True)
 
     def run(repo, *words):
-        return subprocess.run([git, *words], cwd=repo, capture_output=True, check=True, timeout=60).stdout
+        return subprocess.run(git_argv(git, *words), cwd=repo, capture_output=True, check=True, timeout=60).stdout
 
     def named(repo, name):
         found = subprocess.run([git, 'rev-parse', '-q', '--verify', name], cwd=repo, capture_output=True, timeout=60)
@@ -138,7 +140,7 @@ def main():
                     """What the tool did, each question asked by itself, and the tree HEAD names."""
                     repo = prepare(edited, True)
                     old = named(repo, 'HEAD')
-                    got = subprocess.run([tool, *words], cwd=repo, capture_output=True, timeout=60)
+                    got = subprocess.run(fixture_argv([tool, *words], git), cwd=repo, capture_output=True, timeout=60)
                     index = run(repo, 'ls-files', '-s', edited).decode().split()[1:3] == [BLOB, '0']
                     disk = (repo / edited).is_file() and (repo / edited).read_bytes() == EDIT
                     commit = named(repo, 'HEAD:' + edited) == BLOB
@@ -167,7 +169,7 @@ def main():
             return finish(prepare(edited, False), tool, words)
 
         def finish(repo, tool, words):
-            got = subprocess.run([tool, *words], cwd=repo, capture_output=True, timeout=60)
+            got = subprocess.run(fixture_argv([tool, *words], git), cwd=repo, capture_output=True, timeout=60)
             return dict(exit=got.returncode, stdout=got.stdout, stderr=got.stderr, head=named(repo, 'HEAD'),
                         tree=named(repo, 'HEAD^{tree}'), index=run(repo, 'ls-files', '-s'),
                         staged=run(repo, 'diff', '--cached', '--name-only'), lock=(repo / '.git/index.lock').exists(),

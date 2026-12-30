@@ -58,6 +58,7 @@ import argparse, json, os, pathlib, runpy, shutil, subprocess
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 O = runpy.run_path(str(ROOT / 'tools/oracle.py'))
+git_argv = runpy.run_path(str(ROOT / 'tools/fixture-git.py'))['git_argv']
 CASES = ['clean', 'touch-all', 'modified', 'mixed', 'touch-future']
 MODES = ['on', 'env-off', 'flag-off', 'locked']
 WRITES = ('touch-all', 'mixed', 'touch-future')
@@ -110,7 +111,7 @@ def main():
     (source / 'sub').mkdir(parents=True)
 
     def g(*args, cwd=source):
-        return subprocess.run([git, *args], cwd=cwd, check=True, capture_output=True).stdout
+        return subprocess.run(git_argv(git, *args), cwd=cwd, check=True, capture_output=True).stdout
 
     (source / 'a').write_bytes(b'aaaa\n')
     (source / 'b').write_bytes(b'bbbb\n')
