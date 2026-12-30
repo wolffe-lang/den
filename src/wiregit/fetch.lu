@@ -207,7 +207,7 @@ fn fetch_selected(
         var receiver = pack.receive_begin(repo.gitdir)?
         defer pack.receive_abort(mut receiver)
         receive_stream(mut stream, mut receiver, mut observer)?
-        var received = pack.pending_index(receiver, mut observer)?
+        var received = pack.pending_projected(receiver, project_received, mut observer)?
         transport.end_stream(mut p, take stream)?
         check_closure(repo, roots, received, receiver.fd, fresh, mut observer)?
         if fresh {

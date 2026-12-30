@@ -1,0 +1,63 @@
+// Only the fetch-side closure needs projections. The callback belongs to
+// wiregit so pack need not depend on the higher-level object parsers.
+use oid
+
+struct ReceivedGraph {
+    enabled: bool,
+    project: fn(str, List[byte]) -> List[byte],
+    start: List[int],
+    end: List[int],
+    edges: List[byte],
+}
+
+fn ignore_links(kind: str, data: List[byte]) -> List[byte] {
+    let _ = kind.len + data.len
+    List[byte]()
+}
+
+fn no_graph() -> ReceivedGraph {
+    ReceivedGraph {
+        enabled: false,
+        project: ignore_links,
+        start: List[int](),
+        end: List[int](),
+        edges: List[byte](),
+    }
+}
+
+// The order of delta resolution is not pack order. Store a separate span
+// per source slot and copy only scalar bytes out of the body's region.
+fn capture_links(mut graph: ReceivedGraph, slot: int, kind: str, data: List[byte]) {
+    let project = graph.project
+    let links = project(kind, data)
+    // Malformed or unrepresentable links are not an indexing error. Only
+    // when reached, reread that object to return its original diagnostic.
+    if links.len % 21 != 0 { return }
+    graph.start[slot] = graph.edges.len
+    for b in links { (mut graph.edges).push(b) }
+    graph.end[slot] = graph.edges.len
+}
+
+/// Number of projected links, or -1 for the ordinary checked read.
+pub fn pending_links(ix: Indexed, rank: int) -> int {
+    if !ix.table.graph.enabled || rank < 0 || rank >= ix.order.len { return -1 }
+    let slot = ix.order[rank]
+    let start = ix.table.graph.start[slot]
+    if start < 0 { return -1 }
+    (ix.table.graph.end[slot] - start) / 21
+}
+
+/// One edge in parser order: rank, expected type, and a name only when
+/// resolution must continue in the previous object store. Compare full IDs.
+pub fn pending_link(ix: Indexed, rank: int, number: int) -> (int, int, str) ! PackErrors {
+    if number < 0 || number >= pending_links(ix, rank) { return Unsupported("pack received link") }
+    let pos = ix.table.graph.start[ix.order[rank]] + 21 * number
+    let wanted = ix.table.graph.edges[pos] as int
+    let child = received_lookup(ix, ix.table.graph.edges, pos + 1)
+    if child >= 0 { return (child, wanted, "") }
+    let id = oid.from_bytes("sha1", ix.table.graph.edges[pos + 1..pos + 21]) else |_| {
+        return Unsupported("pack object identity")
+    }
+    let name = oid.hex(id) else |_| { return Unsupported("pack object identity") }
+    (child, wanted, name)
+}

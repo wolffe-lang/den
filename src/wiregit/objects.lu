@@ -836,7 +836,7 @@ fn check_closure(
                 if !seen[rank] {
                     seen[rank] = true
                     if kind != "blob" {
-                        let name = pack.received_rank_name(ix, rank)?
+                        let name = if fresh then "" else pack.received_rank_name(ix, rank)?
                         let link = packcmd.Link { name: name, kind: kind, place: "" }
                         follow(
                             mut reader,
@@ -953,6 +953,23 @@ fn kind_code(kind: str) -> int {
     }
 }
 
+// Use the same validators as the ordinary walk. A one-byte result cannot
+// be a typed link sequence: request a checked read if this object is reached.
+fn project_received(kind: str, data: List[byte]) -> List[byte] {
+    let body = object.Object { kind: copy kind, data: copy data }
+    let links = packcmd.links(body) else |_| { return [0 as byte] }
+    var raw = List[byte]()
+    (mut raw).reserve(21 * links.len)
+    for link in links {
+        let code = kind_code(link.kind)
+        if code == 0 { return [0 as byte] }
+        let id = oid.parse("sha1", link.name) else |_| { return [0 as byte] }
+        (mut raw).push(code as byte)
+        for b in id.bytes { (mut raw).push(b) }
+    }
+    raw
+}
+
 // Read one closure object, check its type, and queue its unseen links.
 fn follow(
     mut reader: object.Reader,
@@ -982,8 +999,25 @@ fn follow(
     }
     // An existing loose copy or older pack still has to answer through the
     // ordinary reader. A new clone has no prior objects to probe.
-    let body = if fd >= 0 &&
-        (fresh || !object.contains(mut reader, oid.parse("sha1", link.name)?)?) {
+    let pending_read = fd >= 0 &&
+        (fresh || !object.contains(mut reader, oid.parse("sha1", link.name)?)?)
+    let n = if pending_read then pack.pending_links(ix, rank) else -1
+    if n >= 0 {
+        for i in 0..n {
+            let (at, code, name) = pack.pending_link(ix, rank, i)?
+            if at < 0 {
+                let child = packcmd.Link { name: name, kind: kind_name(code), place: "" }
+                (mut outside).push(copy child)
+            } else {
+                if code != kind_code(pack.received_rank_kind(ix, at)) { return invalid }
+                if seen[at] { continue }
+                (mut ranks).push(at)
+                (mut expected).push(code)
+            }
+        }
+        return
+    }
+    let body = if pending_read {
         let pending = pack.pending_body(ix, fd, rank)?
         object.Object { kind: pending.kind, data: pending.data }
     } else {

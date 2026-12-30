@@ -78,6 +78,7 @@ struct Table {
     child_start: List[int],
     child_list: List[int],
     ref_order: List[int],
+    graph: ReceivedGraph,
 }
 
 /// An indexed received pack: its temporary, its trailer checksum, the idx
@@ -113,6 +114,7 @@ fn empty_table() -> Table {
         child_start: List[int](),
         child_list: List[int](),
         ref_order: List[int](),
+        graph: no_graph(),
     }
 }
 
@@ -145,6 +147,9 @@ fn name_body(mut t: Table, slot: int, kind: int, data: List[byte]) {
     hash.update1(mut digest, data)
     let sum = hash.final1(take digest)
     for i in 0..20 { t.names[slot * 20 + i] = sum[i] }
+    if t.graph.enabled && kind != 3 {
+        capture_links(mut t.graph, slot, kind_name(kind), data)
+    }
 }
 
 // Compare the 20-byte name at slot in names with key[0..20].
@@ -178,6 +183,27 @@ fn scan(fd: int, mut t: Table, mut observer: observe.Observer) -> List[byte] ! P
     if count > count_limit() {
         return Unsupported("limit: more than 400000 objects in one received pack")
     }
+    // Reserve only the slots for which the file has room even at the
+    // shortest possible entry (one header byte and eight zlib bytes).
+    let possible = (size - 32) / 9
+    let n = if count < possible then count else possible
+    (mut t.offsets).reserve(n)
+    (mut t.ends).reserve(n)
+    (mut t.headers).reserve(n)
+    (mut t.crcs).reserve(n)
+    (mut t.kinds).reserve(n)
+    (mut t.sizes).reserve(n)
+    (mut t.targets).reserve(n)
+    (mut t.bases).reserve(n)
+    (mut t.depths).reserve(n)
+    (mut t.types).reserve(n)
+    (mut t.done).reserve(n)
+    (mut t.refs).reserve(20 * n)
+    (mut t.names).reserve(20 * n)
+    if t.graph.enabled {
+        (mut t.graph.start).reserve(n)
+        (mut t.graph.end).reserve(n)
+    }
     let table = crc32_table()
     var digest = hash.new1()
     hash.update1(mut digest, head)
@@ -185,22 +211,44 @@ fn scan(fd: int, mut t: Table, mut observer: observe.Observer) -> List[byte] ! P
     var pos: int = 12
     var error_payload = "", failed = false
     observe.event(mut observer, observe.verifying(), 0, count, 0)
-    for slot in 0..count {
+    var slot = 0
+    while slot < count {
         if pos >= end { return Unsupported("pack truncated") }
-        region entry {
-            pos += scan_entry(fd, mut t, mut digest, table, slot, pos, end) else |e| match e {
-                Unsupported(message) => {
-                    error_payload = copy message
-                    failed = true
-                    0
-                },
-                not_found => { return not_found },
-                denied => { return denied },
-                io => { return io },
+        region page {
+            let first = pos
+            let bytes = range_bytes(fd, first, if end - first > 65536 then 65536 else end - first)?
+            // Start the next page at the next header, with room for the
+            // longest size and base. The last page may end mid-header.
+            while slot < count && pos < first + bytes.len {
+                if first + bytes.len < end && first + bytes.len - pos < 32 { break }
+                region entry {
+                    pos += scan_entry(
+                        fd,
+                        mut t,
+                        mut digest,
+                        table,
+                        slot,
+                        pos,
+                        end,
+                        bytes,
+                        pos - first,
+                    ) else |e| match e {
+                        Unsupported(message) => {
+                            error_payload = copy message
+                            failed = true
+                            0
+                        },
+                        not_found => { return not_found },
+                        denied => { return denied },
+                        io => { return io },
+                    }
+                }
+                if failed { break }
+                slot += 1
+                observe.event(mut observer, observe.verifying(), slot, count, pos)
             }
         }
         if failed { return Unsupported(error_payload) }
-        observe.event(mut observer, observe.verifying(), slot + 1, count, pos)
     }
     if pos != end { return Unsupported("pack trailing bytes") }
     let trailer = range_bytes(fd, end, 20)?
@@ -220,8 +268,11 @@ fn scan_entry(
     slot: int,
     pos: int,
     end: int,
+    page: List[byte],
+    first: int,
 ) -> int ! PackErrors {
-    let peek = range_bytes(fd, pos, if end - pos < 32 then end - pos else 32)?
+    let after_peek = if page.len - first < 32 then page.len else first + 32
+    let peek = page[first..after_peek]
     let (length, after) = object_header(peek)?
     var b = peek[0] as int, at = after
     let kind = b >> 4 & 7
@@ -256,9 +307,13 @@ fn scan_entry(
     // incompressible data stays well inside size + size / 16 + 64.
     let room = end - pos
     let guess = at + length + length / 16 + 64
-    var window = List[byte]()
-    (mut window).reserve(if guess < room then guess else room)
-    append_range(fd, mut window, pos, if guess < room then guess else room)?
+    let want = if guess < room then guess else room
+    let have = if want < page.len - first then want else page.len - first
+    var window = page[first..first + have]
+    if have < want {
+        (mut window).reserve(want)
+        append_range(fd, mut window, pos + have, want - have)?
+    }
     var consumed: int = -1
     var data = List[byte]()
     while consumed < 0 {
@@ -285,6 +340,10 @@ fn scan_entry(
     (mut t.sizes).push(length)
     (mut t.bases).push(base)
     (mut t.depths).push(0)
+    if t.graph.enabled {
+        (mut t.graph.start).push(-1)
+        (mut t.graph.end).push(-1)
+    }
     for _ in 0..20 { (mut t.names).push(0 as byte) }
     if kind < 5 {
         (mut t.targets).push(length)
@@ -643,13 +702,37 @@ fn close_receiver(mut r: Receiver) -> () ! PackErrors {
 /// Check the received bytes through the exclusive read/write handle. The
 /// caller keeps ownership until finish_pending; on error use receive_abort.
 pub fn pending_index(r: Receiver, mut observer: observe.Observer) -> Indexed ! PackErrors {
+    let graph = no_graph()
+    index_with_graph(r, take graph, mut observer)?
+}
+
+/// Index and project links while each verified object is in the scanner's
+/// or delta resolver's scratch region. No graph is returned on any failure.
+pub fn pending_projected(
+    r: Receiver,
+    project: fn(str, List[byte]) -> List[byte],
+    mut observer: observe.Observer,
+) -> Indexed ! PackErrors {
+    var graph = no_graph()
+    graph.enabled = true
+    graph.project = project
+    index_with_graph(r, take graph, mut observer)?
+}
+
+fn index_with_graph(
+    r: Receiver,
+    take graph: ReceivedGraph,
+    mut observer: observe.Observer,
+) -> Indexed ! PackErrors {
     if r.fd < 0 { return Unsupported("pack receiver closed") }
     fsync.descriptor(r.fd, "ordered") else |_| { return Unsupported("pack write failed") }
     let stamp = fs_fstat_record(r.fd) else |_| { return io }
     var t = empty_table()
+    t.graph = graph
     let sum = scan(r.fd, mut t, mut observer)?
     resolve(r.fd, mut t, mut observer)?
     var slots = List[int]()
+    (mut slots).reserve(t.kinds.len)
     for slot in 0..t.kinds.len { (mut slots).push(slot) }
     let order = order_by(t.names, slots)
     for i in 1..order.len {
@@ -693,16 +776,20 @@ pub fn received_count(ix: Indexed) -> int { ix.order.len }
 /// A named object's rank in an indexed pack's name order, or -1.
 pub fn received_rank(ix: Indexed, name: str) -> int ! PackErrors {
     let id = oid.parse("sha1", name) else |_| { return Unsupported("pack object identity") }
+    received_lookup(ix, id.bytes, 0)
+}
+
+fn received_lookup(ix: Indexed, raw: List[byte], start: int) -> int {
     var lo = 0, hi = ix.order.len
     while lo < hi {
         let mid = (lo + hi) / 2
-        if compare_name(ix.table.names, ix.order[mid], id.bytes, 0) < 0 {
+        if compare_name(ix.table.names, ix.order[mid], raw, start) < 0 {
             lo = mid + 1
         } else {
             hi = mid
         }
     }
-    if lo < ix.order.len && compare_name(ix.table.names, ix.order[lo], id.bytes, 0) == 0 {
+    if lo < ix.order.len && compare_name(ix.table.names, ix.order[lo], raw, start) == 0 {
         return lo
     }
     -1
