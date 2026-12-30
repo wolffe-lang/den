@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### A repository tidied by Git's own maintenance is read
+
+- Git may write a multi-pack-index when it tidies up by itself. den then refused
+  nearly every command there, and `cat-file` called a sound object corrupt
+  (den#559). It now passes over that file, and over bitmaps, and reads each pack by
+  its own index. A pack without one is refused by name.
+- `repack -d` removes such a file before the packs it names, so that a cut leaves
+  none that names a missing pack. `fsck` refuses a damaged one by name.
+
 ### add and commit do less
 
 - `add` read and compressed with every file of the work tree in memory, changed or
