@@ -27,42 +27,24 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def mark(dst):
+    """A copy of src/ in which every public reader of the store says what it returned.
+
+    Each reader gets another name, and a wrapper takes its own: what stands
+    inside it, how many ways it returns and in which words, is not looked at.
+    """
     tree = Path(shutil.copytree(ROOT / 'src', dst))
     store = tree / 'object/store.lu'
     text = store.read_text()
-
-    # Instrument read_object, read_loaded, read_cached right before returning `out`.
-    for fn_name in ('read_object', 'read_loaded', 'read_cached'):
-        sig = f'pub fn {fn_name}('
-        start = text.index(sig)
-        end = text.index('\n}\n', start)
-        body = text[start:end]
-        needle = '\n    out'
-        assert body.endswith(needle), (fn_name, body[-80:])
-        repl = '\n    eprint("TREEDIFF-OBJ kind={out.kind} bytes={out.data.len}")\n    out'
-        text = text[:start] + body[:-len(needle)] + repl + text[end:]
-
-    # Instrument read_with at both return paths.
-    sig = 'pub fn read_with('
-    start = text.index(sig)
-    end = text.index('\n}\n', start)
-    body = text[start:end]
-    pack_ret = '            return Object { kind: value.kind, data: copy value.data }'
-    assert pack_ret in body, 'read_with pack return not found'
-    body = body.replace(
-        pack_ret,
-        '            eprint("TREEDIFF-OBJ kind={value.kind} bytes={value.data.len}")\n' + pack_ret,
-        1,
-    )
-    loose_ret = '    decoded(input, id, max_output)?'
-    assert body.endswith(loose_ret), body[-120:]
-    body = (
-        body[:-len(loose_ret)]
-        + '    let _v = decoded(input, id, max_output)?\n'
-        + '    eprint("TREEDIFF-OBJ kind={_v.kind} bytes={_v.data.len}")\n'
-        + '    _v'
-    )
-    text = text[:start] + body + text[end:]
+    for name in ('read_object', 'read_with', 'read_loaded', 'read_cached'):
+        head = re.compile(r'(?m)^pub fn ' + name + r'\(([^{}()]*)\) -> Object ! StoreErrors \{$')
+        assert len(head.findall(text)) == 1, 'no single reader ' + name
+        given = [p.split(':')[0].strip() for p in head.search(text)[1].split(',') if p.strip()]
+        text = head.sub(lambda m: (
+            f'pub fn {name}({m[1]}) -> Object ! StoreErrors {{\n'
+            f'    let counted = {name}_uncounted({", ".join(given)})?\n'
+            '    eprint("TREEDIFF-OBJ kind={counted.kind} bytes={counted.data.len}")\n'
+            '    counted\n}\n\n'
+            f'fn {name}_uncounted({m[1]}) -> Object ! StoreErrors {{'), text)
     store.write_text(text)
     return tree
 
