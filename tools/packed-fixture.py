@@ -1,10 +1,12 @@
 """Pack fixture objects with the pinned executable, never a host Git."""
-import pathlib, subprocess
+import pathlib, runpy, subprocess
+
+git_argv = runpy.run_path(str(pathlib.Path(__file__).with_name('fixture-git.py')))['git_argv']
 
 def pack_fixture(git, repo):
     repo = pathlib.Path(repo)
     def run(*args, data=None):
-        p = subprocess.run([git, *args], cwd=repo, input=data, capture_output=True)
+        p = subprocess.run(git_argv(git, *args), cwd=repo, input=data, capture_output=True)
         assert p.returncode == 0, (args, p.stdout, p.stderr)
         return p.stdout
     # Repack normal reachable/reflog objects using the command the contract names.

@@ -1,13 +1,14 @@
 """Black-box repository builders. No git implementation source is read.
 A corpus manifest records object ids, NOT inode-dependent index bytes.
 """
-import json, os, pathlib, shutil, subprocess, sys
+import json, os, pathlib, runpy, shutil, subprocess, sys
 R=pathlib.Path(__file__).resolve().parent.parent
 G=os.environ['DEN_GIT']
+git_argv=runpy.run_path(str(R/'tools/fixture-git.py'))['git_argv']
 def git(repo,*args,data=None,date=0):
     e=os.environ.copy()
     e['GIT_AUTHOR_DATE']=e['GIT_COMMITTER_DATE']=f'{1700000000+date*60} +0000'
-    p=subprocess.run([G,*args],cwd=repo,input=data,capture_output=True,env=e)
+    p=subprocess.run(git_argv(G,*args),cwd=repo,input=data,capture_output=True,env=e)
     if p.returncode: raise RuntimeError((args,p.returncode,p.stderr))
     return p.stdout
 
