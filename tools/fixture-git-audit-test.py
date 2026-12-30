@@ -55,6 +55,26 @@ exec "$DEN_GIT" fetch origin
         parameters[-1]['scope'] = 'command'  # the receiver's own setting matters
         path.write_text(''.join(json.dumps(row) + '\n' for row in [receiver, *parameters]))
         assert audit['trace_receivers'](path) == [('/owned/remote.git', ['receive.autogc'])]
+        root = Path(scratch) / 'owned'
+        root.mkdir()
+        target = root / 'remote.git'
+        target.mkdir()
+        trace_receiver = dict(event='start', sid='opaque-receiver', argv=['git-receive-pack', "'remote.git'"])
+        path.write_text(json.dumps(trace_receiver) + '\n')
+        observed = []
+
+        def read_config(repo):
+            observed.append(repo)
+            return {'core.bare': 'true', **flags}
+
+        verify = audit['audit_receivers']
+        assert verify(path, root, root, read_config) == (1, 1, [])
+        assert observed == [target]
+        assert verify(path, root, root, lambda _: {'core.bare': 'false', **flags}) == (1, 0, ['not bare'])
+        assert verify(path, root, root, lambda _: {'core.bare': 'true', 'gc.auto': '0', 'maintenance.auto': 'false'}) == (1, 1, ['receive.autogc'])
+        path.write_text(json.dumps(dict(trace_receiver, argv=['git-receive-pack', str(Path(scratch))])) + '\n')
+        assert verify(path, root, root, read_config) == (1, 0, ['outside owned fixtures'])
+        assert observed == [target]
     flags = {'gc.auto': '0', 'maintenance.auto': 'false', 'receive.autogc': 'false'}
     assert not audit['receiver_problems'](flags)
     flags.pop('receive.autogc')
