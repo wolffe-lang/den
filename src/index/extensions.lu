@@ -36,6 +36,14 @@ pub fn holds_record(value: Index, record: List[byte]) -> bool {
         byte_compare(value.extensions[0].data, record) == 0
 }
 
+// Whether value has a TREE record of exactly these bytes, whatever else it has.
+fn has_record(value: Index, record: List[byte]) -> bool {
+    for extension in value.extensions {
+        if extension.signature == "TREE" { return byte_compare(extension.data, record) == 0 }
+    }
+    false
+}
+
 /// The trees value's TREE record names: every directory's path and id, and no
 /// bodies. A record only claims to describe the entries beside it, so this is
 /// for one that build_trees has given for these very entries in this command.

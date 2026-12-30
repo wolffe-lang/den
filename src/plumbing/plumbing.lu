@@ -5,6 +5,7 @@ use object
 use oid
 use repository
 use revision
+use worktree
 
 error Errors = {
     Fatal(str),
@@ -608,16 +609,31 @@ fn dispatch(args: List[str]) -> int ! Errors {
         "write-tree" => {
             if args.len != 1 { return Unsupported("write-tree options") }
             let repo = repository.discover(".")?
-            let written = index.write_tree_checked(repo, 16777216)?
+            var tx = index.begin(repo, 16777216, 0)?
+            defer index.abort(mut tx)
+            var work = object.PresenceWork { checks: 0, loose: 0, reads: 0, reserved: 0 }
+            let written = index.write_tree_held(repo, mut tx, mut work)?
             if written.missing != "" {
                 eprint(written.missing)
                 return Fatal("git-write-tree: error building trees")
+            }
+            if written.changed {
+                look_at_young(mut tx)
+                index.commit(mut tx)?
             }
             print(oid.hex(written.root)?)
             0
         },
         _ => { return Unsupported(args[0]) },
     }
+}
+
+// worktree.settle_young, where there is a work tree. Without one no file can
+// be looked at, and the entries keep their doubt.
+fn look_at_young(mut tx: index.Transaction) {
+    if tx.young.len == 0 { return }
+    let ctx = worktree.discover(".") else |_| { return }
+    worktree.settle_young(ctx, mut tx)
 }
 
 /// Thin process edge; no recoverable row escapes main and no subprocess exists.
