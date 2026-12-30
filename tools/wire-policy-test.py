@@ -22,6 +22,7 @@ def main():
     out = root / 'target/runs' / ('wire-policy-' + a.tier)
     out.mkdir(parents=True, exist_ok=True)
     git = os.environ['DEN_GIT']
+    subprocess.run([git, 'rev-parse', '--git-dir'], capture_output=True)
     assert hashlib.sha256(Path(git).read_bytes()).hexdigest() == 'c4848492938c4ebfffbefe1fbbaa68b9af90c86d1f6a20e76816c5ff37fcfa60'
     den = root / 'target' / a.tier / 'den'
     captures, rows = [], []
