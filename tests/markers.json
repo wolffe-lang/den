@@ -1,0 +1,688 @@
+{
+ "fsck-index-changed.py mark": {
+  "index/stream.lu": [
+   ["fsck_index", "if got == 0 && (env_get(\"DEN_TEST_INDEX_GROW\") else \"\") == \"yes\" {"],
+   ["fsck_index", "fs_write_chunk(1, \"index held\\n\".bytes()) else |_| { return io }"],
+   ["fsck_index", "let ack = fs_read_chunk(0, 1) else |_| { return io }"],
+   ["fsck_index", "if ack.len != 1 || ack[0] != 89 as byte { return io }"],
+   ["fsck_index", "}"]
+  ]
+ },
+ "fsck-index-work.py mark": {
+  "pack/index.lu": [
+   ["index_span", "if count == 4 * index.count && start == 1032 + 20 * index.count { eprint(\"ACCESS column {count}\") }"],
+   ["name_cmp_work", "eprint(\"ACCESS name\")"],
+   ["name_hex_work", "eprint(\"ACCESS name\")"],
+   ["slot_crc_work", "eprint(\"ACCESS crc\")"],
+   ["parse_index", "eprint(\"CHECK parse {path}\")"]
+  ],
+  "pack/read.lu": [
+   ["verify", "if (env_get(\"DEN_TEST_PACK_STOP\") else \"\") == \"yes\" {"],
+   ["verify", "fs_write_chunk(1, \"before checksum\\n\".bytes()) else |_| { return io }"],
+   ["verify", "let ack = fs_read_chunk(0, 1) else |_| { return io }"],
+   ["verify", "if ack.len != 1 || ack[0] != 89 as byte { return io }"],
+   ["verify", "}"],
+   ["unpack", "eprint(\"CHECK inflate {index.path} {offset}\")"],
+   ["unpack", "eprint(\"CHECK verified {index.path} {offset}\")"]
+  ],
+  "packcmd/fsck.lu": [
+   ["identity_diagnostic", "eprint(\"CHECK semantic {name}\")"]
+  ]
+ },
+ "fsck-pack-work.py mark": {
+  "pack/index.lu": [
+   ["parse_index", "eprint(\"CHECK parse {path}\")"]
+  ],
+  "pack/read.lu": [
+   ["verify", "if (env_get(\"DEN_TEST_PACK_STOP\") else \"\") == \"yes\" {"],
+   ["verify", "fs_write_chunk(1, \"before checksum\\n\".bytes()) else |_| { return io }"],
+   ["verify", "let ack = fs_read_chunk(0, 1) else |_| { return io }"],
+   ["verify", "if ack.len != 1 || ack[0] != 89 as byte { return io }"],
+   ["verify", "}"],
+   ["unpack", "eprint(\"CHECK inflate {index.path} {offset}\")"],
+   ["unpack", "eprint(\"CHECK verified {index.path} {offset}\")"]
+  ],
+  "packcmd/fsck.lu": [
+   ["identity_diagnostic", "eprint(\"CHECK semantic {name}\")"]
+  ]
+ },
+ "index-build-tree-work-test.py mark": {
+  "index/trees.lu": [
+   ["push_tree_object", "eprint(\"BTREE body\")"],
+   ["push_tree_object", "(mut objects).push(TreeObject { path: copy path, id: copy id, data: data })"]
+  ],
+  "object/tree.lu": [
+   ["build_tree", "eprint(\"BTREE object_build_tree\")"]
+  ],
+  "worktree/replay.lu": [
+   ["replay_pass", "eprint(\"BTREE pass_begin\")"],
+   ["replay_pass", "eprint(\"BTREE pass_end\")"]
+  ]
+ },
+ "index-check-work-test.py mark": {
+  "index/extensions.lu": [
+   ["sibling_order", "var _ss: int = 0"],
+   ["sibling_order", "while i < mid && j < hi { _ss += 1;"],
+   ["sibling_order", "if _ss > 0 { eprint(\"CHECK-SORT {_ss}\") }"],
+   ["parse_cache_counted", "var _cn: int = 0"],
+   ["parse_cache_counted", "_cn += 1; (mut nodes).push(take node)"],
+   ["parse_cache_counted", "if _cn > 0 { eprint(\"CHECK-NODES {_cn}\") }"],
+   ["node_order", "var _ss: int = 0"],
+   ["node_order", "while i < mid && j < hi { _ss += 1;"],
+   ["node_order", "if _ss > 0 { eprint(\"CHECK-SORT {_ss}\") }"],
+   ["first_child_bound", "var _bs: int = 0"],
+   ["first_child_bound", "while lo < hi { _bs += 1;"],
+   ["first_child_bound", "if _bs > 0 { eprint(\"CHECK-SEARCH {_bs}\") }"],
+   ["check_index_inner", "eprint(\"CHECK-BYTES {region_bytes(tree_check)}\")"],
+   ["first_from", "var _bs: int = 0"],
+   ["first_from", "while lo < hi { _bs += 1;"],
+   ["first_from", "if _bs > 0 { eprint(\"CHECK-SEARCH {_bs}\") }"]
+  ]
+ },
+ "index-held-compare-work-test.py mark": {
+  "index/index.lu": [
+   ["parse_counted", "eprint(\"HCOMP parse\")"]
+  ],
+  "index/storage.lu": [
+   ["kept_or_parsed", "eprint(\"HCOMP enter\")"],
+   ["kept_or_parsed", "defer eprint(\"HCOMP exit\")"],
+   ["file_holds", "eprint(\"HCOMP enter\")"],
+   ["file_holds", "defer eprint(\"HCOMP exit\")"]
+  ],
+  "refcmd/pick.lu": [
+   ["pick_replay", "let hcomp = env_get(\"DEN_HCOMP_TEST\") else \"\""],
+   ["pick_replay", "if hcomp == \"replace\" { fs_rename(\"pending\", \"{ctx.repo.gitdir}/index\")? }"],
+   ["pick_replay", "if hcomp == \"remove\" { fs.remove(\"{ctx.repo.gitdir}/index\")? }"]
+  ],
+  "repository/repository.lu": [
+   ["read_bytes", "eprint(\"HCOMP read_bytes\")"]
+  ]
+ },
+ "index-hotloop-work-test.py mark": {
+  "index/extensions.lu": [
+   ["scan_cache_counted", "var _divs: int = 0"],
+   ["scan_cache_counted", "eprint(\"HOT-CACHE divs={_divs}\")"],
+   ["_in_child_c", "fn _in_child_c(mut calls: int, mut iters: int, path: List[byte], prefix_len: int, data: List[byte], cs: int, ce: int) -> bool {"],
+   ["_in_child_c", "calls += 1"],
+   ["_in_child_c", "let clen = ce - cs"],
+   ["_in_child_c", "let slash = prefix_len + clen"],
+   ["_in_child_c", "if slash >= path.len { return false }"],
+   ["_in_child_c", "if path[slash] != 47 as byte { return false }"],
+   ["_in_child_c", "if ce > data.len { return false }"],
+   ["_in_child_c", "var p = slash, q = ce"],
+   ["_in_child_c", "while q > cs { iters += 1;"],
+   ["_in_child_c", "p -= 1"],
+   ["_in_child_c", "q -= 1"],
+   ["_in_child_c", "if path[p] != data[q] { return false }"],
+   ["_in_child_c", "}"],
+   ["_in_child_c", "true"],
+   ["_in_child_c", "}"],
+   ["check_table_spans", "var _icc: int = 0, _ici: int = 0"],
+   ["check_table_spans", "if lo < p_hi && _in_child_c(mut _icc, mut _ici, value.entries[lo].path, plen, data, cs, ce) {"],
+   ["check_table_spans", "if cur < p_hi && _in_child_c(mut _icc, mut _ici, value.entries[cur].path, plen, data, cs, ce) {"],
+   ["check_table_spans", "if lo >= p_hi || !_in_child_c(mut _icc, mut _ici, value.entries[lo].path, plen, data, cs, ce) {"],
+   ["check_table_spans", "if !_in_child_c(mut _icc, mut _ici, value.entries[hi - 1].path, plen, data, cs, ce) { return invalid_index }"],
+   ["check_table_spans", "if hi < p_hi && _in_child_c(mut _icc, mut _ici, value.entries[hi].path, plen, data, cs, ce) {"],
+   ["check_table_spans", "eprint(\"HOT-SPAN calls={_icc} iters={_ici}\")"]
+  ],
+  "index/index.lu": [
+   ["check_version", "}"],
+   ["_pad_rem", "fn _pad_rem(mut c: int, x: int) -> int {"],
+   ["_pad_rem", "c += 1"],
+   ["_pad_rem", "x & 7"],
+   ["parse_counted", "var _padc: int = 0"],
+   ["parse_counted", "let rem = _pad_rem(mut _padc, pos - start)"],
+   ["parse_counted", "eprint(\"HOT-PAD checks={_padc}\")"]
+  ]
+ },
+ "index-parse-work-test.py mark": {
+  "index/extensions.lu": [
+   ["check_table_spans", "var _sscan: int = 0"],
+   ["check_table_spans", "_sscan += 1; if value.entries[i].flags & 0x3000 != 0 || value.entries[i].extended & 0x2000 != 0 {"],
+   ["check_table_spans", "_sscan += 1; if value.entries[i].flags & 0x3000 != 0 || value.entries[i].extended & 0x2000 != 0 {"],
+   ["check_table_spans", "_sscan += 1; if value.entries[i].flags & 0x3000 != 0 || value.entries[i].extended & 0x2000 != 0 {"],
+   ["check_table_spans", "eprint(\"SPAN-SCAN count={_sscan}\"); if kids0 == 0 { return }"]
+  ],
+  "index/index.lu": [
+   ["_count_be", "fn _count_be(mut c: int, data: List[byte], start: int, n: int) -> int {"],
+   ["_count_be", "c += 1"],
+   ["_count_be", "be(data, start, n)"],
+   ["_count_be", "}"],
+   ["validate_entries", "var _ve: int = 0"],
+   ["validate_entries", "for i in 0..entries.len { _ve += 1;"],
+   ["validate_entries", "eprint(\"VAL-ENTRIES count={_ve}\")"],
+   ["parse_counted", "var _be: int = 0, _ppush: int = 0"],
+   ["parse_counted", "eprint(\"PARSE-WORK be={_be} ppush={_ppush}\")"]
+  ]
+ },
+ "index-read-work-test.py mark_repository": {
+  "repository/repository.lu": [
+   ["read_bytes", "var _pushes: int = 0, _chunks: int = 0"],
+   ["read_bytes", "_chunks += 1"],
+   ["read_bytes", "for b in bytes { _pushes += 1; (mut out).push(b) }"],
+   ["read_bytes", "if path.ends_with(\"/index\") { eprint(\"READ-WORK pushes={_pushes} chunks={_chunks}\") }"]
+  ]
+ },
+ "index-trees-alloc-work-test.py mark": {
+  "worktree/replay.lu": [
+   ["replay_entries", "let before_live = live_region_bytes()"],
+   ["replay_entries", "let after_live = live_region_bytes()"],
+   ["replay_entries", "eprint(\"TALLOC delta={after_live - before_live}\")"]
+  ]
+ },
+ "index-work-test.py mark": {
+  "index/index.lu": [
+   ["serialize_counted", "eprint(\"INDEX-WORK {value.entries.len}\")"]
+  ]
+ },
+ "merge-postplan-work-test.py mark": {
+  "commit/summary.lu": [
+   ["change_rows", "eprint(\"MWORK rows {before.len} {after.len}\")"]
+  ],
+  "refcmd/merge.lu": [
+   ["tree_entry_compare", "eprint(\"MWORK cmp\")"]
+  ],
+  "refcmd/pick.lu": [
+   ["assembled_root", "eprint(\"MWORK assembled_root\")"]
+  ]
+ },
+ "mv-work-test.py mark": {
+  "index/index.lu": [
+   ["byte_compare", "eprint(\"MV-WORK\")"]
+  ],
+  "worktree/model.lu": [
+   ["compare", "eprint(\"MV-WORK\")"],
+   ["under", "eprint(\"MV-WORK\")"]
+  ]
+ },
+ "pack-one-shot.py mark": {
+  "one_shot.lu": [
+   ["-", "//! member: false"],
+   ["-", "// Built only beside the marked test copy of src/den.lu."],
+   ["-", "use std.fs"],
+   ["-", "use object"],
+   ["-", "use oid"],
+   ["-", "use pack"],
+   ["-", "use repository"],
+   ["batch", "fn batch(opened: bool) -> () ! object.StoreErrors {"],
+   ["batch", "let plain = repository.open(\".git\")?"],
+   ["batch", "var repo = if opened then object.opened(plain) else plain"],
+   ["batch", "defer object.release_opened(mut repo)"],
+   ["batch", "if opened && !repo.packs.loaded { return invalid }"],
+   ["batch", "let input = repository.read_bytes(\"names\", 10000)?"],
+   ["batch", "let names = str_from_utf8(input) else |_| { return invalid }"],
+   ["batch", "var output = fs.stdout()"],
+   ["batch", "for name in names.split(\"\\n\") {"],
+   ["batch", "if name == \"\" { continue }"],
+   ["batch", "eprint(\"read {name}\")"],
+   ["batch", "let id = oid.parse(\"sha1\", name)?"],
+   ["batch", "let value = object.read_object(repo, id, 1000000)?"],
+   ["batch", "fs.write_chunk(mut output, \"{name} {value.kind} {value.data.len}\\n\".bytes())?"],
+   ["batch", "fs.write_chunk(mut output, value.data)?"],
+   ["batch", "fs.write_chunk(mut output, \"\\n\".bytes())?"],
+   ["batch", "}"],
+   ["batch", "}"],
+   ["batch", "// One raw lookup per attempt, without the object store's error-path retry."],
+   ["attempt", "fn attempt(name: str, cap: int) {"],
+   ["attempt", "let value = pack.read_object(\".git\", name, cap) else |e| {"],
+   ["attempt", "print(\"error {e}\")"],
+   ["attempt", "return"],
+   ["attempt", "}"],
+   ["attempt", "print(\"{value.kind} {value.data.len}\")"],
+   ["attempt", "}"],
+   ["run", "fn run(args: List[str]) -> () ! object.StoreErrors {"],
+   ["run", "if args.len == 1 && args[0] == \"direct\" { return batch(false)? }"],
+   ["run", "if args.len == 1 && args[0] == \"opened\" { return batch(true)? }"],
+   ["run", "if args.len != 3 { return invalid }"],
+   ["run", "let cap = args[2].to_int() else |_| { return invalid }"],
+   ["run", "if args[0] == \"once\" { attempt(args[1], cap); return }"],
+   ["run", "if args[0] != \"repeat\" { return invalid }"],
+   ["run", "let before = fs.entries(\"/proc/self/fd\")?.len"],
+   ["run", "for _ in 0..32 { attempt(args[1], cap) }"],
+   ["run", "let after = fs.entries(\"/proc/self/fd\")?.len"],
+   ["run", "print(\"descriptors {before} {after}\")"],
+   ["run", "}"],
+   ["main", "fn main() -> int {"],
+   ["main", "run(env_args()) else |e| { eprint(\"{e}\"); return 1 }"],
+   ["main", "0"],
+   ["main", "}"]
+  ],
+  "pack/read.lu": [
+   ["read_object", "if (env_get(\"DEN_TEST_INDEX_PAUSE\") else \"\") == \"yes\" {"],
+   ["read_object", "fs_write_chunk(1, \"metadata\\n\".bytes()) else |_| { return io }"],
+   ["read_object", "let ack = fs_read_chunk(0, 1) else |_| { return io }"],
+   ["read_object", "if ack.len != 1 || ack[0] != 89 as byte { return io }"],
+   ["read_object", "}"]
+  ]
+ },
+ "pack-span-work.py mark": {
+  "den.lu": [
+   ["main", "\"repack\" => { region counted { return packcmd.run_observed(args, mut observer) } },"]
+  ],
+  "pack/install.lu": [
+   ["check_bytes", "eprint(\"WORK compare\")"]
+  ],
+  "pack/readback.lu": [
+   ["check_remaining", "eprint(\"WORK reparse\")"]
+  ],
+  "pack/spans.lu": [
+   ["span_crc", "if end - start >= 4096 { eprint(\"WORK scalar-crc\") }"],
+   ["span_pair_work", "let initial = live_region_bytes()"],
+   ["span_pair_work", "let growth = live_region_bytes() - initial"],
+   ["span_pair_work", "eprint(\"WORK growth {growth}\")"],
+   ["new_spans", "let before = live_region_bytes()"],
+   ["new_spans", "let owned = live_region_bytes() - before"],
+   ["new_spans", "eprint(\"WORK owned {owned}\")"]
+  ],
+  "zlib/deflate.lu": [
+   ["deflate_with", "eprint(\"WORK deflate\")"],
+   ["deflating", "eprint(\"WORK deflate\")"]
+  ],
+  "zlib/inflate.lu": [
+   ["inflate", "eprint(\"WORK loose\")"],
+   ["inflate_resume", "if st.phase == 0 { eprint(\"WORK inflate\") }"],
+   ["adler32", "if src.len >= 4096 { eprint(\"WORK scalar-adler\") }"]
+  ]
+ },
+ "progress-probe.py stage": {
+  "progress/progress.lu": [
+   ["render_operation_progress", "let now = state[6]"]
+  ]
+ },
+ "progress-retire-work.py mark": {
+  "fsync/fsync.lu": [
+   ["file", "if wanted(class) { fs.sync(mut f)?; eprint(\"META SYNC file\") }"],
+   ["descriptor", "if wanted(class) { fs_sync(fd)?; eprint(\"META SYNC descriptor\") }"],
+   ["dir", "if wanted(class) { fs.sync_dir(path)?; eprint(\"META SYNC dir\") }"]
+  ],
+  "pack/install.lu": [
+   ["check_bytes", "eprint(\"WORK MATCH {path}\")"]
+  ],
+  "pack/read.lu": [
+   ["read_window", "region sample { let n = bytes.len; eprint(\"WORK READ {n}\") }"],
+   ["verify", "eprint(\"WORK SCAN {size}\")"]
+  ],
+  "packcmd/housekeeping.lu": [
+   ["replacement_stamp", "eprint(\"WORK STAMP {stem}\")"],
+   ["finish_retirement", "let policy = fsync.mode()"],
+   ["finish_retirement", "eprint(\"META MODE {policy}\")"],
+   ["finish_retirement", "if fs.exists(\"{stem}.pack\") { fs.remove(\"{stem}.pack\")?; eprint(\"META UNLINK {old}.pack\"); fsync.dir(dir, \"ordered\")? }"],
+   ["finish_retirement", "if fs.exists(\"{stem}.idx\") { fs.remove(\"{stem}.idx\")?; eprint(\"META UNLINK {old}.idx\"); fsync.dir(dir, \"ordered\")? }"],
+   ["finish_retirement", "if fs.exists(\"{stem}.rev\") { fs.remove(\"{stem}.rev\")?; eprint(\"META UNLINK {old}.rev\"); fsync.dir(dir, \"ordered\")? }"],
+   ["finish_retirement", "eprint(\"WORK DROP {old}\")"],
+   ["finish_retirement", "eprint(\"META JOURNAL\")"]
+  ]
+ },
+ "replay-aligned-flat-work-test.py mark": {
+  "refcmd/merge.lu": [
+   ["flat_files", "eprint(\"AFLAT flat_files\")"]
+  ],
+  "worktree/replay.lu": [
+   ["replay_target", "eprint(\"AFLAT replay_target\")"]
+  ]
+ },
+ "replay-commit-diff-test.py mark": {
+  "commit/command.lu": [
+   ["flat_index", "eprint(\"CDIFF flat_index\")"]
+  ],
+  "commit/summary.lu": [
+   ["changes", "eprint(\"CDIFF changes {before.len} {after.len}\")"]
+  ]
+ },
+ "replay-commit-parse-test.py mark": {
+  "commit/command.lu": [
+   ["dispatch", "eprint(\"CPARSE commit_begin\")"],
+   ["dispatch", "if (env_get(\"DEN_CPARSE_TEST\") else \"\") == \"late\" {"],
+   ["dispatch", "fs_rename(\"pending\", \".git/index\")?"],
+   ["dispatch", "}"]
+  ],
+  "index/index.lu": [
+   ["parse_counted", "eprint(\"CPARSE parse\")"]
+  ]
+ },
+ "replay-commit-write-test.py mark": {
+  "commit/command.lu": [
+   ["dispatch", "eprint(\"CWRITE commit_begin\")"],
+   ["dispatch", "if (env_get(\"DEN_CWRITE_MISSING\") else \"\") != \"\" {"],
+   ["dispatch", "fs.remove(env_get(\"DEN_CWRITE_MISSING\") else \"\")?"],
+   ["dispatch", "}"]
+  ],
+  "index/extensions.lu": [
+   ["parse_cache_counted", "eprint(\"CWRITE parse_cache\")"]
+  ],
+  "index/index.lu": [
+   ["serialize_for_write", "eprint(\"CWRITE serialize\")"]
+  ]
+ },
+ "replay-conflict-work-test.py mark": {
+  "index/extensions.lu": [
+   ["parse_cache_counted", "eprint(\"CWORK parse_cache\")"],
+   ["invalidate_tree", "eprint(\"CWORK invalidate\")"]
+  ],
+  "refcmd/merge.lu": [
+   ["merge_command_with", "eprint(\"CWORK begin\")"],
+   ["merge_command_with", "eprint(\"CWORK end\")"]
+  ],
+  "refcmd/pick.lu": [
+   ["pick_replay", "eprint(\"CWORK begin\")"],
+   ["pick_replay", "eprint(\"CWORK end\")"]
+  ],
+  "refcmd/revert.lu": [
+   ["revert_replay", "eprint(\"CWORK begin\")"],
+   ["revert_replay", "eprint(\"CWORK end\")"]
+  ]
+ },
+ "replay-error-test.py mark": {
+  "refcmd/pick.lu": [
+   ["replay_scan", "if (env_get(\"DEN_FAIL_REPLAY\") else \"\") == \"scan\" {"],
+   ["replay_scan", "eprint(\"ATTEMPT scan\")"],
+   ["replay_scan", "return io"],
+   ["replay_scan", "}"],
+   ["index_root", "if (env_get(\"DEN_FAIL_REPLAY\") else \"\") == \"precommit\" {"],
+   ["index_root", "eprint(\"ATTEMPT precommit\")"],
+   ["index_root", "return io"],
+   ["index_root", "}"],
+   ["replay_plan_kept", "if (env_get(\"DEN_FAIL_REPLAY\") else \"\") == \"preflight\" {"],
+   ["replay_plan_kept", "let proof = \"preflight\""],
+   ["replay_plan_kept", "eprint(\"ATTEMPT preflight\")"],
+   ["replay_plan_kept", "return Unsupported(\"replay diagnostic {proof}\")"],
+   ["replay_plan_kept", "}"],
+   ["replay_plan_kept", "if (env_get(\"DEN_FAIL_REPLAY\") else \"\") == \"pick\" {"],
+   ["replay_plan_kept", "let proof = \"pick\""],
+   ["replay_plan_kept", "eprint(\"ATTEMPT pick\")"],
+   ["replay_plan_kept", "return Unsupported(\"replay diagnostic {proof}\")"],
+   ["replay_plan_kept", "}"]
+  ],
+  "refcmd/revert.lu": [
+   ["revert_plan", "if (env_get(\"DEN_FAIL_REPLAY\") else \"\") == \"revert\" {"],
+   ["revert_plan", "let proof = \"revert\""],
+   ["revert_plan", "eprint(\"ATTEMPT revert\")"],
+   ["revert_plan", "return Unsupported(\"replay diagnostic {proof}\")"],
+   ["revert_plan", "}"]
+  ]
+ },
+ "replay-incremental-trees-test.py mark": {
+  "index/extensions.lu": [
+   ["cached_trees", "eprint(\"ITREE cached_trees\")"]
+  ],
+  "object/raw.lu": [
+   ["identify", "if kind == \"tree\" { eprint(\"ITREE hash\") }"]
+  ],
+  "refcmd/pick.lu": [
+   ["assembled_root", "eprint(\"ITREE asm_begin\")"],
+   ["assembled_root", "eprint(\"ITREE asm_end\")"]
+  ]
+ },
+ "replay-phase-test.py mark": {
+  "object/raw.lu": [
+   ["identify", "if kind == \"blob\" && data.len == 0 { eprint(\"REPLAY-WORK empty\") }"]
+  ],
+  "refcmd/merge.lu": [
+   ["tree_objects", "eprint(\"REPLAY-WORK assembly\")"],
+   ["tree_objects", "if (env_get(\"DEN_REPLAY_TEST\") else \"\") == \"before\" { return io }"],
+   ["tree_objects", "if !stored[i] {"],
+   ["tree_objects", "let _ = object.write_missing(reader, \"tree\", tree.objects[i].data)?"],
+   ["tree_objects", "eprint(\"REPLAY-WORK wrote\")"],
+   ["tree_objects", "if (env_get(\"DEN_REPLAY_TEST\") else \"\") == \"after\" { return io }"],
+   ["tree_objects", "}"]
+  ],
+  "refcmd/pick.lu": [
+   ["replay_write", "if name == \"sequencer/head\" { eprint(\"REPLAY-WORK sequence\") }"],
+   ["replay_plan_kept", "eprint(\"REPLAY-WORK plan\")"],
+   ["pick_replay", "let intervention = env_get(\"DEN_REPLAY_TEST\") else \"\""],
+   ["pick_replay", "if intervention == \"replace\" { fs_rename(\"replacement\", \"{ctx.repo.gitdir}/index\")? }"],
+   ["pick_replay", "if intervention == \"remove\" { fs.remove(\"{ctx.repo.gitdir}/index\")? }"],
+   ["pick_replay", "eprint(\"REPLAY-WORK lock\")"]
+  ],
+  "refcmd/revert.lu": [
+   ["revert_replay", "if file.data.len == 0 { eprint(\"REPLAY-WORK supplied\") }"]
+  ]
+ },
+ "replay-root-read-work-test.py mark": {
+  "worktree/model.lu": [
+   ["tree_id", "eprint(\"RROOT tree_id\")"]
+  ],
+  "worktree/replay.lu": [
+   ["replay_entries", "eprint(\"RROOT enter\")"],
+   ["replay_entries", "defer eprint(\"RROOT exit\")"],
+   ["replay_commit_diff", "eprint(\"RROOT enter\")"],
+   ["replay_commit_diff", "defer eprint(\"RROOT exit\")"]
+  ]
+ },
+ "replay-transition-work-test.py mark": {
+  "worktree/mutate.lu": [
+   ["install", "eprint(\"RTRANS install\")"]
+  ],
+  "worktree/transition.lu": [
+   ["prepare_observed", "eprint(\"RTRANS prepare\")"],
+   ["prepare_observed", "eprint(\"RTRANS sort\")"]
+  ]
+ },
+ "replay-tree-secure-work-test.py mark": {
+  "object/store.lu": [
+   ["stored_secured_inside", "eprint(\"TSEC enter\")"],
+   ["stored_secured_inside", "defer eprint(\"TSEC exit\")"]
+  ],
+  "oid/oid.lu": [
+   ["hex", "eprint(\"TSEC hex\")"]
+  ]
+ },
+ "replay-trees-test.py mark": {
+  "commit/command.lu": [
+   ["dispatch", "if (env_get(\"DEN_TREES_TEST\") else \"\") == \"late-staged\" { fs_rename(\"pending\", \".git/index\")? }"]
+  ],
+  "index/trees.lu": [
+   ["update_trees_same_paths", "eprint(\"TREES-INC {oid.hex(oid.from_bytes(\"sha1\", root_id)?)?} {oid.hex(object.identify(\"blob\", cache)?)?}\")"],
+   ["build_trees_impl", "eprint(\"TREES {oid.hex(oid.from_bytes(\"sha1\", dirs[0].id)?)?} {oid.hex(object.identify(\"blob\", cache)?)?}\")"]
+  ],
+  "refcmd/pick.lu": [
+   ["pick_commit", "if (env_get(\"DEN_TREES_TEST\") else \"\") == \"late-unmerged\" { fs_rename(\"pending\", \".git/index\")? }"],
+   ["pick_commit", "if (env_get(\"DEN_TREES_TEST\") else \"\") == \"missing\" { fs.remove(env_get(\"DEN_TREES_PATH\") else \"\")? }"],
+   ["pick_replay", "if (env_get(\"DEN_TREES_TEST\") else \"\") == \"late-index\" { fs_rename(\"pending\", \".git/index\")? }"]
+  ],
+  "worktree/replay.lu": [
+   ["replay_pass", "eprint(\"TREES-PASS\")"]
+  ]
+ },
+ "replay-walk-test.py mark": {
+  "commit/command.lu": [
+   ["dispatch", "if (env_get(\"DEN_VISIT_TEST\") else \"\") == \"late-index\" {"],
+   ["dispatch", "fs_rename(\"pending\", \".git/index\")?"],
+   ["dispatch", "}"]
+  ],
+  "refcmd/pick.lu": [
+   ["pick_replay", "let late = env_get(\"DEN_VISIT_TEST\") else \"\""],
+   ["pick_replay", "if late == \"late-file\" { fs_rename(\"pending\", \"d0/a\")? }"],
+   ["pick_replay", "if late == \"late-directory\" {"],
+   ["pick_replay", "fs_rename(\"d0\", \"saved\")?"],
+   ["pick_replay", "fs_rename(\"pending\", \"d0\")?"],
+   ["pick_replay", "}"],
+   ["pick_replay", "if late == \"late-policy\" { fs_rename(\"pending\", \"d0/.gitattributes\")? }"],
+   ["pick_replay", "if late == \"late-info\" { fs_rename(\"pending\", \"{ctx.repo.gitdir}/info/attributes\")? }"]
+  ],
+  "worktree/scan.lu": [
+   ["walk_submodules_observed", "eprint(\"VISIT full\")"],
+   ["scan_index_held", "eprint(\"VISIT scan\")"],
+   ["refresh_positions", "eprint(\"VISIT indexed\")"],
+   ["scan_replay_commit_at", "eprint(\"VISIT commit\")"]
+  ]
+ },
+ "rm-work-test.py mark": {
+  "worktree/add.lu": [
+   ["path_present", "let _ = fs_lstat(work_seen(\"stat\", absolute(ctx, path)?)) else |e| match e {"],
+   ["named_record", "let info = fs_lstat(work_seen(\"stat\", absolute(ctx, path[0..i])?)) else |e| match e {"],
+   ["named_record", "fs_lstat(work_seen(\"stat\", absolute(ctx, unslashed(path))?)) else |e| match e {"]
+  ],
+  "worktree/attributes.lu": [
+   ["attributes_data", "let named = fs_lstat(work_seen(\"stat\", full)) else |e| match e {"],
+   ["attributes_fs_casefold", "let original = fs_lstat(work_seen(\"stat\", \"{ctx.root}/.git\")) else |_| { return false }"],
+   ["attributes_fs_casefold", "let alias = fs_lstat(work_seen(\"stat\", \"{ctx.root}/.GIT\")) else |_| { return false }"],
+   ["attributes_source", "let named = fs_lstat(work_seen(\"stat\", full)) else |e| match e {"]
+  ],
+  "worktree/check_ignore.lu": [
+   ["query_ignore_index", "let info = fs_lstat(work_seen(\"stat\", absolute(ctx, path)?)) else |e| match e {"]
+  ],
+  "worktree/model.lu": [
+   ["safe_parents", "let info = fs_lstat(work_seen(\"stat\", parent)) else |e| match e {"],
+   ["file_at", "/// Writes name, then gives path back."],
+   ["work_seen", "pub fn work_seen(name: str, path: str) -> str {"],
+   ["work_seen", "eprint(\"RM-WORK {name}\")"],
+   ["work_seen", "path"],
+   ["work_seen", "}"]
+  ],
+  "worktree/mutate.lu": [
+   ["remove_file", "let stat = fs_lstat(work_seen(\"stat\", full)) else |e| match e {"],
+   ["remove_checked", "let info = fs_lstat(work_seen(\"stat\", absolute(ctx, path)?)) else |e| match e {"],
+   ["remove_checked", "let _ = fs_lstat(work_seen(\"stat\", absolute(ctx, path)?)) else |e| match e {"],
+   ["remove_submodule_worktree", "let record = fs_lstat(work_seen(\"stat\", full)) else |e| match e {"],
+   ["install", "let existing = fs_lstat(work_seen(\"stat\", destination)) else |e| match e {"],
+   ["restore_clean", "let named = fs_lstat(work_seen(\"stat\", path)) else |_| { return false }"],
+   ["restore_checked", "let named = fs_lstat(work_seen(\"stat\", absolute(ctx, path)?)) else |e| match e {"],
+   ["check_places", "let info = fs_lstat(work_seen(\"stat\", full)) else |e| match e {"],
+   ["place_error", "let _ = fs_lstat(work_seen(\"stat\", absolute(ctx, path)?))?"],
+   ["file_above", "let info = fs_lstat(work_seen(\"stat\", absolute(ctx, path[0..i])?)) else |e| match e {"],
+   ["first_kept", "for entry in fs.entries(work_seen(\"list\", absolute(ctx, path)?))? {"],
+   ["first_kept", "let info = fs_lstat(work_seen(\"stat\", absolute(ctx, found[i])?))?"],
+   ["directory_there", "let info = fs_lstat(work_seen(\"stat\", absolute(ctx, path)?)) else |_| { return false }"],
+   ["source_look", "let there = fs_lstat(work_seen(\"stat\", absolute(ctx, target)?)) else |e| match e {"],
+   ["moves_checked", "let dest_info = fs_lstat(work_seen(\"stat\", absolute(ctx, bare)?)) else |e| match e {"],
+   ["still_there", "let _ = fs_lstat(work_seen(\"stat\", absolute(ctx, path)?)) else |e| match e {"]
+  ],
+  "worktree/replay.lu": [
+   ["replay_path", "let dir = fs_lstat(work_seen(\"stat\", parent))?"],
+   ["replay_path", "let info = fs_lstat(work_seen(\"stat\", absolute(ctx, entry.path)?))?"]
+  ],
+  "worktree/scan.lu": [
+   ["read_into", "let named = fs_lstat(work_seen(\"stat\", full))?"],
+   ["read_into", "if !stable(named, fs_lstat(work_seen(\"stat\", full))?) {"],
+   ["read_into", "var file = fs.File { fd: fs_open_mode(work_seen(\"open\", full), 21)? }"],
+   ["read_into", "if !stable(before, record) || !stable(record, fs_lstat(work_seen(\"stat\", full))?) {"],
+   ["hash_file", "let named = fs_lstat(work_seen(\"stat\", full))?"],
+   ["hash_file", "var file = fs.File { fd: fs_open_mode(work_seen(\"open\", full), 21)? }"],
+   ["hash_file", "if grew || total != before[1] || !stable(before, record) || !stable(record, fs_lstat(work_seen(\"stat\", full))?) {"],
+   ["parents_verified", "let info = fs_lstat(work_seen(\"stat\", absolute(ctx, prefix)?)) else |e| match e {"],
+   ["tracked_stat_counted", "let info = fs_lstat(work_seen(\"stat\", full)) else |e| match e {"],
+   ["index_time", "let record = fs_lstat(work_seen(\"stat\", \"{ctx.repo.gitdir}/index\")) else |_| { return [-1, -1] }"],
+   ["walk_submodules_observed", "let items = fs.entries(work_seen(\"list\", absolute(ctx, parent)?)) else |e| match e {"],
+   ["walk_submodules_observed", "let record = fs_lstat(work_seen(\"stat\", absolute(ctx, path)?)) else |e| match e {"],
+   ["refresh_stat", "fs_lstat(work_seen(\"stat\", path))?"]
+  ],
+  "worktree/transition.lu": [
+   ["transition_path", "let record = fs_lstat(work_seen(\"stat\", full))?"],
+   ["leading_way", "let info = fs_lstat(work_seen(\"stat\", absolute(ctx, prefix)?)) else |e| match e {"],
+   ["directory_way", "let info = fs_lstat(work_seen(\"stat\", absolute(ctx, path)?)) else |e| match e {"],
+   ["directory_way", "let record = fs_lstat(work_seen(\"stat\", absolute(ctx, child)?)) else |e| match e {"],
+   ["tracked_way", "let info = fs_lstat(work_seen(\"stat\", absolute(ctx, prefix)?)) else |e| match e {"],
+   ["is_directory", "let info = fs_lstat(work_seen(\"stat\", absolute(ctx, path)?)) else |e| match e {"],
+   ["remove_in_way", "let info = fs_lstat(work_seen(\"stat\", full)) else |e| match e {"],
+   ["remove_gitlink_directory", "let record = fs_lstat(work_seen(\"stat\", full)) else |e| match e {"],
+   ["remove_gitlink_directory", "if fs.entries(work_seen(\"list\", full))?.len == 0 {"]
+  ]
+ },
+ "stash-apply-work.py mark": {
+  "index/index.lu": [
+   ["parse_counted", "eprint(\"STASH-WORK parse\")"],
+   ["serialize_counted", "eprint(\"STASH-WORK serialize\")"]
+  ],
+  "stash/apply.lu": [
+   ["apply", "if (env_get(\"DEN_TEST_REPLACE_INODE\") else \"\") == \"yes\" {"],
+   ["apply", "fs_write_chunk(1, \"before transition\\n\".bytes())?"],
+   ["apply", "let ack = fs_read_chunk(0, 1) else |_| { return io }"],
+   ["apply", "if ack.len != 1 || ack[0] != 89 as byte { return io }"],
+   ["apply", "}"]
+  ],
+  "worktree/model.lu": [
+   ["index_at", "eprint(\"STASH-WORK search\")"],
+   ["flat_at", "eprint(\"STASH-WORK search\")"],
+   ["file_at", "eprint(\"STASH-WORK search\")"]
+  ],
+  "worktree/scan.lu": [
+   ["scan_index_held", "eprint(\"STASH-WORK scan\")"]
+  ],
+  "worktree/transition.lu": [
+   ["flat_from", "eprint(\"STASH-WORK follow\")"],
+   ["file_from", "eprint(\"STASH-WORK follow\")"],
+   ["prepare_into_observed", "if !failed {"],
+   ["prepare_into_observed", "let side = if dry then \"dry\" else \"real\""],
+   ["prepare_into_observed", "eprint(\"STASH-WORK held {side} {held[0].files.len} {held[0].head_entries.len} {held[0].index.entries.len}\")"],
+   ["prepare_into_observed", "}"],
+   ["prepare_observed", "if dry { eprint(\"STASH-WORK dry\") } else { eprint(\"STASH-WORK real\") }"],
+   ["prepare_observed", "defer eprint(\"STASH-WORK end\")"],
+   ["prepare_observed", "eprint(\"STASH-WORK rebuild\")"]
+  ]
+ },
+ "status-phase-retention-test.py mark": {
+  "den.lu": [
+   ["main", "region counting {"],
+   ["main", "}"]
+  ],
+  "worktree/commands.lu": [
+   ["status_command", "let probe_end = live_region_bytes()"],
+   ["status_command", "eprint(\"SCRATCH write {probe_end}\")"],
+   ["refresh_status", "let probe_before = live_region_bytes()"],
+   ["refresh_status", "var probe_buffer = List[byte]()"],
+   ["refresh_status", "(mut probe_buffer).reserve(2097152)"],
+   ["refresh_status", "(mut probe_buffer).push(42 as byte)"],
+   ["refresh_status", "let probe_during = live_region_bytes()"],
+   ["refresh_status", "let probe_size = probe_buffer.len"],
+   ["refresh_status", "eprint(\"SCRATCH refresh {probe_before} {probe_during} {probe_size}\")"]
+  ],
+  "worktree/scan.lu": [
+   ["head_flat", "let probe_before = live_region_bytes()"],
+   ["head_flat", "var probe_buffer = List[byte]()"],
+   ["head_flat", "(mut probe_buffer).reserve(2097152)"],
+   ["head_flat", "(mut probe_buffer).push(42 as byte)"],
+   ["head_flat", "let probe_during = live_region_bytes()"],
+   ["head_flat", "let probe_size = probe_buffer.len"],
+   ["head_flat", "eprint(\"SCRATCH tree {probe_before} {probe_during} {probe_size}\")"],
+   ["status_rows", "let probe_before = live_region_bytes()"],
+   ["status_rows", "var probe_buffer = List[byte]()"],
+   ["status_rows", "(mut probe_buffer).reserve(2097152)"],
+   ["status_rows", "(mut probe_buffer).push(42 as byte)"],
+   ["status_rows", "let probe_during = live_region_bytes()"],
+   ["status_rows", "let probe_size = probe_buffer.len"],
+   ["status_rows", "eprint(\"SCRATCH rows {probe_before} {probe_during} {probe_size}\")"]
+  ],
+  "worktree/status.lu": [
+   ["render_status", "let probe_before = live_region_bytes()"],
+   ["render_status", "var probe_buffer = List[byte]()"],
+   ["render_status", "(mut probe_buffer).reserve(2097152)"],
+   ["render_status", "(mut probe_buffer).push(42 as byte)"],
+   ["render_status", "let probe_during = live_region_bytes()"],
+   ["render_status", "let probe_size = probe_buffer.len"],
+   ["render_status", "eprint(\"SCRATCH render {probe_before} {probe_during} {probe_size}\")"]
+  ]
+ },
+ "tree-work-test.py mark": {
+  "object/store.lu": [
+   ["read_object", "eprint(\"TREE-WORK\")"],
+   ["read_with", "eprint(\"TREE-WORK\")"],
+   ["read_loaded", "eprint(\"TREE-WORK\")"],
+   ["read_cached", "eprint(\"TREE-WORK\")"]
+  ]
+ },
+ "treediff-work-test.py mark": {
+  "object/store.lu": [
+   ["read_object", "let counted = read_object_uncounted(repo, id, max_output)?"],
+   ["read_object", "eprint(\"TREEDIFF-OBJ kind={counted.kind} bytes={counted.data.len}\")"],
+   ["read_object", "counted"],
+   ["read_object", "}"],
+   ["read_object_uncounted", "fn read_object_uncounted(repo: repository.Repo, id: oid.Oid, max_output: int) -> Object ! StoreErrors {"],
+   ["read_with", "let counted = read_with_uncounted(mut r, id, max_output)?"],
+   ["read_with", "eprint(\"TREEDIFF-OBJ kind={counted.kind} bytes={counted.data.len}\")"],
+   ["read_with", "counted"],
+   ["read_with", "}"],
+   ["read_with_uncounted", "fn read_with_uncounted(mut r: Reader, id: oid.Oid, max_output: int) -> Object ! StoreErrors {"],
+   ["read_loaded", "let counted = read_loaded_uncounted(r, id, max_output)?"],
+   ["read_loaded", "eprint(\"TREEDIFF-OBJ kind={counted.kind} bytes={counted.data.len}\")"],
+   ["read_loaded", "counted"],
+   ["read_loaded", "}"],
+   ["read_loaded_uncounted", "fn read_loaded_uncounted(r: Reader, id: oid.Oid, max_output: int) -> Object ! StoreErrors {"],
+   ["read_cached", "let counted = read_cached_uncounted(mut r, id, max_output)?"],
+   ["read_cached", "eprint(\"TREEDIFF-OBJ kind={counted.kind} bytes={counted.data.len}\")"],
+   ["read_cached", "counted"],
+   ["read_cached", "}"],
+   ["read_cached_uncounted", "fn read_cached_uncounted(mut r: Reader, id: oid.Oid, max_output: int) -> Object ! StoreErrors {"]
+  ]
+ }
+}
