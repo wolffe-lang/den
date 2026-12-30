@@ -167,5 +167,26 @@
   "no_git": {
     "codec-strategy.py": "Copies the source tree for codec experiments, not a Git repository.",
     "submodule-seed-test.py": "Copies a synthetic inode fixture whose fake .git/index is made in Python."
+  },
+  "runtime_census": [
+    "text-attributes-test.py",
+    "attribute-config-test.py",
+    "attribute-effects-test.py",
+    "attribute-statclean-test.py",
+    "attributes-test.py",
+    "auto-binary-test.py",
+    "supplied-attributes-limit-test.py",
+    "embedded-test.py",
+    "fsck-damage-test.py",
+    "hard-damage-test.py",
+    "hidden-edit-test.py",
+    "refs-test.py",
+    "status-refresh-test.py",
+    "transition-obstruction-test.py"
+  ],
+  "settled_consumers": {
+    "refs-cleanup-measure.py": "Copies the retained refs seed before observing switch and reset on independent copies.",
+    "refs-tag-date-measure.py": "Copies the retained refs seed before producing a dated object and tag reflog.",
+    "refs-tag-log-measure.py": "Copies the retained refs seed before comparing annotated and lightweight tag reflogs."
   }
 }

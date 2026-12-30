@@ -118,6 +118,14 @@ def census(held):
         errors.append('unclassified copy tool ' + name)
     for name in sorted(listed - found):
         errors.append('obsolete copy tool ' + name)
+    runtime = held['runtime_census']
+    if len(set(runtime)) != len(runtime):
+        errors.append('runtime census repeats a tool')
+    for name in sorted((set(runtime) | set(held['settled_consumers'])) - found):
+        errors.append('trace case is not a copy tool ' + name)
+    for name, reason in sorted(held['settled_consumers'].items()):
+        if not reason.strip():
+            errors.append('missing settled-copy reason ' + name)
     probes = {key.split(':', 1)[0] for key in held['trace_probes']}
     for name in sorted(set(held['producers']) | probes | set(held['no_git'])):
         if not (ROOT / 'tools' / name).is_file():
