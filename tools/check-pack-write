@@ -19,6 +19,8 @@ for tier in native release; do
     "$WOLF" build $flag --deny-warnings src/pack_memory_test.lu -o "target/$tier/pack-memory-test"
     "$WOLF" build $flag --deny-warnings src/den.lu -o "target/$tier/den"
     tools/env python3 -I tools/pack-memory-test.py --tier "$tier"
+    # den#532: what lies in a pack is sent as it lies there.
+    tools/env python3 -I tools/pack-copy-test.py --tier "$tier"
     "$WOLF" build $flag --deny-warnings probes/pack-write-client/main.lu -o "target/$tier/pack-write-client"
     "$WOLF" build $flag --deny-warnings probes/pack-client/main.lu -o "target/$tier/pack-client"
     tools/env python3 -I tools/pack-write-test.py --tier "$tier"
