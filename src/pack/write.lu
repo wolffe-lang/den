@@ -507,16 +507,33 @@ fn write_entry(mut w: Writer, body: Body, name: str, indexed: bool) -> int ! Pac
     w.last = start
     w.depth = depth
     if large || w.mode == "none" { return crc }
+    remember(mut w, body.data, raw, start, depth)
+    crc
+}
+
+fn remember(mut w: Writer, data: List[byte], raw: List[byte], start: int, depth: int) {
     let k = w.next
     (mut w.data[k]).reset()
-    (mut w.data[k]).reserve(body.data.len)
-    for b in body.data { (mut w.data[k]).push(b) }
+    (mut w.data[k]).reserve(data.len)
+    for b in data { (mut w.data[k]).push(b) }
     for i in 0..40 { w.names[k * 40 + i] = raw[i] }
     w.offsets[k] = start
     w.depths[k] = depth
     if w.filled < 10 { w.filled += 1 }
     w.next = (k + 1) % 10
-    crc
+}
+
+/// Let the next objects of this type be deltas on one that is in the pack at
+/// start already, though not by writer_add, with a chain of depth above it.
+pub fn writer_offer(mut w: Writer, body: Body, name: str, start: int, depth: int) {
+    let code = kind_code(body.kind), raw = name.bytes()
+    if w.mode == "none" || body.data.len > 16777216 || raw.len != 40 { return }
+    if code != w.kind {
+        w.kind = code
+        w.filled = 0
+        w.next = 0
+    }
+    remember(mut w, body.data, raw, start, depth)
 }
 
 /// Close the pack: check its count, append the SHA-1 of what was written

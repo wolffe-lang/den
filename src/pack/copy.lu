@@ -30,6 +30,8 @@ pub struct Copier {
     files: List[int],
     held: int,
     waiting: List[int],
+    newest: List[int],
+    sorted: bool,
     sums: List[int],
     form: int,
     begun: bool,
@@ -94,6 +96,8 @@ pub fn copy_begin(mut s: Session, names: List[byte], mode: str) -> Copier {
         files: List[int](),
         held: 0,
         waiting: List[int](),
+        newest: List[int](),
+        sorted: false,
         sums: List[int](),
         form: if mode == "ofs" then 6 else if mode == "ref" then 7 else 0,
         begun: false,
@@ -206,6 +210,46 @@ pub fn copy_end(mut c: Copier) {
 
 /// Whether object i is still to be made by the caller.
 pub fn copy_leaves(c: Copier, i: int) -> bool { c.source[i] < 0 && c.at[i] < 0 }
+
+/// Where object i lies in the new pack.
+pub fn copy_place(c: Copier, i: int) -> int { c.at[i] }
+
+/// How deep object i's chain is in the new pack.
+pub fn copy_depth(c: Copier, i: int) -> int { c.depth[i] }
+
+/// The copied object to try as object i's base: the first in the plan, which is
+/// the newest, of the same type and path (kinds and paths: a number for each
+/// object, a path's being above 0 or, for a root tree, 0). -1 when there is
+/// none, or it was named before.
+pub fn copy_offer(mut c: Copier, kinds: List[int], paths: List[int], i: int) -> int {
+    if c.order.len == 0 || kinds[i] != 2 && kinds[i] != 3 { return -1 }
+    if !c.sorted {
+        c.sorted = true
+        // Once, when the packs' entries are copied: each path's newest, by path.
+        region sorting {
+            var keys = List[int]()
+            for k in 0..paths.len {
+                if c.at[k] >= 0 && (kinds[k] == 2 || kinds[k] == 3) { (mut keys).push(k) }
+            }
+            order_keys(mut keys, paths)
+            for k in keys {
+                let last = c.newest.len - 1
+                if last < 0 || paths[c.newest[last]] != paths[k] { (mut c.newest).push(k) }
+            }
+        }
+    }
+    var lo = 0, hi = c.newest.len
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let k = c.newest[mid]
+        if paths[if k < 0 then -1 - k else k] < paths[i] { lo = mid + 1 } else { hi = mid }
+    }
+    if lo == c.newest.len { return -1 }
+    let k = c.newest[lo]
+    if k < 0 || paths[k] != paths[i] || kinds[k] != kinds[i] { return -1 }
+    c.newest[lo] = -1 - k
+    k
+}
 
 /// Object i was the last one added to w: deltas on it can now be copied.
 pub fn copy_made(mut c: Copier, i: int, w: Writer) {
@@ -477,15 +521,7 @@ fn stored_header(bytes: List[byte], a: int, b: int, offset: int) -> (int, int, i
 
 // Whether the entry of object i in bytes[a..b] can be copied: 1 now, 2 once
 // its base (recorded here) is written, 0 not at all.
-fn weigh(
-    mut c: Copier,
-    s: Session,
-    p: int,
-    bytes: List[byte],
-    a: int,
-    b: int,
-    i: int,
-) -> int {
+fn weigh(mut c: Copier, s: Session, p: int, bytes: List[byte], a: int, b: int, i: int) -> int {
     let (kind, stream, distance) = stored_header(bytes, a, b, c.from[i])
     if kind == 0 { return 0 }
     if kind <= 4 { return 1 }
@@ -557,14 +593,7 @@ fn widen(mut c: Copier, index: Index, p: int) {
 // What replaces the front of an entry that is written at a place in the new
 // pack, and where in bytes the rest starts: nothing, and the entry's own start,
 // when it can stay as it is.
-fn moved_head(
-    c: Copier,
-    i: int,
-    bytes: List[byte],
-    a: int,
-    b: int,
-    at: int,
-) -> (List[byte], int) {
+fn moved_head(c: Copier, i: int, bytes: List[byte], a: int, b: int, at: int) -> (List[byte], int) {
     var head = List[byte]()
     let base = c.base[i]
     if base < 0 { return (head, a) }

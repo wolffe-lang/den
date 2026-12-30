@@ -12,9 +12,11 @@ use wire
 /// den#73: a closure in walk order as bytes and ints: 40 hex bytes a name, a
 /// type code (kind_code) and a size each, so a walk of any length keeps no
 /// string for an object.
-pub struct Plan { names: List[byte], kinds: List[int], sizes: List[int] }
+pub struct Plan { names: List[byte], kinds: List[int], sizes: List[int], paths: List[int] }
 
-fn plan_empty() -> Plan { Plan { names: List[byte](), kinds: List[int](), sizes: List[int]() } }
+fn plan_empty() -> Plan {
+    Plan { names: List[byte](), kinds: List[int](), sizes: List[int](), paths: List[int]() }
+}
 
 /// The number of objects planned.
 pub fn plan_len(p: Plan) -> int { p.kinds.len }
@@ -29,16 +31,28 @@ pub fn plan_name(p: Plan, i: int) -> str ! object.StoreErrors {
 // ever queued (40 bytes each) and queued the same as a set; expect the first
 // type a link gave a name; kinds a read object's type. Every link to a name is
 // checked against its type, whichever comes first.
+// paths has a number for the path each queued name was first met at.
 struct Walk {
     queue: List[byte],
+    paths: List[int],
     queued: pack.NameSet,
     expect: pack.NameSet,
     kinds: pack.NameSet,
 }
 
-fn walk_queue(mut w: Walk, name: str) -> () ! object.StoreErrors {
+fn walk_queue(mut w: Walk, name: str, within: int, place: str) -> () ! object.StoreErrors {
     if name.len != 40 { return invalid }
-    if pack.names_add(mut w.queued, name, "") { for b in name.bytes() { (mut w.queue).push(b) } }
+    if !pack.names_add(mut w.queued, name, "") { return }
+    for b in name.bytes() { (mut w.queue).push(b) }
+    (mut w.paths).push(path_number(within, place))
+}
+
+// A number for the path place in the tree at within, 0 being the root. Two
+// paths may share one: it only suggests a delta's base.
+fn path_number(within: int, place: str) -> int {
+    var n = within
+    for b in place.bytes() { n = (n * 131 + b as int + 1) % 1099511627689 }
+    if place == "" { n } else { n * 131 % 1099511627689 }
 }
 
 // One step: read name, check it and its links' types, queue its unseen links
@@ -46,6 +60,7 @@ fn walk_queue(mut w: Walk, name: str) -> () ! object.StoreErrors {
 fn walk_one(
     mut reader: object.Reader,
     name: str,
+    path: int,
     mut w: Walk,
     mut plan: Plan,
 ) -> () ! object.StoreErrors {
@@ -63,11 +78,12 @@ fn walk_one(
                 return invalid
             }
         }
-        walk_queue(mut w, child.name)?
+        walk_queue(mut w, child.name, path, child.place)?
     }
     for b in name.bytes() { (mut plan.names).push(b) }
     (mut plan.kinds).push(kind_code(body.kind))
     (mut plan.sizes).push(body.data.len)
+    (mut plan.paths).push(path)
 }
 
 /// Typed closure rooted only at explicitly requested objects, less the names
@@ -96,12 +112,13 @@ pub fn walk_plan_observed(
     defer object.release(mut reader)
     var w = Walk {
         queue: List[byte](),
+        paths: List[int](),
         queued: pack.nameset(),
         expect: pack.nameset(),
         kinds: pack.nameset(),
     }
     var plan = plan_empty()
-    for name in roots { walk_queue(mut w, name)? }
+    for name in roots { walk_queue(mut w, name, 0, "")? }
     // A diagnostic built in a scratch region below is copied out of it (raised:
     // 1 Unsupported, 2 Pathspec, 3 Fatal, 4 Failure) and raised once the region
     // is freed.
@@ -111,10 +128,11 @@ pub fn walk_plan_observed(
     while pos < w.queue.len {
         region step {
             let name = str_from_utf8(w.queue[pos..pos + 40]) else |_| { return invalid }
+            let path = w.paths[pos / 40]
             pos += 40
             observe.event(mut observer, observe.counting(), plan_len(plan), -1, 0)
             if !pack.names_has(omit, name) {
-                walk_one(mut reader, name, mut w, mut plan) else |e| match e {
+                walk_one(mut reader, name, path, mut w, mut plan) else |e| match e {
                     invalid => { return invalid },
                     invalid_oid => { return invalid_oid },
                     unsupported_format => { return unsupported_format },
@@ -323,6 +341,13 @@ pub fn write_plan_observed(
         pack.copy_more(mut copier, mut w, reader.packs, mut observer)?
         for i in order {
             if !pack.copy_leaves(copier, i) { continue }
+            let base = pack.copy_offer(mut copier, plan.kinds, plan.paths, i)
+            if base >= 0 && plan.sizes[base] <= 16777216 {
+                region offered {
+                    let name = plan_name(plan, base)?
+                    offer_copied(mut w, mut reader, copier, name, base) else |_| {}
+                }
+            }
             region one {
                 let name = plan_name(plan, i)?
                 write_one(mut w, mut reader, name) else |e| match e {
@@ -378,7 +403,24 @@ pub fn plan_more(
     for b in more.names { (mut out.names).push(b) }
     for k in more.kinds { (mut out.kinds).push(k) }
     for n in more.sizes { (mut out.sizes).push(n) }
+    for n in more.paths { (mut out.paths).push(n) }
     out
+}
+
+// The first time an object of a path is made, the newest copied one of that
+// path is read, for the writer to try as its base: what is copied is not
+// otherwise at hand, and a file changed since the last repack would go out
+// whole. What cannot be read is not offered.
+fn offer_copied(
+    mut w: pack.Writer,
+    mut reader: object.Reader,
+    copier: pack.Copier,
+    name: str,
+    b: int,
+) -> () ! object.StoreErrors {
+    let body = object.read_cached(mut reader, oid.parse("sha1", name)?, pack.object_limit())?
+    let start = pack.copy_place(copier, b), depth = pack.copy_depth(copier, b)
+    pack.writer_offer(mut w, pack.Body { kind: body.kind, data: body.data }, name, start, depth)
 }
 
 // One object read through the writer's batch reader and appended.
@@ -743,7 +785,7 @@ pub fn closure_received_observed(
             (mut ranks).push(rank)
             (mut expected).push(0)
         } else {
-            (mut outside).push(packcmd.Link { name: copy name, kind: "" })
+            (mut outside).push(packcmd.Link { name: copy name, kind: "", place: "" })
         }
     }
     // A diagnostic built in a scratch region below is copied out of it (raised:
@@ -765,7 +807,7 @@ pub fn closure_received_observed(
                     seen[rank] = true
                     if kind != "blob" {
                         let name = pack.received_rank_name(ix, rank)?
-                        let link = packcmd.Link { name: name, kind: kind }
+                        let link = packcmd.Link { name: name, kind: kind, place: "" }
                         follow(
                             mut reader,
                             ix,

@@ -12,7 +12,8 @@ use stashlog
 use zlib
 
 /// Typed canonical-object graph edge, shared by validators and wire closure.
-pub struct Link { name: str, kind: str }
+/// place is the entry's name in a tree, "" for any other edge.
+pub struct Link { name: str, kind: str, place: str }
 
 fn linked_name(bytes: List[byte]) -> str ! object.StoreErrors {
     let name = str_from_utf8(bytes) else |_| { return Unsupported("fsck object header bytes") }
@@ -49,7 +50,7 @@ pub fn links(body: object.Object) -> List[Link] ! object.StoreErrors {
             }
             if entry.mode == 0o160000 { continue }
             let kind = if entry.mode == 0o40000 then "tree" else "blob"
-            (mut out).push(Link { name: oid.hex(entry.id)?, kind: kind })
+            (mut out).push(Link { name: oid.hex(entry.id)?, kind: kind, place: path })
         }
         return out
     }
@@ -68,12 +69,13 @@ pub fn links(body: object.Object) -> List[Link] ! object.StoreErrors {
             (mut out).push(Link {
                 name: linked_name(field.value)?,
                 kind: if field.key == "tree" then "tree" else "commit",
+                place: "",
             })
         } else if body.kind == "tag" && field.key == "object" {
             let kind = str_from_utf8(parsed.fields[1].value) else |_| {
                 return Unsupported("fsck tag type")
             }
-            (mut out).push(Link { name: linked_name(field.value)?, kind: kind })
+            (mut out).push(Link { name: linked_name(field.value)?, kind: kind, place: "" })
         } else if body.kind == "tag" && field.key == "tag" {
             let text = str_from_utf8(field.value) else |_| {
                 return Unsupported("fsck tag name bytes")
