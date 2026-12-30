@@ -77,6 +77,7 @@ import argparse, hashlib, json, os, pathlib, runpy, shutil, subprocess, time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 O = runpy.run_path(str(ROOT / 'tools/oracle.py'))
+git_argv = runpy.run_path(str(ROOT / 'tools/fixture-git.py'))['git_argv']
 COMMANDS = [['diff', '--quiet'], ['diff', '--exit-code'], ['diff'], ['diff', '--cached', '--quiet'],
             ['status', '--porcelain']]
 CASES = ['clean', 'same-size', 'trusted', 'racy-equal', 'racy-same-second', 'racy-older', 'rewritten',
@@ -135,7 +136,7 @@ def main():
     source.mkdir(parents=True)
 
     def g(*args, cwd=source, data=None):
-        return subprocess.run([git, *args], cwd=cwd, input=data, check=True, capture_output=True).stdout
+        return subprocess.run(git_argv(git, *args), cwd=cwd, input=data, check=True, capture_output=True).stdout
 
     (source / 'a').write_bytes(b'aaaa\n')
     (source / 'b').write_bytes(b'bbbb\n')
@@ -189,7 +190,7 @@ def main():
         shutil.copytree(source, repo, symlinks=True)
         # Git's refresh after the copy, then an index newer than every file.
         date_index(repo, 0)
-        subprocess.run([git, 'update-index', '-q', '--refresh'], cwd=repo, check=True, capture_output=True)
+        subprocess.run(git_argv(git, 'update-index', '-q', '--refresh'), cwd=repo, check=True, capture_output=True)
         st = os.lstat(repo / 'a')
         later = st.st_mtime_ns + 5_000_000_000
         date_index(repo, later)
@@ -212,7 +213,7 @@ def main():
         elif case == 'rewritten':
             (repo / 'a').write_bytes(b'AAAA\n')
             os.utime(repo / 'a', ns=(st.st_atime_ns, st.st_mtime_ns))
-            subprocess.run([git, 'update-index', '--force-write-index'], cwd=repo, check=True, capture_output=True)
+            subprocess.run(git_argv(git, 'update-index', '--force-write-index'), cwd=repo, check=True, capture_output=True)
             date_index(repo, inside)
         elif case == 'mode-only':
             os.chmod(repo / 'a', 0o755)
@@ -250,10 +251,10 @@ def main():
         for command in commands:
             repo, saved, mtime = prepare(case)
             if case == 'touch-twice':
-                subprocess.run([git, 'diff'], cwd=repo, capture_output=True)
+                subprocess.run(git_argv(git, 'diff'), cwd=repo, capture_output=True)
             before = (repo / '.git/index').read_bytes()
             expected, git_touched, git_index = observed(
-                repo, lambda: O['capture']([git, *command], repo, index_proof=True))
+                repo, lambda: O['capture'](git_argv(git, *command), repo, index_proof=True))
             put_back(repo, saved, mtime)
             if case == 'touch-twice':
                 subprocess.run([den, 'diff'], cwd=repo, capture_output=True)

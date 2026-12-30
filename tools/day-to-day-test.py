@@ -14,6 +14,7 @@ import termios
 import zlib
 
 R = Path(__file__).resolve().parent.parent
+fixture_argv = runpy.run_path(str(R / 'tools/fixture-git.py'))['fixture_argv']
 p = argparse.ArgumentParser()
 p.add_argument('--tier', default='native')
 p.add_argument('--family', choices=['dates', 'decorations', 'config'], required=True)
@@ -39,14 +40,15 @@ def run(exe, args, cwd=base, changes=None, terminal=False, data=None):
             e.pop(key, None)
         else:
             e[key] = value
+    command = fixture_argv([str(exe), *args], G)
     if not terminal:
-        q = subprocess.run([str(exe), *args], cwd=cwd, env=e, input=data, capture_output=True)
+        q = subprocess.run(command, cwd=cwd, env=e, input=data, capture_output=True)
         return {'status': q.returncode, 'stdout': q.stdout.hex(), 'stderr': q.stderr.hex()}
     master, slave = pty.openpty()
     attrs = termios.tcgetattr(slave)
     attrs[1] &= ~termios.OPOST
     termios.tcsetattr(slave, termios.TCSANOW, attrs)
-    q = subprocess.Popen([str(exe), *args], cwd=cwd, env=e, stdin=subprocess.DEVNULL, stdout=slave, stderr=subprocess.PIPE)
+    q = subprocess.Popen(command, cwd=cwd, env=e, stdin=subprocess.DEVNULL, stdout=slave, stderr=subprocess.PIPE)
     os.close(slave)
     out = bytearray()
     while True:

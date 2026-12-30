@@ -4,6 +4,7 @@ Only the six independently proved inode/time words are canonicalized.
 import argparse,json,os,pathlib,runpy,shutil,subprocess
 ROOT=pathlib.Path(__file__).resolve().parent.parent
 O=runpy.run_path(str(ROOT/'tools/oracle.py'))
+git_argv=runpy.run_path(str(ROOT/'tools/fixture-git.py'))['git_argv']
 
 
 def main():
@@ -11,7 +12,7 @@ def main():
  git=os.environ['DEN_GIT'];den=str(ROOT/f'target/{a.tier}/den');base=ROOT/f'target/diff-refresh-{a.tier}'
  if base.exists():shutil.rmtree(base)
  base.mkdir(parents=True);source=base/'source';source.mkdir()
- def g(*args):subprocess.run([git,*args],cwd=source,check=True,capture_output=True)
+ def g(*args):subprocess.run(git_argv(git,*args),cwd=source,check=True,capture_output=True)
  g('init','-q');(source/'a').write_bytes(b'a\n');(source/'b').write_bytes(b'b\n');g('add','-A');g('commit','-qm','base')
  cases=[]
  for dirty in (True,False):
@@ -28,7 +29,7 @@ def main():
    if setting=='disabled':
     with (repo/'.git/config').open('ab') as f:f.write(b'[diff]\n autoRefreshIndex = false\n')
    if setting=='locked':(repo/'.git/index.lock').write_bytes(b'foreign')
-  restore();old=(repo/'.git/index').read_bytes();expected=O['capture']([git,'diff',*flag],repo,index_proof=True)
+  restore();old=(repo/'.git/index').read_bytes();expected=O['capture'](git_argv(git,'diff',*flag),repo,index_proof=True)
   fresh=bytes.fromhex(expected['repository']['.git/index']['hex'])
   actual=None;ok=None
   if not a.oracle_only:
