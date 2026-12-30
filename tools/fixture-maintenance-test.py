@@ -172,6 +172,31 @@ def run_observed(held, tool, args, output, report_only, require_launcher=False):
     launches = []
     saved_process, saved_argv = subprocess.Popen, sys.argv
 
+    def read_local(repo):
+        """Use real Git on an owned gitdir, outside the process being measured."""
+        env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+        env['GIT_CONFIG_NOSYSTEM'] = '1'
+        pin = os.environ['DEN_GIT']
+        argv = [pin, '--git-dir', str(repo), 'config', '--local', '--no-includes', '--null', '--list']
+        with saved_process(argv, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as probe:
+            try:
+                output, _ = probe.communicate(timeout=30)
+            except subprocess.TimeoutExpired:
+                probe.kill()
+                probe.communicate()
+                return {}
+            if probe.returncode:
+                return {}
+        values = {}
+        for item in output.decode('utf-8', 'replace').split('\0'):
+            key, sep, value = item.partition('\n')
+            if sep:
+                values[key] = value
+        return values
+
+    def audit_receivers(entry):
+        return LAUNCH_AUDIT['audit_receivers'](entry['path'], entry['cwd'], ROOT / 'target', read_local)
+
     with tempfile.TemporaryDirectory(prefix='fixture-git-', dir=output.parent) as temporary:
         directory = Path(temporary)
 
@@ -185,7 +210,7 @@ def run_observed(held, tool, args, output, report_only, require_launcher=False):
                 if require_launcher:
                     # Observe effective Git config. This lists keys to trace; it
                     # does not set their values on the producer or receiver.
-                    env['GIT_TRACE2_CONFIG_PARAMS'] = ','.join(LAUNCH_AUDIT['SETTINGS'])
+                    env['GIT_TRACE2_CONFIG_PARAMS'] = ','.join(('core.bare', *LAUNCH_AUDIT['SETTINGS']))
                 if explicit is None or require_launcher:
                     kw['env'] = env
                 stack = [f for f in reversed(traceback.extract_stack()[:-1])
@@ -197,7 +222,8 @@ def run_observed(held, tool, args, output, report_only, require_launcher=False):
                     contract = next((held['trace_probes'][key] for f in stack
                                      if (key := f'{Path(f.filename).name}:{f.name}') in held['trace_probes']), None)
                 self.observation = dict(site=where, path=path, private=explicit is not None,
-                                        contract=contract, argv=argv, observed=None)
+                                        contract=contract, argv=argv, observed=None, receivers=None,
+                                        cwd=Path(kw.get('cwd') or os.getcwd()).resolve())
                 launches.append(self.observation)
                 super().__init__(argv, *pos, **kw)
 
@@ -207,6 +233,9 @@ def run_observed(held, tool, args, output, report_only, require_launcher=False):
                 if entry['private'] and entry['observed'] is None and entry['path'].is_absolute():
                     # These probes may delete the trace just after subprocess.run.
                     entry['observed'] = inspect(entry['path'])
+                if require_launcher and not entry['contract'] and entry['receivers'] is None and entry['path'].is_file():
+                    # The fixture may remove the receiver on return from run().
+                    entry['receivers'] = audit_receivers(entry)
                 return code
 
         code = 0
@@ -229,6 +258,7 @@ def run_observed(held, tool, args, output, report_only, require_launcher=False):
         probes = []
         problems = []
         boundary = Counter()
+        receivers, local_reads = 0, 0
         for entry in launches:
             where, path = entry['site'], entry['path']
             count, children = entry['observed'] if entry['observed'] is not None else inspect(path)
@@ -241,9 +271,11 @@ def run_observed(held, tool, args, output, report_only, require_launcher=False):
                     subcommand = LAUNCH_AUDIT['subcommand'](argv)
                     if subcommand not in IDENTITY_PROBE:
                         boundary[where, f'raw fixture Git launch ({subcommand or "unknown command"})'] += 1
-                for _, unready in LAUNCH_AUDIT['trace_receivers'](path):
-                    if unready:
-                        boundary[where, f'owned Git receiver missing {", ".join(unready)}'] += 1
+                seen, reads, unready = entry['receivers'] or audit_receivers(entry)
+                receivers += seen
+                local_reads += reads
+                if unready:
+                    boundary[where, f'owned Git receiver missing {", ".join(unready)}'] += 1
             if contract and count:
                 mode = contract['mode']
                 if mode == 'by-setup-flag':
@@ -270,7 +302,8 @@ def run_observed(held, tool, args, output, report_only, require_launcher=False):
         if not starts and tool.name not in held['no_git']:
             problems.append('no Git start in the observer trace')
         data = dict(tool=tool.name, exit=code, launches=len(launches), git_starts=starts,
-                    automatic_children=details, trace_probes=probes, problems=problems)
+                    automatic_children=details, trace_probes=probes, problems=problems,
+                    git_receivers=receivers, receiver_local_reads=local_reads)
         output.write_text(json.dumps(data, indent=2) + '\n')
     for problem in problems:
         print(f'FAIL fixture-maintenance {tool.name} {problem}', flush=True)
