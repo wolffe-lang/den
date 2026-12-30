@@ -27,25 +27,36 @@ pub fn plan_name(p: Plan, i: int) -> str ! object.StoreErrors {
     str_from_utf8(p.names[i * 40..i * 40 + 40]) else |_| { return invalid }
 }
 
-// A walk's state, all bytes, ints and hashed sets: queue holds every name
-// ever queued (40 bytes each) and queued the same as a set; expect the first
-// type a link gave a name; kinds a read object's type. Every link to a name is
-// checked against its type, whichever comes first. whole: files are read too.
-// paths has a number for the path each queued name was first met at.
+// A walk's state, all bytes, ints and one hashed set. met holds every name the
+// walk came upon, in that order, so it is the queue too; a name's value is the
+// type its first link gave it, or a read found. Every link to it is checked
+// against that. paths has a number for the path each was first met at. whole:
+// files are read too.
 struct Walk {
-    queue: List[byte],
+    met: pack.NameSet,
     paths: List[int],
-    queued: pack.NameSet,
-    expect: pack.NameSet,
-    kinds: pack.NameSet,
     whole: bool,
 }
 
-fn walk_queue(mut w: Walk, name: str, within: int, place: str) -> () ! object.StoreErrors {
+fn walk_meet(
+    mut w: Walk,
+    name: str,
+    kind: str,
+    within: int,
+    place: str,
+) -> () ! object.StoreErrors {
     if name.len != 40 { return invalid }
-    if !pack.names_add(mut w.queued, name, "") { return }
-    for b in name.bytes() { (mut w.queue).push(b) }
-    (mut w.paths).push(path_number(within, place))
+    let known = pack.names_len(w.met), at = pack.names_meet(mut w.met, name, kind)
+    if at == known {
+        (mut w.paths).push(path_number(within, place))
+    } else if kind != "" {
+        let said = pack.names_said(w.met, at)
+        if said == "" {
+            pack.names_say(mut w.met, at, kind)
+        } else if said != kind {
+            return invalid
+        }
+    }
 }
 
 // A number for the path place in the tree at within, 0 being the root. Two
@@ -56,41 +67,31 @@ fn path_number(within: int, place: str) -> int {
     if place == "" { n } else { n * 131 % 1099511627689 }
 }
 
-// One step: read name, check it and its links' types, queue its unseen links
-// and append it to the plan.
+// One step: read the name at a place, check it and its links' types, add its
+// unseen links to those to walk and it to the plan.
 fn walk_one(
     mut reader: object.Reader,
     name: str,
-    path: int,
+    at: int,
     mut w: Walk,
     mut plan: Plan,
 ) -> () ! object.StoreErrors {
     let id = oid.parse("sha1", name)?
-    let expected = pack.names_value(w.expect, name)
+    let expected = pack.names_said(w.met, at), path = w.paths[at]
     if expected == "blob" && !w.whole {
         // A file has no links, so its type is all the plan needs. When its
         // storage does not say it is one, the read below names the fault.
         var size = -1
         if object.named_kind(mut reader, id, mut size) == "blob" {
-            let _ = pack.names_add(mut w.kinds, name, "blob")
             planned(mut plan, name, "blob", size, path)
             return
         }
     }
     let body = object.read_cached(mut reader, id, pack.object_limit())?
     if expected != "" && expected != body.kind { return invalid }
-    let _ = pack.names_add(mut w.kinds, name, body.kind)
+    pack.names_say(mut w.met, at, body.kind)
     for child in packcmd.links(body)? {
-        let known = pack.names_value(w.kinds, child.name)
-        if known != "" {
-            if child.kind != "" && child.kind != known { return invalid }
-        } else if child.kind != "" {
-            if !pack.names_add(mut w.expect, child.name, child.kind) &&
-                pack.names_value(w.expect, child.name) != child.kind {
-                return invalid
-            }
-        }
-        walk_queue(mut w, child.name, path, child.place)?
+        walk_meet(mut w, child.name, child.kind, path, child.place)?
     }
     planned(mut plan, name, body.kind, body.data.len, path)
 }
@@ -105,7 +106,7 @@ fn planned(mut plan: Plan, name: str, kind: str, size: int, path: int) {
 /// Typed closure rooted only at explicitly requested objects, less the names
 /// in omit. Shared validator parsers enforce link types. den#73: one reader
 /// serves every read (one pack-index parse, bases through its cache), the
-/// queued, typed and omitted names are hashed sets, and each step is a region
+/// names met and those omitted are hashed sets, and each step is a region
 /// of its own, so the walk is linear in objects and keeps only bytes and ints
 /// for each; there is no count bound. Commits, trees and tags are read, for
 /// their links, and checked; a file is typed from its storage and not read, so
@@ -152,29 +153,25 @@ fn walk_from(
     defer object.release(mut reader)
     object.hold_packs(mut reader)
     var w = Walk {
-        queue: List[byte](),
+        met: pack.nameset(),
         paths: List[int](),
-        queued: pack.nameset(),
-        expect: pack.nameset(),
-        kinds: pack.nameset(),
         whole: whole,
     }
     var plan = plan_empty()
-    for name in roots { walk_queue(mut w, name, 0, "")? }
+    for name in roots { walk_meet(mut w, name, "", 0, "")? }
     // A diagnostic built in a scratch region below is copied out of it (raised:
     // 1 Unsupported, 2 Pathspec, 3 Fatal, 4 Failure) and raised once the region
     // is freed.
     var error_payload = "", raised = 0
     observe.event(mut observer, observe.counting(), 0, -1, 0)
     var pos = 0
-    while pos < w.queue.len {
+    while pos < pack.names_len(w.met) {
         region step {
-            let name = str_from_utf8(w.queue[pos..pos + 40]) else |_| { return invalid }
-            let path = w.paths[pos / 40]
-            pos += 40
+            let name = pack.names_at(w.met, pos), at = pos
+            pos += 1
             observe.event(mut observer, observe.counting(), plan_len(plan), -1, 0)
             if !pack.names_has(omit, name) {
-                walk_one(mut reader, name, path, mut w, mut plan) else |e| match e {
+                walk_one(mut reader, name, at, mut w, mut plan) else |e| match e {
                     invalid => { return invalid },
                     invalid_oid => { return invalid_oid },
                     unsupported_format => { return unsupported_format },

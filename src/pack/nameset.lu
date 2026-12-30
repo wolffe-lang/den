@@ -111,9 +111,24 @@ pub fn names_len(s: NameSet) -> int { s.codes.len }
 /// Add name with value (an object type or ""); false, and no change, when
 /// name is present.
 pub fn names_add(mut s: NameSet, name: str, value: str) -> bool {
+    let before = s.codes.len
+    let _ = names_meet(mut s, name, value)
+    s.codes.len > before
+}
+
+/// The value of the name at a place.
+pub fn names_said(s: NameSet, place: int) -> str { code_value(s.codes[place]) }
+
+/// Give the name at a place a value.
+pub fn names_say(mut s: NameSet, place: int, value: str) { s.codes[place] = value_code(value) }
+
+/// The place of name, which is added with value when it is not present: its
+/// place is then the number of names there were.
+pub fn names_meet(mut s: NameSet, name: str, value: str) -> int {
     let raw = name.bytes()
     let slot = slot_for(s, raw)
-    if s.slots[slot] >= 0 { return false }
+    if s.slots[slot] >= 0 { return s.slots[slot] }
+    let place = s.codes.len
     s.slots[slot] = s.codes.len
     for b in raw { (mut s.bytes).push(b) }
     (mut s.starts).push(s.bytes.len)
@@ -133,5 +148,5 @@ pub fn names_add(mut s: NameSet, name: str, value: str) -> bool {
             s.slots[i] = at
         }
     }
-    true
+    place
 }
