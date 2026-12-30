@@ -8,7 +8,7 @@ git_argv=runpy.run_path(str(R/'tools/fixture-git.py'))['git_argv']
 def git(repo,*args,data=None,date=0):
     e=os.environ.copy()
     e['GIT_AUTHOR_DATE']=e['GIT_COMMITTER_DATE']=f'{1700000000+date*60} +0000'
-    p=subprocess.run(git_argv(G,*args),cwd=repo,input=data,capture_output=True,env=e)
+    p=subprocess.run([G,*args],cwd=repo,input=data,capture_output=True,env=e)
     if p.returncode: raise RuntimeError((args,p.returncode,p.stderr))
     return p.stdout
 
