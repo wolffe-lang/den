@@ -657,7 +657,7 @@ pub fn receive(repo: repository.Repo, c: transport.Channel) -> () ! object.Store
                 // (closure_received); a thin pack's whole-stream decode did
                 // not, so its tips are walked here, kept as a plan.
                 if reason == "" && !checked {
-                    let _ = walk_plan(repo, [u.after], pack.nameset())?
+                    let _ = walk_checked(repo, [u.after], pack.nameset())?
                 }
             }
         }

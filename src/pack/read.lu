@@ -1258,6 +1258,8 @@ pub struct Session {
     // many it holds (hold_index); with_cache's copy owns none of s's.
     mine: List[bool],
     held: int,
+    // The pack files session_hold_packs opened, or -1.
+    packs: List[int],
     opens: int,
     reads: int,
     pushed: int,
@@ -1282,6 +1284,7 @@ pub fn session(gitdir: str) -> Session {
         order: List[int](),
         mine: List[bool](),
         held: 0,
+        packs: List[int](),
         opens: 0,
         reads: 0,
         pushed: 0,
@@ -1333,6 +1336,7 @@ fn load_session(mut s: Session) -> () ! PackErrors {
         (mut s.ends).push(end)
         (mut s.order).push(s.indexes.len - 1)
         (mut s.mine).push(false)
+        (mut s.packs).push(-1)
     }
     s.incomplete = incomplete
     s.loaded = true
@@ -1451,9 +1455,14 @@ pub fn session_cached_into(
         if slot < 0 { continue }
         var kind = 0
         region candidate {
-            let fd = open_pack("{s.paths[i][0..s.paths[i].len - 4]}.pack")?
-            defer fs_close(fd) else |_| {}
-            let end = rebound(fd, s.indexes[i], s.ends[i])?
+            let held = s.packs[i] >= 0
+            let fd = if held {
+                s.packs[i]
+            } else {
+                open_pack("{s.paths[i][0..s.paths[i].len - 4]}.pack")?
+            }
+            defer { if !held { fs_close(fd) else |_| {} } }
+            let end = if held then s.ends[i] else rebound(fd, s.indexes[i], s.ends[i])?
             kind = plain_into(
                 fd,
                 end,
@@ -1626,6 +1635,7 @@ pub fn unloaded(gitdir: str) -> Session {
         order: List[int](),
         mine: List[bool](),
         held: 0,
+        packs: List[int](),
         opens: 0,
         reads: 0,
         pushed: 0,
@@ -1646,6 +1656,8 @@ pub fn with_cache(s: Session) -> Session {
     out.mine = List[bool]()
     for _ in 0..s.mine.len { (mut out.mine).push(false) }
     out.held = 0
+    out.packs = List[int]()
+    for _ in 0..s.packs.len { (mut out.packs).push(-1) }
     out
 }
 
@@ -1660,6 +1672,10 @@ pub fn session_release(mut s: Session) {
             s.indexes[i].fd = -1
             s.mine[i] = false
         }
+    }
+    for i in 0..s.packs.len {
+        if s.packs[i] >= 0 { fs_close(s.packs[i]) else |_| {} }
+        s.packs[i] = -1
     }
     // Reopening the same path may yield a different file.
     for i in 0..s.windows.files.len { s.windows.files[i] = -1 }
@@ -1839,4 +1855,66 @@ pub fn session_read(mut s: Session, name: str, cap: int) -> Body ! PackErrors {
     if failed { return Unsupported(error_payload) }
     if s.incomplete { return Unsupported("pack missing index") }
     not_found
+}
+
+/// Open the session's pack files now, each checked as every read checks it, and
+/// keep them until session_release: a walk of a whole history then opens none
+/// again, and a repack beside it takes none away. Above held_pack_cap, and when
+/// one cannot be opened, reads open the others for themselves.
+pub fn session_hold_packs(mut s: Session) {
+    if !s.loaded { return }
+    var open = 0
+    for i in 0..s.packs.len {
+        if s.packs[i] >= 0 || open >= held_pack_cap() { continue }
+        s.packs[i] = open_source(s, i)
+        open += 1
+    }
+}
+
+/// The type of a packed object from its entry's header, a delta's from the end
+/// of its chain, in a session whose packs are held: "" when no held pack has it.
+/// size becomes what the entry says of the object, or -1 for a delta. Nothing is
+/// inflated, so a damaged stream is found by whoever reads or copies it.
+pub fn session_typed(mut s: Session, name: str, mut size: int) -> str ! PackErrors {
+    if !s.loaded { return "" }
+    var code = 0, length = -1
+    region typing {
+        let (i, slot) = session_place(mut s, raw_name(name))?
+        if i < 0 || s.packs[i] < 0 { return "" }
+        let fd = s.packs[i], end = s.ends[i]
+        var seen = Map[int, bool]()
+        code = entry_kind(fd, end, s.indexes[i], slot, mut seen, 0, 0)?
+        let offset = slot_offset(s.indexes[i], slot, end)?
+        let bytes = range_bytes(fd, offset, if end - offset > 32 then 32 else end - offset)?
+        if bytes[0] as int >> 4 & 7 < 5 {
+            let (whole, _) = object_header(bytes)?
+            length = whole
+        }
+    }
+    size = length
+    kind_label(code)
+}
+
+/// How long the packed object is, a delta's result by what the delta's own
+/// first bytes say. -1 when that cannot be told.
+pub fn session_length(mut s: Session, name: str) -> int {
+    var out = -1
+    region measuring {
+        let (i, slot) = session_place(mut s, raw_name(name)) else |_| { return -1 }
+        if i < 0 { return -1 }
+        let fd = open_source(s, i)
+        defer { if fd >= 0 { fs_close(fd) else |_| {} } }
+        if fd < 0 { return -1 }
+        let end = s.ends[i]
+        let offset = slot_offset(s.indexes[i], slot, end) else |_| { return -1 }
+        let want = if end - offset > 256 then 256 else end - offset
+        let bytes = range_bytes(fd, offset, want) else |_| { return -1 }
+        let (kind, stream, _) = stored_header(bytes, 0, bytes.len, offset)
+        let (whole, _) = object_header(bytes) else |_| { return -1 }
+        if kind >= 1 && kind <= 4 { return whole }
+        if kind == 0 { return -1 }
+        let shown = zlib.inflate_diagnosed(bytes[stream..], 1048576) else |_| { return -1 }
+        out = delta_target_size(shown.data) else |_| -1
+    }
+    out
 }

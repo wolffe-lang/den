@@ -30,7 +30,7 @@ pub fn plan_name(p: Plan, i: int) -> str ! object.StoreErrors {
 // A walk's state, all bytes, ints and hashed sets: queue holds every name
 // ever queued (40 bytes each) and queued the same as a set; expect the first
 // type a link gave a name; kinds a read object's type. Every link to a name is
-// checked against its type, whichever comes first.
+// checked against its type, whichever comes first. whole: files are read too.
 // paths has a number for the path each queued name was first met at.
 struct Walk {
     queue: List[byte],
@@ -38,6 +38,7 @@ struct Walk {
     queued: pack.NameSet,
     expect: pack.NameSet,
     kinds: pack.NameSet,
+    whole: bool,
 }
 
 fn walk_queue(mut w: Walk, name: str, within: int, place: str) -> () ! object.StoreErrors {
@@ -64,8 +65,19 @@ fn walk_one(
     mut w: Walk,
     mut plan: Plan,
 ) -> () ! object.StoreErrors {
-    let body = object.read_cached(mut reader, oid.parse("sha1", name)?, pack.object_limit())?
+    let id = oid.parse("sha1", name)?
     let expected = pack.names_value(w.expect, name)
+    if expected == "blob" && !w.whole {
+        // A file has no links, so its type is all the plan needs. When its
+        // storage does not say it is one, the read below names the fault.
+        var size = -1
+        if object.named_kind(mut reader, id, mut size) == "blob" {
+            let _ = pack.names_add(mut w.kinds, name, "blob")
+            planned(mut plan, name, "blob", size, path)
+            return
+        }
+    }
+    let body = object.read_cached(mut reader, id, pack.object_limit())?
     if expected != "" && expected != body.kind { return invalid }
     let _ = pack.names_add(mut w.kinds, name, body.kind)
     for child in packcmd.links(body)? {
@@ -80,9 +92,13 @@ fn walk_one(
         }
         walk_queue(mut w, child.name, path, child.place)?
     }
+    planned(mut plan, name, body.kind, body.data.len, path)
+}
+
+fn planned(mut plan: Plan, name: str, kind: str, size: int, path: int) {
     for b in name.bytes() { (mut plan.names).push(b) }
-    (mut plan.kinds).push(kind_code(body.kind))
-    (mut plan.sizes).push(body.data.len)
+    (mut plan.kinds).push(kind_code(kind))
+    (mut plan.sizes).push(size)
     (mut plan.paths).push(path)
 }
 
@@ -91,7 +107,10 @@ fn walk_one(
 /// serves every read (one pack-index parse, bases through its cache), the
 /// queued, typed and omitted names are hashed sets, and each step is a region
 /// of its own, so the walk is linear in objects and keeps only bytes and ints
-/// for each; there is no count bound.
+/// for each; there is no count bound. Commits, trees and tags are read, for
+/// their links, and checked; a file is typed from its storage and not read, so
+/// damage in one is found when the pack is made (den#532). size is -1 for a
+/// file stored as a delta.
 pub fn walk_plan(
     repo: repository.Repo,
     roots: List[str],
@@ -108,14 +127,37 @@ pub fn walk_plan_observed(
     omit: pack.NameSet,
     mut observer: observe.Observer,
 ) -> Plan ! object.StoreErrors {
+    walk_from(repo, roots, omit, false, mut observer)?
+}
+
+/// walk_plan with every file read and its identity checked, for objects that
+/// came from elsewhere.
+pub fn walk_checked(
+    repo: repository.Repo,
+    roots: List[str],
+    omit: pack.NameSet,
+) -> Plan ! object.StoreErrors {
+    var observer = observe.disabled()
+    walk_from(repo, roots, omit, true, mut observer)?
+}
+
+fn walk_from(
+    repo: repository.Repo,
+    roots: List[str],
+    omit: pack.NameSet,
+    whole: bool,
+    mut observer: observe.Observer,
+) -> Plan ! object.StoreErrors {
     var reader = object.reader_batch(repo)
     defer object.release(mut reader)
+    object.hold_packs(mut reader)
     var w = Walk {
         queue: List[byte](),
         paths: List[int](),
         queued: pack.nameset(),
         expect: pack.nameset(),
         kinds: pack.nameset(),
+        whole: whole,
     }
     var plan = plan_empty()
     for name in roots { walk_queue(mut w, name, 0, "")? }
@@ -202,7 +244,7 @@ pub fn closure(
 ) -> List[str] ! object.StoreErrors {
     var omit = pack.nameset()
     for name in excluded { let _ = pack.names_add(mut omit, name, "") }
-    let plan = walk_plan(repo, roots, omit)?
+    let plan = walk_checked(repo, roots, omit)?
     var names = List[str]()
     for i in 0..plan_len(plan) { (mut names).push(plan_name(plan, i)?) }
     names
@@ -342,7 +384,7 @@ pub fn write_plan_observed(
         for i in order {
             if !pack.copy_leaves(copier, i) { continue }
             let base = pack.copy_offer(mut copier, plan.kinds, plan.paths, i)
-            if base >= 0 && plan.sizes[base] <= 16777216 {
+            if base >= 0 && small_enough(mut reader, plan, base) {
                 region offered {
                     let name = plan_name(plan, base)?
                     offer_copied(mut w, mut reader, copier, name, base) else |_| {}
@@ -405,6 +447,17 @@ pub fn plan_more(
     for n in more.sizes { (mut out.sizes).push(n) }
     for n in more.paths { (mut out.paths).push(n) }
     out
+}
+
+// Whether a copied object fits the delta matcher.
+fn small_enough(mut reader: object.Reader, plan: Plan, i: int) -> bool {
+    if plan.sizes[i] >= 0 { return plan.sizes[i] <= 16777216 }
+    var length = -1
+    region named {
+        let name = plan_name(plan, i) else |_| { return false }
+        length = object.packed_length(mut reader, name)
+    }
+    length >= 0 && length <= 16777216
 }
 
 // The first time an object of a path is made, the newest copied one of that

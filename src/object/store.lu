@@ -476,6 +476,29 @@ pub fn kind_cached(mut r: Reader, id: oid.Oid) -> str ! StoreErrors {
     pack.session_kind(r.packs, oid.hex(id)?)?
 }
 
+/// Keep r's packs open until its release (pack.session_hold_packs).
+pub fn hold_packs(mut r: Reader) { pack.session_hold_packs(mut r.packs) }
+
+/// The type of id as its storage names it, without reading its content, for a
+/// reader whose packs are held: from its entry's header in a pack, else from the
+/// start of its loose file. "" when neither tells; a read then says why. size
+/// becomes its length, or -1 for a delta.
+pub fn named_kind(mut r: Reader, id: oid.Oid, mut size: int) -> str {
+    let name = oid.hex(id) else |_| { return "" }
+    let packed = pack.session_typed(mut r.packs, name, mut size) else |_| { "" }
+    if packed != "" { return packed }
+    let at = path(r.repo, id) else |_| { return "" }
+    let fd = fs_open(at) else |_| { return "" }
+    defer fs_close(fd) else |_| {}
+    var shown = front(fd, 1024)
+    if shown.kind == "" { shown = front(fd, 131072) }
+    size = shown.size
+    shown.kind
+}
+
+/// The length of a packed object, or -1 (pack.session_length).
+pub fn packed_length(mut r: Reader, name: str) -> int { pack.session_length(mut r.packs, name) }
+
 fn loose_present(mut r: Reader, id: oid.Oid) -> bool ! StoreErrors {
     r.loose += 1
     fs.exists(path(r.repo, id)?)
