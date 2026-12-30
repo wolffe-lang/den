@@ -159,6 +159,15 @@
 - `--date` with some of these dates is read by Git as another date, most often
   one of the current year. den refuses them.
 
+### The gate checks its own markers first
+
+- 35 tools count den's work in a copy of the source, which they mark by finding
+  places in its text. When the source moves on, such a marker can stop the gate
+  hours in, or find nothing and count wrongly. `tools/markers-test.py` runs each of
+  them alone, in seconds and before anything is built, and holds what it inserts,
+  and into which function, to `tests/markers.json`. After an intended change,
+  `--record` writes that file anew, to be read in review.
+
 ### Warm status is held to the bytes it keeps
 
 - `tools/status-faults-test.py` failed or passed one den binary by the host it ran
