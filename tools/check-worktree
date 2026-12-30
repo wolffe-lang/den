@@ -76,7 +76,7 @@ for tier in native release; do
     tools/env python3 -I tools/tree-holds-test.py --tier "$tier"
     "$WOLF" build $flag --deny-warnings probes/index-holds-client/main.lu -o "target/$tier/index-holds-client"
     tools/env python3 -I tools/index-holds-test.py --tier "$tier"
-    # status's memory in minor faults on the speed rows' fixture, bounded (Linux).
+    # The most a warm status holds, on the speed rows' fixture, bounded (Linux).
     tools/env python3 -I tools/status-faults-test.py --tier "$tier"
     # The same status phase by phase (Linux): each phase's faults and live
     # region bytes, its output held to status's own and the pinned Git's.

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """status's minor page faults, phase by phase: where a warm `status --porcelain`
-on the fault row's fixture (tools/status-fixture.py: 454 files) touches its
+on the memory row's fixture (tools/status-fixture.py: 454 files) touches its
 pages.
 
 probes/status-phases ROOT faults makes the calls status makes, in its order and
@@ -11,7 +11,7 @@ process's minor faults so far and the bytes its live regions hold. Its stdout
 is the rendered status, which must equal `den status --porcelain`'s and the
 pinned Git's byte for byte, so the phases are the ones status runs.
 
-The probe runs as the fault row runs den: 9 times from the restored warm index
+The probe runs as the memory row runs den for its faults: 9 times from the restored warm index
 with optional locks off, from a copy of its binary in memory. The run with the
 fewest faults in all is reported: each phase's faults (the difference from the
 mark before it; the first counts exec, start-up and discovery, the last the
@@ -19,7 +19,7 @@ exit) and its live region bytes, in 64 KiB chunks. The probe is not den: its
 code pages differ, its heap is status's.
 
 This row records; tools/status-faults-test.py bounds. Linux only: elsewhere it
-SKIPs by name, as the fault row does.
+SKIPs by name, as the memory row does.
 """
 import argparse
 import json
