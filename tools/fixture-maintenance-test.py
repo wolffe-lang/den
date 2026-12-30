@@ -228,6 +228,7 @@ def run_observed(held, tool, args, output, report_only, require_launcher=False):
         starts = 0
         probes = []
         problems = []
+        boundary = Counter()
         for entry in launches:
             where, path = entry['site'], entry['path']
             count, children = entry['observed'] if entry['observed'] is not None else inspect(path)
@@ -239,10 +240,10 @@ def run_observed(held, tool, args, output, report_only, require_launcher=False):
                 for argv in unsafe:
                     subcommand = LAUNCH_AUDIT['subcommand'](argv)
                     if subcommand not in IDENTITY_PROBE:
-                        problems.append(f'{where}: raw fixture Git launch ({subcommand or "unknown command"})')
+                        boundary[where, f'raw fixture Git launch ({subcommand or "unknown command"})'] += 1
                 for _, unready in LAUNCH_AUDIT['trace_receivers'](path):
                     if unready:
-                        problems.append(f'{where}: owned Git receiver missing {", ".join(unready)}')
+                        boundary[where, f'owned Git receiver missing {", ".join(unready)}'] += 1
             if contract and count:
                 mode = contract['mode']
                 if mode == 'by-setup-flag':
@@ -259,6 +260,8 @@ def run_observed(held, tool, args, output, report_only, require_launcher=False):
                 problems.append(f'{where}: unclassified or empty private trace')
             elif children:
                 by_site.setdefault(where, Counter()).update(children)
+        for (where, reason), count in sorted(boundary.items()):
+            problems.append(f'{where}: {reason} ({count})')
         details = [{'site': where, 'kind': kind, 'detached': detached, 'count': count}
                    for where, children in sorted(by_site.items())
                    for (kind, detached), count in sorted(children.items())]
