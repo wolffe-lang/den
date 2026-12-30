@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### push and serve no longer read the files they send
+
+- To count what a push or a served fetch sends, den read every file whole, for its
+  type alone (den#532). It now takes the type from where the file is stored. Files
+  in a pack are not read at all; a loose one is read once, when its entry is made.
+- Damage in a file is therefore found while the pack is made and no longer while
+  objects are counted. The words are the same, and nothing has been sent by then.
+
 ### push and serve copy what lies in a pack
 
 - What lies in a local pack was unpacked, checked, searched for deltas and

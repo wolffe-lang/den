@@ -1303,7 +1303,12 @@ Serving, pushing and receiving a push have no object count (den#73). The
 closure to send is walked through one reader, whose cache rebuilds each base
 of a delta chain once (Git's `core.deltaBaseCacheLimit` names the same idea),
 with hashed sets and each object kept as its name's bytes, a type code and a
-size; the pack is then written to a temporary under `TMPDIR` and sent from the
+size. Commits, trees and tags are read for their links, each once. A file has none:
+its type is taken from its pack entry's header, a delta's from the end of its
+chain, or from the start of its loose file, and its content is not read (den#532),
+so damage in it is found when the pack is made, before anything goes out. The
+packs stay open for the whole count. What a server receives is still read whole.
+The pack is then written to a temporary under `TMPDIR` and sent from the
 file in windows. An object that lies in a local pack is copied as its entry lies
 there, a delta too when its base is sent; only the base's distance or name is
 written anew (den#532). Every other object is made, one at a time, each tried
@@ -1321,11 +1326,9 @@ A pushed pack goes through the same streamed indexer as a fetch's
 and is kept as a pack at 100 objects or more, as Git's receive-pack keeps it.
 The rows clone, fetch, push and serve 50,000 objects and i3's public history
 (41,341 objects) with the pinned Git's result, and hold each den process's
-peak memory under 64 MiB plus 1 KiB an object. Serving 50,000 objects costs
-about 8 times Git's CPU on macOS (i3's history about 34 times), as den
-rebuilds, deflates and searches deltas for every object where Git copies its
-stored entries; the remaining bounds
-and their reasons were written up with den#74; that note stays in the
+peak memory under 64 MiB plus 1 KiB an object. A push of i3's history from one
+pack costs about twice Git's CPU on Linux, half of it for reading and parsing
+18,000 trees; the remaining bounds and their reasons were written up with den#74; that note stays in the
 history at commit 3281f37.
 
 `pack.decode`, the whole-stream decoder, remains for its own callers (and a
