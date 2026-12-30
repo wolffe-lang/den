@@ -29,8 +29,9 @@ time, so one binary read 413 on one host and 417 on another. den and Git each
 run 9 times from the restored warm index with optional locks off
 (GIT_OPTIONAL_LOCKS=0), straight from this process: a child's faults count from
 its exec. den runs from a copy of its binary in memory (memfd_create(2), executed
-as /proc/self/fd/N), which maps one page a fault however the page cache holds the
-file the build wrote.
+as /proc/self/fd/N), so that the count does not follow how the page cache holds
+the file the build wrote. A fault may still map many pages: on Linux 6.8 some
+1,000 pages of den's code were there after 430 faults in all.
 
 Linux only: the counter is for glibc and the fixture needs the pinned Linux Git,
 so elsewhere the row SKIPs by name.
