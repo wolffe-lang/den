@@ -438,6 +438,7 @@ class Rows:
             entries = read_pack(path, {l.split()[1]: int(l.split()[0]) for l in lines})
             if {n: e[2] for n, e in entries.items()} != pack.streams:
                 problems.append('%d entries, not the %d of the pack as they were' % (len(entries), len(pack.streams)))
+            path.unlink()   # readable by its owner only, and what target/runs keeps is read by others
         self.verdict('gone', problems)
 
     def mixed(self):
