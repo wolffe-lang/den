@@ -172,8 +172,8 @@ def subcommand(argv):
     return ''
 
 
-def trace_receivers(path):
-    """Return each Git receiver's local readiness, independent of client type."""
+def receiver_events(path):
+    """Read the actual service command and any local Trace2 parameters."""
     receivers = {}
     values = {}
     with path.open(encoding='utf-8', errors='replace') as records:
@@ -186,7 +186,41 @@ def trace_receivers(path):
                     receivers[sid] = argv[-1]
             elif event.get('event') == 'def_param' and event.get('scope') == 'local':
                 values.setdefault(sid, {})[event['param']] = event['value']
-    return [(path, receiver_problems(values.get(sid, {}))) for sid, path in receivers.items()]
+    return [(target, values.get(sid, {})) for sid, target in receivers.items()]
+
+
+def trace_receivers(path):
+    return [(target, receiver_problems(values)) for target, values in receiver_events(path)]
+
+
+def audit_receivers(trace, cwd, owned, read_local):
+    """Verify actual bare receivers, with an on-disk check for omitted events."""
+    count, reads, problems = 0, 0, []
+    for raw, values in receiver_events(trace):
+        count += 1
+        # The shell form is a single quoted path; a literal path with spaces
+        # arrives as one argv word and must not be split.
+        if raw.startswith("'") and raw.endswith("'"):
+            raw, = shlex.split(raw)
+        target = (cwd / raw).resolve()
+        if not target.is_relative_to(owned.resolve()) or target == owned.resolve():
+            problems.append('outside owned fixtures')
+            continue
+        # Some service launches produce start events without local def_param
+        # events. Read the very repository that appeared in the service's argv,
+        # never the source worktree, and do not replace a value Git did report.
+        if any(key not in values for key in (*SETTINGS, 'core.bare')):
+            local = read_local(target)
+            if local.get('core.bare') != 'true':
+                problems.append('not bare')
+                continue
+            reads += 1
+            values = {**local, **values}
+        if values.get('core.bare') != 'true':
+            problems.append('not bare')
+            continue
+        problems.extend(receiver_problems(values))
+    return count, reads, problems
 
 
 def receiver_problems(values):
