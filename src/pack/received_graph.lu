@@ -8,6 +8,8 @@ struct ReceivedGraph {
     start: List[int],
     end: List[int],
     edges: List[byte],
+    positions: List[int],
+    bodies: List[List[byte]],
 }
 
 fn ignore_links(kind: str, data: List[byte]) -> List[byte] {
@@ -22,6 +24,8 @@ fn no_graph() -> ReceivedGraph {
         start: List[int](),
         end: List[int](),
         edges: List[byte](),
+        positions: List[int](),
+        bodies: List[List[byte]](),
     }
 }
 
@@ -60,4 +64,32 @@ pub fn pending_link(ix: Indexed, rank: int, number: int) -> (int, int, str) ! Pa
     }
     let name = oid.hex(id) else |_| { return Unsupported("pack object identity") }
     (child, wanted, name)
+}
+
+// A whole entry can become a base even for a later REF delta. Retain one
+// read window per kind and one for the delta instructions themselves, so a
+// long run of commits cannot evict every blob. The budget is for retention,
+// never acceptance: a miss uses the exact verified extent in entry_data.
+fn receive_window() -> int { 65536 }
+
+fn candidate_class(kind: int) -> int { if kind > 4 then 4 else kind - 1 }
+
+fn start_candidates(mut graph: ReceivedGraph, count: int) {
+    (mut graph.positions).reserve(count)
+    for _ in 0..5 {
+        let payload = List[byte]()
+        (mut graph.bodies).push(take payload)
+    }
+}
+
+fn remember_candidate(mut graph: ReceivedGraph, kind: int, data: List[byte]) {
+    let group = candidate_class(kind)
+    let at = graph.bodies[group].len
+    if data.len > receive_window() - at {
+        (mut graph.positions).push(-1)
+        return
+    }
+    if at == 0 && data.len > 0 { (mut graph.bodies[group]).reserve(receive_window()) }
+    (mut graph.positions).push(at)
+    for b in data { (mut graph.bodies[group]).push(b) }
 }

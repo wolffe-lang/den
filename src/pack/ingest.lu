@@ -203,6 +203,7 @@ fn scan(fd: int, mut t: Table, mut observer: observe.Observer) -> List[byte] ! P
     if t.graph.enabled {
         (mut t.graph.start).reserve(n)
         (mut t.graph.end).reserve(n)
+        start_candidates(mut t.graph, n)
     }
     let table = crc32_table()
     var digest = hash.new1()
@@ -216,7 +217,8 @@ fn scan(fd: int, mut t: Table, mut observer: observe.Observer) -> List[byte] ! P
         if pos >= end { return Unsupported("pack truncated") }
         region page {
             let first = pos
-            let bytes = range_bytes(fd, first, if end - first > 65536 then 65536 else end - first)?
+            let width = receive_window()
+            let bytes = range_bytes(fd, first, if end - first > width then width else end - first)?
             // Start the next page at the next header, with room for the
             // longest size and base. The last page may end mid-header.
             while slot < count && pos < first + bytes.len {
@@ -343,6 +345,7 @@ fn scan_entry(
     if t.graph.enabled {
         (mut t.graph.start).push(-1)
         (mut t.graph.end).push(-1)
+        remember_candidate(mut t.graph, kind, data)
     }
     for _ in 0..20 { (mut t.names).push(0 as byte) }
     if kind < 5 {
@@ -462,6 +465,11 @@ fn children(t: Table, slot: int) -> List[int] {
 
 // One entry's own data (an object or a delta), from its exact extent.
 fn entry_data(fd: int, t: Table, slot: int) -> List[byte] ! PackErrors {
+    if t.graph.enabled && t.graph.positions[slot] >= 0 {
+        let at = t.graph.positions[slot]
+        let group = candidate_class(t.kinds[slot])
+        return t.graph.bodies[group][at..at + t.sizes[slot]]
+    }
     var window = List[byte]()
     let span = t.ends[slot] - t.offsets[slot]
     (mut window).reserve(span)
