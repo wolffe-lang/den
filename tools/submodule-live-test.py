@@ -40,16 +40,19 @@ pinned Git's clone and before the row's first listing of the submodules'
 remotes. tools/submodule-live-moved-test.py uses them to move a submodule
 remote's refs at that point; without them the row is unchanged.
 
-Every row SKIPs by name when github.com:443 is unreachable or when no
-distribution root bundle exists. Run through tools/env.
+Public rows SKIP by name when github.com:443 is unreachable or when no
+distribution root bundle exists. The selected plain-HTTP loopback test
+checks its own endpoint and needs neither. Run through tools/env.
 Sources: git-clone(1), git-submodule(1), git-ls-remote(1) of Git v2.56.0.
 No Git source.
 """
 import argparse
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import shutil
 import statistics
@@ -57,6 +60,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from urllib.parse import urlsplit
 
 GIT_SHA256 = 'c4848492938c4ebfffbefe1fbbaa68b9af90c86d1f6a20e76816c5ff37fcfa60'
 WEB = 'https://github.com/wolffe-lang/wolf-web.git'
@@ -94,6 +98,23 @@ def clone_problem(repo, capture):
         repo, capture['exit'], capture['wall'], said[-300:] or 'nothing on stderr')
 
 
+def selected(name):
+    return not a.only or re.search(a.only, name)
+
+
+def loopback_endpoint(url):
+    """The plain-HTTP fixture never needs DNS or a trust bundle."""
+    try:
+        parsed = urlsplit(url)
+        if parsed.scheme == 'http' and parsed.hostname and parsed.username is None:
+            address = ipaddress.ip_address(parsed.hostname)
+            if address.is_loopback:
+                return str(address), parsed.port if parsed.port is not None else 80
+    except ValueError:
+        pass
+    return None
+
+
 if a.self_test:
     with tempfile.TemporaryDirectory() as scratch:
         missing = Path(scratch) / 'missing.git'
@@ -115,16 +136,26 @@ if not den.is_file():
 names = ['live-wolf-web'] + ['live-%s-gitlinks' % r for r in PINNED] + ['live-wolf-std-ssh']
 if a.timed:
     names = ['live-timed-wolf-web']
-pem = Path(os.environ.get('DEN_LIVE_ROOTS_PEM', '/etc/ssl/certs/ca-certificates.crt'))
-if not pem.is_file():
-    for name in names:
-        print('SKIP %s reason=no distribution root bundle' % name, flush=True)
-    raise SystemExit(0)
-unreachable = live['reachable']('github.com', 443)
-if unreachable:
-    for name in names:
-        print('SKIP %s reason=no network (github.com:443 %s)' % (name, unreachable), flush=True)
-    raise SystemExit(0)
+pem = None
+loopback = (loopback_endpoint(a.web_url)
+            if not a.timed and selected('live-wolf-web') and not any(selected(name) for name in names[1:])
+            else None)
+if loopback is not None:
+    names = ['live-wolf-web']
+    unreachable = live['reachable'](*loopback)
+    if unreachable:
+        raise SystemExit('FAIL live-wolf-web loopback endpoint unreachable: ' + unreachable)
+else:
+    pem = Path(os.environ.get('DEN_LIVE_ROOTS_PEM', '/etc/ssl/certs/ca-certificates.crt'))
+    if not pem.is_file():
+        for name in names:
+            print('SKIP %s reason=no distribution root bundle' % name, flush=True)
+        raise SystemExit(0)
+    unreachable = live['reachable']('github.com', 443)
+    if unreachable:
+        for name in names:
+            print('SKIP %s reason=no network (github.com:443 %s)' % (name, unreachable), flush=True)
+        raise SystemExit(0)
 out = R / 'target/runs' / ('submodule-live-' + a.tier)
 if out.exists():
     shutil.rmtree(out)
@@ -136,11 +167,12 @@ clones = R / 'target/live' / ('submodule-live-' + a.tier)
 if clones.exists():
     shutil.rmtree(clones)
 clones.mkdir(parents=True)
-der, count = live['pem_roots'](pem)
-(out / 'roots.der').write_bytes(der)
 env = {k: v for k, v in os.environ.items() if not k.startswith(('DEN_HTTP', 'GIT_ASKPASS', 'SSH_ASKPASS'))}
-env.update(GIT_TERMINAL_PROMPT='0', GIT_CONFIG_COUNT='1', GIT_CONFIG_KEY_0='protocol.version',
-           GIT_CONFIG_VALUE_0='2', GIT_SSL_CAINFO=str(pem), DEN_TLS_ROOTS=str(out / 'roots.der'))
+env.update(GIT_TERMINAL_PROMPT='0', GIT_CONFIG_COUNT='1', GIT_CONFIG_KEY_0='protocol.version', GIT_CONFIG_VALUE_0='2')
+if pem is not None:
+    der, count = live['pem_roots'](pem)
+    (out / 'roots.der').write_bytes(der)
+    env.update(GIT_SSL_CAINFO=str(pem), DEN_TLS_ROOTS=str(out / 'roots.der'))
 failed = []
 
 
@@ -543,10 +575,6 @@ def timed():
     print('LIVE-TIMED-SUMMARY ' + json.dumps({k: v for k, v in summary.items() if k != 'runs'}, sort_keys=True),
           flush=True)
     verdict('live-timed-wolf-web', [] if ok else ['a clone failed'])
-
-
-def selected(name):
-    return not a.only or __import__('re').search(a.only, name)
 
 
 if a.timed:

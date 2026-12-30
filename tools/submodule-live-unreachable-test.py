@@ -19,8 +19,7 @@ outage:
                          RETRY line, then FAIL live-wolf-web naming the
                          second attempt's failed reads, and no third.
 
-Loopback only, besides the live row's own check that github.com answers.
-Run through tools/env with the pinned Git.
+Loopback only. Run through tools/env with the pinned Git.
 """
 import argparse
 import hashlib
