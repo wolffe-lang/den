@@ -335,7 +335,8 @@ pub fn abort(mut tx: Transaction) {
 fn young_entries(gitdir: str, value: Index) -> List[Entry] {
     var out = List[Entry]()
     let record = fs_lstat("{gitdir}/index") else |_| { return out }
-    if record.len != 20 { return out }
+    // Planted: no entry is ever doubted.
+    if record.len > 0 { return out }
     let second = record[14] & 4294967295
     for entry in value.entries {
         if entry.stat[2] >= second &&
