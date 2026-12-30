@@ -25,6 +25,7 @@ import hashlib
 import json
 import os
 import pathlib
+import runpy
 import shutil
 import subprocess
 import sys
@@ -91,6 +92,7 @@ def damage(pack):
 def serve(repository, damaging):
     """The pinned git-upload-pack with its packfile section damaged (passed
     through unchanged when not damaging: the row's own red witness)."""
+    # upload-pack only serves existing objects; preserve the actual service entry.
     child = subprocess.Popen(['git-upload-pack', repository], stdout=subprocess.PIPE)
     out = sys.stdout.buffer
     pack, inside = bytearray(), False
@@ -136,10 +138,12 @@ def main():
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
     captures = []
+    fixture = runpy.run_path(str(root / 'tools/fixture-git.py'))
 
     def run(argv, cwd, ok=True):
-        q = subprocess.run([str(x) for x in argv], cwd=cwd, capture_output=True, timeout=120)
-        captures.append(dict(argv=[str(x) for x in argv], cwd=str(cwd), exit=q.returncode,
+        command = fixture['fixture_argv']([str(x) for x in argv], G)
+        q = subprocess.run(command, cwd=cwd, capture_output=True, timeout=120)
+        captures.append(dict(argv=command, cwd=str(cwd), exit=q.returncode,
                              stdout=q.stdout.hex(), stderr=q.stderr.hex()))
         (out / 'captures.json').write_text(json.dumps(captures, indent=2) + '\n')
         if ok:
@@ -156,7 +160,7 @@ def main():
     git('add', '.', cwd=upstream)
     git('commit', '-qm', 'base', cwd=upstream)
     origin = out / 'origin.git'
-    git('clone', '-q', '--bare', '--no-local', str(upstream), str(origin), cwd=out)
+    fixture['create_receiver'](G, origin, source=upstream, clone_args=('--no-local',), run=run)
     case = out / 'case-template'
     git('clone', '-q', '--no-local', origin.as_uri(), str(case), cwd=out)
     (upstream / 'f1.txt').write_bytes(b''.join(b'changed line %d\n' % k for k in range(400)))

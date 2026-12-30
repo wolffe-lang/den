@@ -139,7 +139,7 @@ def census(held):
     for name, reason in sorted(held['settled_consumers'].items()):
         if not reason.strip():
             errors.append('missing settled-copy reason ' + name)
-    probes = {key.split(':', 1)[0] for key in held['trace_probes']}
+    probes = {key.split(':', 1)[0] for key in (*held['trace_probes'], *held.get('read_only_services', {}))}
     for name in sorted(set(held['producers']) | probes | set(held['no_git'])):
         if not (ROOT / 'tools' / name).is_file():
             errors.append('missing tool ' + name)

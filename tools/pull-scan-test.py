@@ -23,6 +23,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import threading
@@ -67,15 +68,19 @@ def main():
     assert hashlib.sha256(Path(git).read_bytes()).hexdigest() == 'c4848492938c4ebfffbefe1fbbaa68b9af90c86d1f6a20e76816c5ff37fcfa60'
     den = a.den or str(root / 'target' / a.tier / 'den')
     os.environ['GIT_MERGE_AUTOEDIT'] = 'no'
+    fixture = runpy.run_path(str(root / 'tools/fixture-git.py'))
+
+    def argv_for_child(args):
+        return fixture['fixture_argv']([str(x) for x in args], git)
 
     def run(args, cwd):
-        p = subprocess.run([str(x) for x in args], cwd=cwd, capture_output=True)
+        p = subprocess.run(argv_for_child(args), cwd=cwd, capture_output=True)
         assert p.returncode == 0, (args, p.stdout, p.stderr)
         return p.stdout
 
     def measured(args, cwd):
         """Run args; return exit, stdout, stderr, peak rchar and peak RSS (KiB)."""
-        proc = subprocess.Popen([str(x) for x in args], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        proc = subprocess.Popen(argv_for_child(args), cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         peak = [0]
         done = threading.Event()
 
@@ -115,7 +120,7 @@ def main():
         (origin / '.gitignore').write_text('*.o\nbuild/\nbuild-output\nbuild-tree/\nignored-tree/\n')
         run([git, 'add', '.'], origin)
         run([git, 'commit', '-qm', 'base'], origin)
-        run([git, 'clone', '-q', '--bare', origin, remote], root)
+        fixture['create_receiver'](git, remote, source=origin, run=run)
         run([git, 'clone', '-q', remote.as_uri(), work], root)
         run([git, 'config', 'gc.auto', '0'], work)
         if mode in ('merge', 'rebase'):

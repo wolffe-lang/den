@@ -31,6 +31,7 @@ source.mkdir()
 world = root / 'world'
 rows = []
 proof = runpy.run_path(str(R / 'tools/index-proof.py'))
+fixture_argv = runpy.run_path(str(R / 'tools/fixture-git.py'))['fixture_argv']
 LOOSE = re.compile(r'(^|/)objects/[0-9a-f]{2}/[0-9a-f]{38}$')
 # --no-local is git's file transport. Git keeps the received pack;
 # den installed the same objects loose until den#67, so these rows were
@@ -49,7 +50,7 @@ KNOWN_LOGS = {'local-clone-worktree-absolute', 'local-clone-worktree-relative',
 
 
 def run(exe, args, cwd, data=None):
-    q = subprocess.run([str(exe), *args], cwd=cwd, input=data, capture_output=True, timeout=120)
+    q = subprocess.run(fixture_argv([str(exe), *args], G), cwd=cwd, input=data, capture_output=True, timeout=120)
     return dict(status=q.returncode, stdout=q.stdout.hex(), stderr=q.stderr.hex())
 
 
