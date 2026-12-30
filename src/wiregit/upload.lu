@@ -124,6 +124,7 @@ fn fetch(repo: repository.Repo, args: List[str], c: transport.Channel) -> () ! o
     // den#73: one reader for every have's presence check.
     var reader = object.reader_batch(repo)
     defer object.release(mut reader)
+    object.hold_packs(mut reader)
     var allowed = Map[str, bool]()
     for record in references { if record.id != "unborn" { allowed[record.id] = true } }
     for arg in args {
@@ -133,11 +134,15 @@ fn fetch(repo: repository.Repo, args: List[str], c: transport.Channel) -> () ! o
             (mut wants).push(name)
         } else if arg.starts_with("have ") {
             let name = oid.hex(oid.parse("sha1", arg[5..])?)?
-            let body = object.read_loaded(
-                reader,
-                oid.parse("sha1", name)?,
-                16777216,
-            ) else |e| match e {
+            let id = oid.parse("sha1", name)?
+            // A client names dozens; where each is stored tells its type. One
+            // that is not there, or damaged, is read, for the reason.
+            var size = -1
+            if object.named_kind(mut reader, id, mut size) == "commit" {
+                (mut haves).push(name)
+                continue
+            }
+            let body = object.read_loaded(reader, id, 16777216) else |e| match e {
                 not_found => { continue },
                 invalid => { return invalid },
                 invalid_oid => { return invalid_oid },
@@ -186,8 +191,10 @@ fn fetch(repo: repository.Repo, args: List[str], c: transport.Channel) -> () ! o
         return
     }
     // den#73: one walk of the wants; include-tag adds the tags whose targets
-    // it reached, walking only from them.
-    let omit = have_set(repo, haves)?
+    // it reached, walking only from them. What the client has is found from
+    // where its history meets the wanted one, as a push finds it (held_by), and
+    // not by walking all of it.
+    let omit = held_by(repo, wants, haves)
     var plan = walk_plan(repo, wants, omit)?
     if include_tag {
         var sent = pack.nameset()

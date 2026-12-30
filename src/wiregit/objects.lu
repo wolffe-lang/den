@@ -215,24 +215,6 @@ pub fn plan_into(p: Plan, mut set: pack.NameSet) {
     }
 }
 
-/// The closure of haves, as the set a walk omits.
-pub fn have_set(repo: repository.Repo, haves: List[str]) -> pack.NameSet ! object.StoreErrors {
-    var observer = observe.disabled()
-    have_set_observed(repo, haves, mut observer)?
-}
-
-/// The result and failures of `have_set`, with caller-owned observation.
-pub fn have_set_observed(
-    repo: repository.Repo,
-    haves: List[str],
-    mut observer: observe.Observer,
-) -> pack.NameSet ! object.StoreErrors {
-    var set = pack.nameset()
-    if haves.len == 0 { return set }
-    plan_into(walk_plan_observed(repo, haves, pack.nameset(), mut observer)?, mut set)
-    set
-}
-
 /// walk_plan's names, in walk order, less excluded's.
 pub fn closure(
     repo: repository.Repo,
@@ -310,34 +292,9 @@ fn planned_order(plan: Plan) -> List[int] {
     order
 }
 
-/// The pack of roots minus the closure of haves, written to a temporary by
-/// pack.Writer: each body read through one reader, one at a time, so a
-/// served or pushed pack holds no aggregate of bodies (den#73).
-pub fn pack_file(
-    repo: repository.Repo,
-    roots: List[str],
-    haves: List[str],
-    mode: str,
-) -> PackFile ! object.StoreErrors {
-    var observer = observe.disabled()
-    pack_file_observed(repo, roots, haves, mode, mut observer)?
-}
-
-/// The result and failures of `pack_file`, with caller-owned observation.
-pub fn pack_file_observed(
-    repo: repository.Repo,
-    roots: List[str],
-    haves: List[str],
-    mode: str,
-    mut observer: observe.Observer,
-) -> PackFile ! object.StoreErrors {
-    let omitted = have_set_observed(repo, haves, mut observer)?
-    let planned = walk_plan_observed(repo, roots, omitted, mut observer)?
-    write_plan_observed(repo, planned, mode, mut observer)?
-}
-
-/// The pack of roots for a remote whose advertised refs are haves: less what
-/// held_by finds the remote to have, which needs no have to be whole here.
+/// The pack of roots for a remote whose advertised refs are haves, written to a
+/// temporary: less what held_by finds the remote to have, which needs no have to
+/// be whole here.
 pub fn pack_missing_observed(
     repo: repository.Repo,
     roots: List[str],
@@ -349,7 +306,8 @@ pub fn pack_missing_observed(
     write_plan_observed(repo, planned, mode, mut observer)?
 }
 
-/// A planned closure written as pack_file writes it.
+/// A planned closure written to a temporary pack, one body at a time, so that it
+/// holds no aggregate of bodies (den#73).
 pub fn write_plan(repo: repository.Repo, plan: Plan, mode: str) -> PackFile ! object.StoreErrors {
     var observer = observe.disabled()
     write_plan_observed(repo, plan, mode, mut observer)?

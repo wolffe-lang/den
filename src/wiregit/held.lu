@@ -113,20 +113,22 @@ fn meet(reader: object.Reader, mut p: Past, name: str, held: bool) {
         if held { hold(mut p, known) }
         return
     }
+    region reading { enter(mut p, name, read_or_none(reader, name), held) }
+}
+
+// A commit met for the first time, as it was read.
+fn enter(mut p: Past, name: str, body: object.Object, held: bool) {
     let place = pack.names_len(p.names)
     let _ = pack.names_add(mut p.names, name, "commit")
     var date = 0, tree = false
-    region reading {
-        let body = read_or_none(reader, name)
-        if body.kind == "commit" {
-            date = commit_date(body)
-            for link in links_or_none(body) {
-                if link.kind == "tree" && !tree {
-                    tree = true
-                    add_name(mut p.trees, link.name)
-                } else if link.kind == "commit" {
-                    add_name(mut p.above, link.name)
-                }
+    if body.kind == "commit" {
+        date = commit_date(body)
+        for link in links_or_none(body) {
+            if link.kind == "tree" && !tree {
+                tree = true
+                add_name(mut p.trees, link.name)
+            } else if link.kind == "commit" {
+                add_name(mut p.above, link.name)
             }
         }
     }
@@ -150,19 +152,20 @@ fn start(
 ) -> bool {
     var at = copy name
     loop {
+        let known = pack.names_place(p.names, at)
+        if known >= 0 {
+            if held { hold(mut p, known) }
+            return true
+        }
         var kind = "", next = ""
         region reading {
             let body = read_or_none(reader, at)
             kind = copy body.kind
-            if kind == "tag" {
-                for link in links_or_none(body) { next = copy link.name }
-            }
+            if kind == "tag" { for link in links_or_none(body) { next = copy link.name } }
+            if kind == "commit" { enter(mut p, at, body, held) }
         }
         if kind == "" { return false }
-        if kind == "commit" {
-            meet(reader, mut p, at, held)
-            return true
-        }
+        if kind == "commit" { return true }
         if held {
             let _ = pack.names_add(mut omit, at, "")
             if kind == "tree" { add_name(mut todo, at) }
@@ -201,6 +204,17 @@ pub fn held_by(repo: repository.Repo, roots: List[str], haves: List[str]) -> pac
             let at = heap_take(mut p)
             for i in p.first[at]..p.first[at + 1] {
                 region one { meet(reader, mut p, name_from(p.above, i * 40), p.held[at]) }
+            }
+        }
+        // Those that wait are had. Where dates run backwards, a parent of one may
+        // have been met as new before: it is had as well, and known at no cost.
+        for k in 0..p.heap.len {
+            let at = p.heap[k]
+            for i in p.first[at]..p.first[at + 1] {
+                region one {
+                    let parent = pack.names_place(p.names, name_from(p.above, i * 40))
+                    if parent >= 0 { hold(mut p, parent) }
+                }
             }
         }
     }
