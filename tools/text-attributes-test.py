@@ -8,8 +8,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
+
+fixture_argv = runpy.run_path(str(Path(__file__).with_name('fixture-git.py')))['fixture_argv']
 
 
 def main():
@@ -39,7 +42,7 @@ def main():
     den = a.den or str(root / 'target' / a.tier / 'den')
 
     def run(tool, args, cwd, check=True):
-        p = subprocess.run([str(tool), *map(str, args)], cwd=cwd, capture_output=True)
+        p = subprocess.run(fixture_argv([str(tool), *map(str, args)], git), cwd=cwd, capture_output=True)
         if check:
             assert p.returncode == 0, (tool, args, p.stdout, p.stderr)
         return p

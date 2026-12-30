@@ -5,8 +5,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
+
+fixture_argv = runpy.run_path(str(Path(__file__).with_name('fixture-git.py')))['fixture_argv']
 
 
 def main():
@@ -30,7 +33,7 @@ def main():
     out.mkdir(parents=True)
 
     def run(tool, argv, cwd, check=True):
-        q = subprocess.run([str(tool), *map(str, argv)], cwd=cwd, capture_output=True)
+        q = subprocess.run(fixture_argv([str(tool), *map(str, argv)], git), cwd=cwd, capture_output=True)
         if check:
             assert q.returncode == 0, (argv, q.returncode, q.stderr)
         return q

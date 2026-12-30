@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Pinned Git disabled fields, filter configuration and merge-only effects."""
-import argparse,hashlib,json,os,shutil,subprocess
+import argparse,hashlib,json,os,runpy,shutil,subprocess
 from pathlib import Path
+
+fixture_argv = runpy.run_path(str(Path(__file__).with_name('fixture-git.py')))['fixture_argv']
 
 
 def main():
@@ -15,7 +17,7 @@ def main():
     if out.exists():shutil.rmtree(out)
     out.mkdir(parents=True)
     def run(tool,args,cwd,check=True):
-        q=subprocess.run([str(tool),*map(str,args)],cwd=cwd,capture_output=True)
+        q=subprocess.run(fixture_argv([str(tool),*map(str,args)], git),cwd=cwd,capture_output=True)
         if check:assert q.returncode==0,(args,q.returncode,q.stderr)
         return q
     def g(cwd,*args):return run(git,args,cwd).stdout

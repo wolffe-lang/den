@@ -45,9 +45,12 @@ rmdir" warning).
 import argparse
 import hashlib
 import os
+import runpy
 import shutil
 import subprocess
 from pathlib import Path
+
+fixture_argv = runpy.run_path(str(Path(__file__).with_name('fixture-git.py')))['fixture_argv']
 
 COMMANDS = {
     'ff': ('main', ['merge', 'target']),
@@ -219,7 +222,7 @@ def main():
         d.mkdir(parents=True)
 
     def run(args, cwd, exe=None, ok=True):
-        p = subprocess.run([exe or git, *args], cwd=cwd, capture_output=True, timeout=120)
+        p = subprocess.run(fixture_argv([exe or git, *args], git), cwd=cwd, capture_output=True, timeout=120)
         if ok:
             assert p.returncode == 0, (args, p.stdout[-300:], p.stderr[-300:])
         return p

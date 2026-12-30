@@ -15,6 +15,8 @@ import shutil
 import subprocess
 import zlib
 
+fixture_argv = runpy.run_path(str(Path(__file__).with_name('fixture-git.py')))['fixture_argv']
+
 p = argparse.ArgumentParser()
 p.add_argument('--tier', choices=('native', 'release'), default='native')
 a = p.parse_args()
@@ -33,7 +35,7 @@ failures = []
 
 
 def process(exe, repo, args):
-    q = subprocess.run([exe, *args], cwd=repo, capture_output=True)
+    q = subprocess.run(fixture_argv([exe, *args], GIT), cwd=repo, capture_output=True)
     return dict(args=args, code=q.returncode, out=q.stdout.hex(), err=q.stderr.hex())
 
 
