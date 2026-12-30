@@ -57,7 +57,7 @@ def variable(n):
     return bytes(out)
 
 
-def fixture(n, base_size=1):
+def fixture(n, base_size=1, tree_case=None):
     entries, names = [], []
 
     def add(kind, body, encoded=None):
@@ -71,7 +71,21 @@ def fixture(n, base_size=1):
     # A real REF delta: copy the first byte, insert 'y'. Both blobs reachable.
     code = variable(base_size) + variable(2) + b'\x90\x01\x01y'
     child = add(b'blob', b'xy', entry(7, code, base))
-    tree = add(b'tree', b'100644 a\0' + base + b'100644 b\0' + child)
+    tree_data = b'100644 a\0' + base + b'100644 b\0' + child
+    if tree_case == 'unreached':
+        add(b'tree', b'bad')
+    elif tree_case == 'reached':
+        tree_data = b'bad'
+    elif tree_case == 'type':
+        # The id is present but a directory entry cannot point to a blob.
+        tree_data = b'40000 a\0' + base + b'100644 b\0' + base
+    elif tree_case == 'resolved':
+        # The only path to one blob is through a resolved tree's inserted link.
+        old = b'100644 a\0' + base
+        prior = add(b'tree', old)
+        patch = variable(len(old)) + variable(len(tree_data)) + bytes([0x90, len(old), len(tree_data)-len(old)]) + tree_data[len(old):]
+        encoded = entry(7, patch, prior)
+    tree = add(b'tree', tree_data, encoded if tree_case == 'resolved' else None)
     identity = b'Fixture <fixture@example.invalid> 1700000000 +0000\n'
     parent = b''
     for i in range(n):
@@ -220,6 +234,13 @@ def main():
             print('PASS received-' + tag, error.decode(), 'unchanged', flush=True)
             if args.count and counts(trace)['published']:
                 errors.append('published-' + tag)
+        for tag, error in [('unreached', None), ('resolved', None),
+                           ('reached', b'Unsupported(fsck malformed tree diagnostics)'), ('type', b'invalid')]:
+            entries, names = fixture(2, tree_case=tag)
+            clone(binary, out/tag, pack(entries), names, prefix if args.count else (), error)
+            if args.count and error and counts(trace)['published']:
+                errors.append('published-' + tag)
+            print('PASS received-tree-' + tag, 'refused' if error else 'intact', flush=True)
         # The first 64 KiB of whole blobs can be retained as potential bases.
         # The next byte must mean one reconstruction, never a refused clone.
         for size in (65535, 65536, 65537):
