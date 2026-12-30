@@ -270,8 +270,7 @@ bytes, a type code, a size and a path's number an object; `plan_len`, `plan_name
 `plan_into`), each step in its own region. It reads commits, trees and tags for
 their links, and types a file from its storage (`object.named_kind`,
 `pack.session_typed`) while `object.hold_packs` keeps the packs open;
-`walk_checked` reads files too, for what came from elsewhere (den#532). `have_set` is the omitted closure
-of haves, `plan_more` adds the closure of more roots (include-tag's tags), and
+`walk_checked` reads files too, for what came from elsewhere (den#532). `plan_more` adds the closure of more roots (include-tag's tags), and
 `closure` keeps its names-list answer for its other callers.
 `object.read_object`, `read_loaded` and `read_cached` open a loose file once: one
 above 64 KiB goes in windows into the list they return (`loose_large`), and any
@@ -293,9 +292,10 @@ bytes), never held (den#530). `wiregit.write_plan` orders a plan as
 `pack.Copier` (`copy_begin`, `copy_more`, `copy_made`, `copy_end`) can take from
 the local packs as it is stored, CRC compared and only a delta's base written
 anew, then the rest through the writer, to which `copy_offer` and `writer_offer`
-show the newest copied version of each path (den#532). `pack_file`
-plans and writes; `upload` sends the file in band-1 windows. Push plans with
-`pack_missing_observed`, less what `held_by(repo, roots, haves)` names from the
+show the newest copied version of each path (den#532). `held_by(repo, roots, haves)` names what the other side has: it
+walks commits from both ends to where they meet and opens only the trees there.
+`upload` plans less that, from the client's haves, and sends the file in band-1
+windows. Push plans with `pack_missing_observed`, less the same from the
 advertised refs; it streams the file to a stream peer, and over HTTP
 `transport.exchange_file` ends its one request with it (`http.Tail`).
 Receive-pack finds

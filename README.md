@@ -1320,7 +1320,8 @@ every name and refuses a pack that does not fit. An entry with a wrong CRC is no
 sent: den makes the object from another copy, or ends before anything goes out.
 A push leaves out what the remote's advertised refs reach: commits are
 read newest first from both sides until only the remote's are left, and the
-trees next to the new commits name the rest (den#522). What is missing here is
+trees next to the new commits name the rest (den#522). A fetch that den serves
+leaves out what the client has in the same way. What is missing here is
 passed over, and a shallow remote is sent everything; the packs are never thin.
 A pushed pack goes through the same streamed indexer as a fetch's
 and is kept as a pack at 100 objects or more, as Git's receive-pack keeps it.

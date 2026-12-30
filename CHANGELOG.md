@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### serving a few new commits no longer walks the whole history
+
+- For every fetch, den listed all that the client has, back to its first commit,
+  before it looked at what is new. It now walks from both sides to where the two
+  histories meet, as its push does, and opens only the trees there.
+- An object that is missing here from what the client has no longer stops the fetch.
+
 ### push and serve no longer read the files they send
 
 - To count what a push or a served fetch sends, den read every file whole, for its
