@@ -22,7 +22,7 @@ def test():
     guarded = policy['git_argv'](git, 'status')
     assert policy['fixture_argv'](guarded, git) == guarded, 'the same Git argv gains a second policy prefix'
     with tempfile.TemporaryDirectory(prefix='fixture-git-contract-') as work:
-        root = Path(work)
+        root = Path(work).resolve()  # receiver setup uses the physical path
         for source in (None, root / 'source'):
             commands = []
             receiver = root / 'receiver.git'

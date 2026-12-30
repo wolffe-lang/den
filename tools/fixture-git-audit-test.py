@@ -55,7 +55,7 @@ exec "$DEN_GIT" fetch origin
         parameters[-1]['scope'] = 'command'  # the receiver's own setting matters
         path.write_text(''.join(json.dumps(row) + '\n' for row in [receiver, *parameters]))
         assert audit['trace_receivers'](path) == [('/owned/remote.git', ['receive.autogc'])]
-        root = Path(scratch) / 'owned'
+        root = Path(scratch).resolve() / 'owned'
         root.mkdir()
         target = root / 'remote.git'
         target.mkdir()
