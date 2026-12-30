@@ -1,0 +1,173 @@
+// Files in objects/pack that only say where objects lie: a multi-pack-index over
+// several packs, in one file or in layers (multi-pack-index.d), and the bitmaps
+// beside one or beside a pack. Every pack they speak of has an index of its own,
+// and den reads that one. gitformat-pack(5) and git-multi-pack-index(1) describe
+// them.
+use std.fs
+use fsync
+use hash
+use oid
+
+/// Whether name, an entry of objects/pack, is one of these.
+pub fn listing(name: str) -> bool {
+    name == "multi-pack-index" ||
+        name == "multi-pack-index.d" ||
+        companion(name) ||
+        name.starts_with("pack-") && name.ends_with(".bitmap")
+}
+
+// A bitmap or reverse index beside a multi-pack-index, by whose sum it is named.
+fn companion(name: str) -> bool {
+    name.starts_with("multi-pack-index-") && (name.ends_with(".bitmap") || name.ends_with(".rev"))
+}
+
+fn remove_if(path: str) -> bool ! PackErrors {
+    fs.remove(path) else |e| match e {
+        not_found => { return false },
+        denied => { return denied },
+        io => { return io },
+    }
+    true
+}
+
+/// Take away what lists several packs, for a caller about to remove packs: Git
+/// reads such a list first, and one that names a pack no longer there is an
+/// error to it. The file that names the packs goes first and its going is made
+/// durable, so that a cut leaves a whole list or none; what is left then is read
+/// by nobody, and the next call removes it.
+pub fn drop_multi_index(gitdir: str) -> () ! PackErrors {
+    let dir = "{gitdir}/objects/pack"
+    let layers = "{dir}/multi-pack-index.d"
+    if remove_if("{dir}/multi-pack-index")? { fsync.dir(dir, "ordered") else |_| { return io } }
+    let layered = fs.is_dir(layers)
+    if layered && remove_if("{layers}/multi-pack-index-chain")? {
+        fsync.dir(layers, "ordered") else |_| { return io }
+    }
+    for entry in fs.entries(dir)? {
+        let name = str_from_utf8(entry.name) else ""
+        if companion(name) { let _ = remove_if("{dir}/{name}")? }
+    }
+    if !layered { return }
+    for entry in fs.entries(layers)? {
+        let name = str_from_utf8(entry.name) else ""
+        if companion(name) || name.starts_with("multi-pack-index-") && name.ends_with(".midx") {
+            let _ = remove_if("{layers}/{name}")?
+        }
+    }
+    // Not empty: a file that is none of these is there, and stays.
+    fs.remove_dir(layers) else |_| {}
+}
+
+/// Look at these files for fsck, which must not call a store sound that Git
+/// finds fault with: each is whole by its own sum, and each pack a list names is
+/// there. What Git says of a damaged one is not followed: it is refused by name.
+pub fn check_listings(gitdir: str) -> () ! PackErrors {
+    let dir = "{gitdir}/objects/pack"
+    let entries = fs.entries(dir) else |e| match e {
+        not_found => { return },
+        denied => { return denied },
+        io => { return io },
+    }
+    for entry in entries {
+        let name = str_from_utf8(entry.name) else ""
+        if !listing(name) { continue }
+        if name == "multi-pack-index.d" {
+            check_layers(dir, "{dir}/{name}")?
+        } else if name == "multi-pack-index" {
+            let _ = check_list(dir, "{dir}/{name}")?
+        } else if !name.ends_with(".rev") {
+            let _ = check_summed("{dir}/{name}", "BITM", "fsck pack bitmap diagnostics")?
+        }
+    }
+}
+
+fn list_fault() -> str { "fsck multi-pack-index diagnostics" }
+
+// Each layer the chain names, by its sum. A layer it does not name is not read.
+fn check_layers(dir: str, layers: str) -> () ! PackErrors {
+    let chain = fs.read_text("{layers}/multi-pack-index-chain") else |e| match e {
+        not_found => { return },
+        denied => { return denied },
+        _ => { return Unsupported(list_fault()) },
+    }
+    for line in chain.split("\n") {
+        if line == "" { continue }
+        let _ = oid.parse("sha1", line) else |_| { return Unsupported(list_fault()) }
+        let path = "{layers}/multi-pack-index-{line}"
+        if !fs.exists("{path}.midx") || check_list(dir, "{path}.midx")? != line {
+            return Unsupported(list_fault())
+        }
+        if fs.exists("{path}.bitmap") {
+            let _ = check_summed("{path}.bitmap", "BITM", "fsck pack bitmap diagnostics")?
+        }
+    }
+}
+
+// Whether path begins with magic and ends with the sum of what is before; that
+// sum. Read in parts, for a list may be large.
+fn check_summed(path: str, magic: str, fault: str) -> str ! PackErrors {
+    let fd = fs_open(path)?
+    defer fs_close(fd) else |_| {}
+    let size = file_size(fd)?
+    if size < 32 { return Unsupported(fault) }
+    if !same(range_bytes(fd, 0, 4)?, magic.bytes()) { return Unsupported(fault) }
+    var state = hash.new1(), pos: int = 0
+    while pos < size - 20 {
+        region window {
+            let count = if size - 20 - pos > 65536 then 65536 else size - 20 - pos
+            let bytes = range_bytes(fd, pos, count)?
+            hash.update1(mut state, bytes)
+            pos += count
+        }
+    }
+    let trailer = range_bytes(fd, size - 20, 20)?
+    if !same(hash.final1(take state), trailer) { return Unsupported(fault) }
+    let id = oid.from_bytes("sha1", trailer) else |_| { return Unsupported(fault) }
+    oid.hex(id) else |_| { return Unsupported(fault) }
+}
+
+// One list: its sum, and that every pack it names is there. The header is
+// "MIDX", a version, the hash (1: SHA-1), the number of chunks, that of layers
+// beneath, and in four bytes that of packs. A table of chunks follows, each a
+// name of four bytes and an offset of eight; PNAM holds the packs' index names,
+// each ended by a nought.
+fn check_list(dir: str, path: str) -> str ! PackErrors {
+    let sum = check_summed(path, "MIDX", list_fault())?
+    let fd = fs_open(path)?
+    defer fs_close(fd) else |_| {}
+    let size = file_size(fd)?
+    let header = range_bytes(fd, 0, 12)?
+    let chunks = header[6] as int, packs = be32(header, 8)
+    if header[5] as int != 1 || 12 + (chunks + 1) * 12 > size - 20 {
+        return Unsupported(list_fault())
+    }
+    let table = range_bytes(fd, 12, (chunks + 1) * 12)?
+    var start = -1, end = -1
+    for i in 0..chunks {
+        if same(table[i * 12..i * 12 + 4], "PNAM".bytes()) {
+            if be32(table, i * 12 + 4) != 0 || be32(table, i * 12 + 16) != 0 {
+                return Unsupported(list_fault())
+            }
+            start = be32(table, i * 12 + 8)
+            end = be32(table, i * 12 + 20)
+        }
+    }
+    if start < 0 || end < start || end > size - 20 { return Unsupported(list_fault()) }
+    let names = range_bytes(fd, start, end - start)?
+    var at = 0, seen = 0
+    while seen < packs {
+        let from = at
+        while at < names.len && names[at] as int != 0 { at += 1 }
+        if at == names.len { return Unsupported(list_fault()) }
+        let name = str_from_utf8(names[from..at]) else |_| { return Unsupported(list_fault()) }
+        if !name.starts_with("pack-") || !name.ends_with(".idx") || name.contains("/") {
+            return Unsupported(list_fault())
+        }
+        if !fs.exists("{dir}/{name}") || !fs.exists("{dir}/{name[0..name.len - 4]}.pack") {
+            return Unsupported(list_fault())
+        }
+        at += 1
+        seen += 1
+    }
+    sum
+}

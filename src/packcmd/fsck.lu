@@ -732,6 +732,7 @@ fn fsck(args: List[str]) -> int ! object.StoreErrors {
     let check_graph = (repo.config["core.commitgraph"] else "true") != "false"
     let split = check_graph && fs.exists("{repo.gitdir}/objects/info/commit-graphs")
     var items = checked_store(repo, split)?
+    pack.check_listings(repo.gitdir)?
     var messages = List[str](),
         broken = Map[str, int](),
         missing = Map[str, str](),

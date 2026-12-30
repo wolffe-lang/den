@@ -375,6 +375,9 @@ fn finish_retirement(
 ) -> () ! object.StoreErrors {
     let journal = "{repo.gitdir}/objects/info/den-repack-retire"
     let dir = "{repo.gitdir}/objects/pack"
+    // The record of what is to go is on the disk: a list of packs goes before the
+    // first pack it names, and a cut from here on is taken up again.
+    if old_names.len > 0 { pack.drop_multi_index(repo.gitdir)? }
     for old in old_names {
         let stem = "{dir}/pack-{old}"
         // Each removal is irreversible: the replacement must still be the pair
@@ -389,7 +392,13 @@ fn finish_retirement(
         if fail == "hold-after-pack-removal" { hold_between_removals()? }
         if fs.exists("{stem}.idx") { fs.remove("{stem}.idx")?; fsync.dir(dir, "ordered")? }
         if fs.exists("{stem}.rev") { fs.remove("{stem}.rev")?; fsync.dir(dir, "ordered")? }
+        if fs.exists("{stem}.bitmap") {
+            fs.remove("{stem}.bitmap")?
+            fsync.dir(dir, "ordered")?
+        }
     }
+    // Git may have written another meanwhile, over the packs now gone.
+    if old_names.len > 0 { pack.drop_multi_index(repo.gitdir)? }
     fs.remove(journal)?
     fsync.dir("{repo.gitdir}/objects/info", "ordered")?
 }

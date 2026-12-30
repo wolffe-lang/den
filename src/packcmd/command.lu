@@ -73,6 +73,7 @@ fn loose_entries(repo: repository.Repo, compact: bool, mut graph: pack.Members) 
         if prefix == "pack" {
             for item in fs.entries("{root}/pack")? {
                 let name = str_from_utf8(item.name) else ""
+                if pack.listing(name) { continue }
                 if !name.starts_with("pack-") {
                     return Unsupported("object inventory temporary or garbage")
                 }
