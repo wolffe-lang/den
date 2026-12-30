@@ -11,6 +11,11 @@ of one file among thirty others, in one pack.
                      commit once more in each of the two listings of the refs
   push-work-new      twenty commits more, loose: their files are read once, to be
                      made, and each path's newest packed version once, as a base
+  push-work-next     one commit more, fetched by the pinned Git, which has the rest,
+                     from a repository of 61 commits in one pack: the trees of the
+                     new commit and of the one before it, no file. Of the 61 commits it
+                     reads those that Git names as its own, once each, the new one
+                     twice, and the tag and its commit in each of three requests
 
 The counts of the marked den are of its own process. Run through tools/env.
 """
@@ -58,18 +63,23 @@ class Test:
                            cwd=self.work, env=self.env, capture_output=True, check=True)
         return collections.Counter(q.stdout.decode().split())
 
-    def judge(self, row, argv, cwd, want):
+    def judge(self, row, argv, cwd, want, keep=False):
         remote = self.out / 'remote.git'
-        shutil.rmtree(remote, ignore_errors=True)
-        self.run(self.git, 'init', '-q', '--bare', '-b', 'main', remote)
-        q = subprocess.run([str(a) for a in argv], cwd=remote if cwd is None else cwd, env=self.env,
+        if not keep:
+            shutil.rmtree(remote, ignore_errors=True)
+            self.run(self.git, 'init', '-q', '--bare', '-b', 'main', remote)
+        trace = self.out / 'packets'
+        trace.unlink(missing_ok=True)
+        q = subprocess.run([str(a) for a in argv], cwd=remote if cwd is None else cwd, env=dict(self.env, GIT_TRACE_PACKET=str(trace)),
                            stdin=subprocess.DEVNULL, capture_output=True, timeout=300)
         read = collections.Counter(re.findall(r'(?m)^TREEDIFF-OBJ kind=(\S+)', q.stderr.decode(errors='replace')))
+        named = set(re.findall(r'fetch> have (\w+)', trace.read_text())) if trace.exists() else set()
+        want = want + collections.Counter(commit=len(named))
         problems = ['exit %d: %s' % (q.returncode, q.stderr.decode(errors='replace')[-200:])] if q.returncode else []
         if not problems:
             self.run(self.git, 'fsck', '--full', '--strict', cwd=remote)
         problems += ['%d %ss read, not %d' % (read[k], k, want[k]) for k in ('commit', 'tree', 'tag', 'blob') if read[k] != want[k]]
-        print(('FAIL ' if problems else 'PASS ') + 'push-work-' + row + ' ' + '; '.join(problems) + ' ' + str(dict(read)), flush=True)
+        print(('FAIL ' if problems else 'PASS ') + 'push-work-' + row + ' ' + '; '.join(problems) + ' ' + str(dict(read, named=len(named))), flush=True)
         self.failed += bool(problems)
 
     def rows(self):
@@ -102,6 +112,10 @@ class Test:
         want = self.kinds('main', 'v1') + tips + collections.Counter(commit=new['commit'], tree=new['tree'] + 2)
         want['blob'] = new['blob'] + 1
         self.judge('new', push, self.work, want)
+        self.commit(60)
+        self.run(self.git, 'repack', '-adq', cwd=self.work)
+        self.judge('next', [self.git, 'fetch', '-q', '--upload-pack=' + str(serve), self.work.as_uri(),
+                            'main:refs/heads/main'], None, collections.Counter(commit=2 + 3, tag=3, tree=4), keep=True)
 
 
 def main():
@@ -111,8 +125,8 @@ def main():
     test = Test(parser.parse_args())
     test.rows()
     if test.failed:
-        raise SystemExit('FAIL push-work: %d of 3 rows' % test.failed)
-    print('push-work: 3 rows; zero skips')
+        raise SystemExit('FAIL push-work: %d of 4 rows' % test.failed)
+    print('push-work: 4 rows; zero skips')
 
 
 if __name__ == '__main__':

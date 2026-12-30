@@ -40,6 +40,13 @@ Over file:
   push-missing-graphs      24 generated histories with merges, several refs and
                            dates in no order
 
+A fetch by the pinned Git from den, over file:
+  push-missing-served      the same 24 histories, the other way: who fetches has three
+                           branches and a commit of its own. All it lacks comes, and
+                           at most a tenth more objects than from Git
+  push-missing-served-hole a file of an old commit is missing at den's side, and the
+                           client has it: the new commit is served all the same
+
 Over http:
   push-missing-lie         the server names a commit that it does not have: the
                            push fails by name, is sent once, and no ref moves
@@ -393,6 +400,22 @@ class Rows:
             if self.wanted(row):
                 self.beside(row, where, 'file', ['main:refs/heads/main'], None if more else count, 10 if more else 0)
 
+    def history(self, r):
+        """Thirty commits with merges and dates in no order, a branch at each, for fast-import."""
+        stream = []
+        for n in range(1, 31):
+            parents = sorted(r.sample(range(max(1, n - 8), n), min(n - 1, r.choice((1, 1, 1, 2)))))
+            if n > 1 and r.random() < 0.05:
+                parents = []
+            stream.append('commit refs/heads/c%d\nmark :%d\ncommitter T <t@example.invalid> %d +0000\ndata 1\nm\n' % (
+                n, n, 1700000000 + r.choice((n * 60, n * 60, r.randrange(-90000, 90000)))))
+            stream += ['%s :%d\n' % (word, p) for word, p in zip(('from', 'merge'), parents)]
+            for _ in range(r.randrange(1, 4)):
+                data = '%d\n' % r.randrange(12)
+                stream.append('M 100644 inline %s/%s\ndata %d\n%s\n' % (
+                    r.choice('ab'), r.choice('xyz'), len(data), data))
+        return ''.join(stream).encode()
+
     def graphs(self):
         problems, totals = [], dict(git=0, den=0, needed=0, all=0)
         for seed in range(24):
@@ -400,19 +423,7 @@ class Rows:
             work, remote = where / 'work', where / 'remote.git'
             self.run(self.git, 'init', '-q', '-b', 'main', work)
             self.run(self.git, 'init', '-q', '--bare', '-b', 'main', remote)
-            stream = []
-            for n in range(1, 31):
-                parents = sorted(r.sample(range(max(1, n - 8), n), min(n - 1, r.choice((1, 1, 1, 2)))))
-                if n > 1 and r.random() < 0.05:
-                    parents = []
-                stream.append('commit refs/heads/c%d\nmark :%d\ncommitter T <t@example.invalid> %d +0000\ndata 1\nm\n' % (
-                    n, n, 1700000000 + r.choice((n * 60, n * 60, r.randrange(-90000, 90000)))))
-                stream += ['%s :%d\n' % (word, p) for word, p in zip(('from', 'merge'), parents)]
-                for _ in range(r.randrange(1, 4)):
-                    data = '%d\n' % r.randrange(12)
-                    stream.append('M 100644 inline %s/%s\ndata %d\n%s\n' % (
-                        r.choice('ab'), r.choice('xyz'), len(data), data))
-            self.run(self.git, 'fast-import', '--quiet', cwd=work, data=''.join(stream).encode())
+            self.run(self.git, 'fast-import', '--quiet', cwd=work, data=self.history(r))
             have, push = r.sample(range(1, 31), 3), r.sample(range(1, 31), 2)
             self.run(self.git, 'push', '-q', remote, *('c%d:refs/heads/h%d' % (n, n) for n in have), cwd=work)
             self.receiving(remote)
@@ -434,6 +445,86 @@ class Rows:
         if totals['den'] > totals['git'] * 1.1:
             problems.append('%(den)d objects for Git\'s %(git)d, of %(needed)d the remotes lack' % totals)
         self.verdict('graphs', problems[:6], totals)
+
+    def serving(self):
+        serve = self.out / 'bin/den-upload'
+        serve.write_text('#!/bin/sh\nexec "%s" upload-pack "$@"\n' % self.den)
+        serve.chmod(0o755)
+        return serve
+
+    def hole(self):
+        where = self.place('hole')
+        work, client = self.repository(where)
+        self.commit(work, 'three', small=b'small\n')
+        lost = self.run(self.git, 'rev-parse', 'main~1:big', cwd=work)
+        (work / '.git/objects' / lost[:2] / lost[2:]).unlink()
+        q = subprocess.run([self.git, '-c', 'protocol.version=2', 'fetch', '-q', '--upload-pack=' + str(self.serving()), work.as_uri(),
+                            'main:refs/heads/new'], cwd=client, env=self.env, stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+        problems = ['exit %d %s' % (q.returncode, q.stderr.decode(errors='replace')[-200:])] if q.returncode else []
+        if not problems:
+            self.run(self.git, 'fsck', '--full', cwd=client)
+            if self.run(self.git, 'rev-parse', 'new', cwd=client) != self.run(self.git, 'rev-parse', 'main', cwd=work):
+                problems.append('another commit arrived')
+        self.verdict('served-hole', problems, {})
+
+    def served(self):
+        """The graphs' histories: a client that has three branches fetches two others from den."""
+        problems, totals, tmp = [], dict(den=0, git=0, needed=0, all=0), self.out / 'serving'
+        serve = self.serving()
+        tmp.mkdir()
+        for seed in range(24):
+            r, where = random.Random(seed), self.place('served')
+            work, client = where / 'work', where / 'client'
+            self.run(self.git, 'init', '-q', '-b', 'main', work)
+            self.run(self.git, 'init', '-q', '-b', 'main', client)
+            self.run(self.git, 'fast-import', '--quiet', cwd=work, data=self.history(r))
+            have, wanted = r.sample(range(1, 31), 3), r.sample(range(1, 31), 2)
+            self.run(self.git, 'config', 'fetch.unpackLimit', '1', cwd=client)
+            for key, value in (('gc.auto', '0'), ('maintenance.auto', 'false')):
+                self.run(self.git, 'config', key, value, cwd=client)
+            self.run(self.git, 'fetch', '-q', work, *('c%d:refs/heads/h%d' % (n, n) for n in have), cwd=client)
+            self.run(self.git, 'checkout', '-q', 'h%d' % have[0], cwd=client)
+            self.commit(client, 'own', own=b'%d\n' % seed)
+            before = set((client / '.git/objects/pack').glob('*.idx'))
+            there = {line.split()[0] for line in self.run(
+                self.git, 'rev-list', '--objects', '--all', cwd=client).split('\n')}
+            reached = {line.split()[0] for line in self.run(
+                self.git, 'rev-list', '--objects', *('c%d' % n for n in wanted), cwd=work).split('\n')}
+            # Git's own, by fetch-pack, which asks for no thin pack: den sends none.
+            twin = where / 'twin'
+            shutil.copytree(client, twin)
+            self.run(self.git, '-c', 'protocol.version=2', 'fetch-pack', '-q', '-k', '--no-progress', work.as_uri(),
+                     *('refs/heads/c%d' % n for n in wanted), cwd=twin)
+            git = sum(len(self.run(self.git, 'show-index', data=index.read_bytes()).splitlines())
+                      for index in (twin / '.git/objects/pack').glob('*.idx') if client / index.relative_to(twin) not in before)
+            # Git keeps such a pack by a file only its owner may read, which the gate's evidence may not hold.
+            for keep in (twin / '.git/objects/pack').glob('*.keep'):
+                keep.unlink()
+            q = subprocess.run([self.git, '-c', 'protocol.version=2', 'fetch', '-q', '--upload-pack=' + str(serve), work.as_uri(),
+                                *('c%d:refs/heads/p%d' % (n, n) for n in wanted)], cwd=client,
+                               env=dict(self.env, TMPDIR=str(tmp)), stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+            sent = set()
+            for index in set((client / '.git/objects/pack').glob('*.idx')) - before:
+                sent |= {line.split()[1] for line in self.run(self.git, 'show-index', data=index.read_bytes()).splitlines()}
+            if q.returncode:
+                problems.append('graph %d: exit %d %s' % (seed, q.returncode, q.stderr.decode(errors='replace')[-200:]))
+                continue
+            for n in wanted:
+                if self.run(self.git, 'rev-parse', 'p%d' % n, cwd=client) != self.run(self.git, 'rev-parse', 'c%d' % n, cwd=work):
+                    problems.append('graph %d: another commit at p%d' % (seed, n))
+            self.run(self.git, 'fsck', '--full', cwd=client)
+            if reached - there - sent:
+                problems.append('graph %d: %d objects lacked and not sent' % (seed, len(reached - there - sent)))
+            totals['all'] += len(reached)
+            totals['needed'] += len(reached - there)
+            totals['den'] += len(sent)
+            totals['git'] += git
+        if totals['den'] > totals['git'] * 1.1:
+            problems.append('%(den)d objects for Git\'s %(git)d, of %(needed)d the clients lack' % totals)
+        if list(tmp.iterdir()):
+            problems.append('left behind: %s' % [p.name for p in tmp.iterdir()][:3])
+        self.verdict('served', problems[:6], totals)
+        self.hole()
 
     def lie(self):
         where = self.place('lie')
@@ -462,7 +553,7 @@ def main():
     rows = Rows(parser.parse_args())
     rows.common()
     rows.deltas()
-    for name in ('merge', 'revert', 'borrowed', 'shallow', 'damaged', 'graphs', 'lie'):
+    for name in ('merge', 'revert', 'borrowed', 'shallow', 'damaged', 'graphs', 'served', 'lie'):
         if name == 'damaged' or rows.wanted(name):
             getattr(rows, name)()
     shutil.rmtree(rows.pki)
