@@ -48,7 +48,16 @@ def pack(entries):
     return body + sha1(body).digest()
 
 
-def fixture(n):
+def variable(n):
+    out = bytearray()
+    while n >= 128:
+        out.append(128 | (n & 127))
+        n >>= 7
+    out.append(n)
+    return bytes(out)
+
+
+def fixture(n, base_size=1):
     entries, names = [], []
 
     def add(kind, body, encoded=None):
@@ -57,9 +66,11 @@ def fixture(n):
         entries.append(encoded or entry((b'', b'commit', b'tree', b'blob').index(kind), body))
         return name
 
-    base = add(b'blob', b'x')
+    data = b'x' * base_size
+    base = add(b'blob', data)
     # A real REF delta: copy the first byte, insert 'y'. Both blobs reachable.
-    child = add(b'blob', b'xy', entry(7, b'\x01\x02\x90\x01\x01y', base))
+    code = variable(base_size) + variable(2) + b'\x90\x01\x01y'
+    child = add(b'blob', b'xy', entry(7, code, base))
     tree = add(b'tree', b'100644 a\0' + base + b'100644 b\0' + child)
     identity = b'Fixture <fixture@example.invalid> 1700000000 +0000\n'
     parent = b''
@@ -209,6 +220,22 @@ def main():
             print('PASS received-' + tag, error.decode(), 'unchanged', flush=True)
             if args.count and counts(trace)['published']:
                 errors.append('published-' + tag)
+        # The first 64 KiB of whole blobs can be retained as potential bases.
+        # The next byte must mean one reconstruction, never a refused clone.
+        for size in (65535, 65536, 65537):
+            entries, names = fixture(1, size)
+            profile = out/'profile'
+            flags = ['valgrind', '-q', '--tool=callgrind', '--compress-strings=no',
+                     f'--callgrind-out-file={profile}', '--'] if args.count else ()
+            clone(binary, out/f'base-{size}', pack(entries), names, flags)
+            print(f'PASS received-base-{size} intact', flush=True)
+            if args.count:
+                used = inflations(profile)
+                wanted = len(entries) + int(size > 65536)
+                ok = used == wanted
+                print('PASS' if ok else 'FAIL', f'received-base-work-{size} observed={used} expected={wanted}', flush=True)
+                if not ok:
+                    errors.append(f'base-{size}')
         if args.count:
             for n in (128, 2048):
                 entries, names = fixture(n)
