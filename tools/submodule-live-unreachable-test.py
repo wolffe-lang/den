@@ -89,9 +89,9 @@ def scenario(outage, tier, git, Server, StallServer):
         print('live| ' + line, flush=True)
     skipped = [line for line in lines if line.startswith('SKIP live-wolf-web ')]
     if skipped and q.returncode == 0:
-        print('SKIP %s reason=the live row skipped: %s' % (name, skipped[0].split(' reason=', 1)[-1]), flush=True)
+        print('FAIL %s reason=the local row skipped: %s' % (name, skipped[0].split(' reason=', 1)[-1]), flush=True)
         shutil.rmtree(srv, ignore_errors=True)
-        return True
+        return False
     want_retries, want_verdicts, want_exit = WANT[outage]
     retries = [line for line in lines if line.startswith('RETRY ')]
     verdicts = [line for line in lines if line.startswith(('PASS live-wolf-web', 'FAIL live-wolf-web'))]

@@ -88,11 +88,10 @@ def main():
         print('live| ' + line, flush=True)
     skipped = [line for line in lines if line.startswith('SKIP live-wolf-web ')]
     if skipped and q.returncode == 0:
-        # The live row has no network or no root bundle: it measured nothing.
-        print('SKIP submodule-live-moved reason=the live row skipped: ' + skipped[0].split(' reason=', 1)[-1],
+        print('FAIL submodule-live-moved reason=the local row skipped: ' + skipped[0].split(' reason=', 1)[-1],
               flush=True)
         shutil.rmtree(srv, ignore_errors=True)
-        return 0
+        return 1
     problems = []
     verdicts = [line for line in lines if line.startswith(('PASS live-wolf-web', 'FAIL live-wolf-web'))]
     if verdicts != ['PASS live-wolf-web']:
