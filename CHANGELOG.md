@@ -159,6 +159,14 @@
 - `--date` with some of these dates is read by Git as another date, most often
   one of the current year. den refuses them.
 
+### Warm status is held to the bytes it keeps
+
+- `tools/status-faults-test.py` failed or passed one den binary by the host it ran
+  on: 417 page faults on one, 413 on another, with 415 allowed (den#540). It now
+  counts the bytes status holds, from outside, at the C library's allocator
+  (`tools/status-window.c`), and allows 1,160,888 on both tiers. One 64 KiB chunk
+  kept to the end is over that. The page faults are a report without a bound.
+
 ### Warm status is held to fewer page faults
 
 - `tools/status-faults-test.py` allowed 448 and 422 page faults, set when den

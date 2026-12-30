@@ -269,14 +269,16 @@ Git's from one take to the next, and a sharp line at 2.0 failed it in one of
 four. Each fix removes its entries. Like the speed rows, they are measured only
 in a performance block (`DEN_PERF_ROWS=1`).
 
-A warm `status`'s memory is gated in minor page faults instead, by
-`tools/status-faults-test.py` (Linux only): the least of nine runs on the same
-fixture, den run from a copy of its binary in memory so that the count does
-not depend on how the host's page cache maps the file, against a bound of the
-measure plus half a chunk (415 native, 365 release; Git reads about 170). The
-bounds hold for the pinned toolchain and 4 KiB pages; after a move of either
-they are measured again by the rule the test states, never loosened by hand. A
-rise of less than one 64 KiB chunk still passes.
+A warm `status`'s memory is gated in bytes instead, by `tools/status-faults-test.py`
+(Linux only): the most that den holds between its first look for the repository
+and the first write of its result, counted at the C library's allocator by
+`tools/status-window.c`, which is preloaded into the unchanged den. The bound,
+1,160,888 bytes on both tiers, is the measure plus half a 64 KiB chunk, so one
+chunk more fails it. The count does not depend on the host. The page faults of
+the same run are printed beside Git's as a report: they count the loader and the
+kernel's mapping too, and moved by 4 between two hosts for one binary (den#540).
+After a move of the toolchain the bound is measured again by the rule the test
+states, never raised by hand. A rise of less than half a chunk still passes.
 
 Every peak read through `tools/minimal-parent.c`, den's and Git's alike, is read
 with the measured program's own file evicted from the page cache just before it
