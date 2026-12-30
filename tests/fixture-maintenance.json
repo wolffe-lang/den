@@ -202,6 +202,9 @@
     "diff-refresh": ["diff-refresh-test.py", "--tier", "native"],
     "diff-racy": ["diff-racy-test.py", "--tier", "native"]
   },
+  "read_only_services": {
+    "fetch-damage-test.py:serve": "Invoke the pinned upload-pack service directly; it only reads repository objects."
+  },
   "settled_consumers": {
     "refs-cleanup-measure.py": "Copies the retained refs seed before observing switch and reset on independent copies.",
     "refs-tag-date-measure.py": "Copies the retained refs seed before producing a dated object and tag reflog.",
