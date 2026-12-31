@@ -43,7 +43,7 @@ def main():
     source = out / 'source.git'
     if source.exists():
         shutil.rmtree(source)
-    # All targets are independent copies of this owned bare receiver.
+    # The real Git receivers use this owned bare repository as their template.
     FIXTURE_GIT['create_receiver'](git, source, run=run)
     def object_id(*args, data=None):
         return run([git, *args], source, data).stdout.strip().decode()
@@ -64,9 +64,25 @@ def main():
     target = out / 'target.git'
     failures = []
     namespaces = ('refs/heads/item', 'refs/tags/item', 'refs/notes/item', 'refs/stash', 'refs/custom/item', 'refs/remotes/item')
-    peers = [(git, [])] if a.oracle_only else [(git, []), (den, [])]
+    peers = [(git, [], source, target)]
+    if not a.oracle_only:
+        peers.append((den, [], source, target))
     if a.receive_peer:
-        peers.append((git, ['--receive-pack=' + str(root / 'target' / a.tier / 'receive-service')]))
+        receive = root / 'target' / a.tier / 'receive-service'
+        den_source = out / 'den-receiver.git'
+        if den_source.exists():
+            shutil.rmtree(den_source)
+        shutil.copytree(source, den_source)
+        # Den does not run Git's receive-side maintenance and refuses this key.
+        run([git, 'config', '--local', '--unset', 'receive.autogc'], den_source)
+        # Every Den-only target is a copy of this template with only its refs changed.
+        # A flush requests no updates but checks the actual service's configuration.
+        probe = run([receive, den_source], source, b'0000', check=False)
+        if probe.returncode or probe.stderr or b'capabilities^{}\0' not in probe.stdout or not probe.stdout.endswith(b'0000'):
+            print(f'FAIL wire-policy-den-receiver-config exit={probe.returncode}: {probe.stderr.decode(errors="replace").strip()}', flush=True)
+            return 1
+        print('PASS wire-policy-den-receiver-config', flush=True)
+        peers.append((git, ['--receive-pack=' + str(receive)], den_source, out / 'den-target.git'))
     for ref in namespaces:
         for before_name in ('absent', *values):
             for after_name, after in values.items():
@@ -79,19 +95,19 @@ def main():
                         continue
                     name = f'{ref}:{before_name}->{after_name}' + (':force' if force else '')
                     outcomes = []
-                    for tool, options in peers:
-                        if target.exists():
-                            shutil.rmtree(target)
-                        shutil.copytree(source, target)
+                    for tool, options, template, destination in peers:
+                        if destination.exists():
+                            shutil.rmtree(destination)
+                        shutil.copytree(template, destination)
                         if before_name != 'absent':
-                            run([git, 'update-ref', ref, values[before_name]], target)
-                        before = run([git, 'for-each-ref', '--format=%(refname) %(objectname)'], target).stdout
-                        p = run([tool, 'push', '-q', *options, *(['--force'] if force else []), target.as_uri(), f'{after}:{ref}'], source, check=False)
-                        after_refs = run([git, 'for-each-ref', '--format=%(refname) %(objectname)'], target).stdout
+                            run([git, 'update-ref', ref, values[before_name]], destination)
+                        before = run([git, 'for-each-ref', '--format=%(refname) %(objectname)'], destination).stdout
+                        p = run([tool, 'push', '-q', *options, *(['--force'] if force else []), destination.as_uri(), f'{after}:{ref}'], source, check=False)
+                        after_refs = run([git, 'for-each-ref', '--format=%(refname) %(objectname)'], destination).stdout
                         if p.returncode:
                             assert after_refs == before, name + ': rejection changed refs'
                         else:
-                            assert run([git, 'rev-parse', ref], target).stdout.strip().decode() == after, name
+                            assert run([git, 'rev-parse', ref], destination).stdout.strip().decode() == after, name
                         outcomes.append(dict(exit=p.returncode, stdout=p.stdout.hex(), stderr=p.stderr.hex(), refs=after_refs.hex()))
                     equal = all((outcomes[0]['exit'] == 0) == (o['exit'] == 0) and outcomes[0]['refs'] == o['refs'] for o in outcomes[1:])
                     rows.append(dict(name=name, parity=equal, outcomes=outcomes))
