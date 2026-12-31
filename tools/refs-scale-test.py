@@ -18,6 +18,7 @@ records and 16,777,216 bytes of packed-refs, 10,000 names in a transaction).
   decorate-*, clone-*, serve-*, atomic-*
               the same refs shown by log, cloned, listed for Git's own client,
               and pushed by it in one transaction; `repack` over them
+  dangling-*  a symbolic ref whose target is gone
   lookup-*    the bytes a lookup of one name reads, at two sizes (Linux)
 """
 import argparse
@@ -207,6 +208,43 @@ class Rows:
         # of the names a revision may stand for.
         self.note('lookup-grows-by-halves', 0 < large['bytes'] <= small['bytes'] + 6 * 5 * 2 * 4096, cost=cost)
 
+    def dangling(self):
+        """origin/HEAD names a branch that is gone: Git leaves the ref out of what it lists and goes on."""
+        base = self.out / 'dangling'
+        cases = [('fetch', ['fetch']), ('fetch-prune', ['fetch', '--prune']), ('pull', ['pull']),
+                 ('decorate', ['log', '--oneline', '--decorate']), ('branch-all', ['branch', '-a']),
+                 ('branch-remote', ['branch', '-r']), ('clone', ['clone', '-q', '.', '../copy'])]
+        # These two would leave the ref behind if they passed it by, and fsck reports it: den refuses.
+        held = [('remote-rename', ['remote', 'rename', 'origin', 'other']),
+                ('remote-remove', ['remote', 'remove', 'origin']), ('fsck', ['fsck'])]
+        def make():
+            shutil.rmtree(base, ignore_errors=True)
+            base.mkdir()
+            shutil.copytree(self.seed, base / 'origin')
+            good(self.git, ['clone', '-q', 'origin', 'work'], base)
+            work = base / 'work'
+            (work / '.git/packed-refs').unlink(missing_ok=True)
+            head = work / '.git/refs/remotes/origin/HEAD'
+            head.parent.mkdir(parents=True, exist_ok=True)
+            for path in head.parent.iterdir():
+                path.unlink()
+            head.write_text('ref: refs/remotes/origin/gone\n')
+            return work
+        for name, args in cases:
+            seen = []
+            for tool in (self.git, self.den):
+                work = make()
+                status, out, err = run(tool, args, work)
+                copy = self.refs_of(base / 'copy').decode() if (base / 'copy/.git').exists() else ''
+                seen.append([status, out.decode(), err.decode(), state(work), copy])
+            self.note(f'dangling-{name}', seen[0] == seen[1] and seen[0][0] == 0, git=seen[0], den=seen[1])
+        for name, args in held:
+            work = make()
+            before, config = state(work), (work / '.git/config').read_bytes()
+            status, _, err = run(self.den, args, work)
+            self.note(f'dangling-{name}', status != 0 and err != b'' and state(work) == before and
+                      (work / '.git/config').read_bytes() == config, status=status, err=err.decode())
+
     def all(self):
         ids = self.ids
         commit, tag = ids
@@ -269,6 +307,7 @@ class Rows:
         twice = FULL + records(ids, 5000) + f'{commit} refs/tags/t0004999\n'.encode()
         self.refuse('refuse-repeated-list', ['tag'], twice)
         self.refuse('refuse-repeated-delete', ['tag', '-d', 't0000001'], twice)
+        self.dangling()
         self.between()
         if platform.system() == 'Linux' and shutil.which('strace'):
             self.lookups()
