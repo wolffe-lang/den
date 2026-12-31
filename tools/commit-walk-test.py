@@ -113,6 +113,15 @@ def warm():
         listings, _, stats, probes, kept = parity(repo, dirty)
         row('dirty-' + str(n), listings == 0 and kept == n and stats == 17000 and probes == 5000,
             f'listings={listings} records={kept} stats={stats} probes={probes}')
+    # A commit in the second of its add: files as young as the index are read, and the rest looked at as before.
+    old = index.stat().st_mtime_ns
+    newest = max((repo / f).stat().st_mtime_ns for f in files) // 10**9
+    young = [f for f in files if (repo / f).stat().st_mtime_ns // 10**9 == newest]
+    os.utime(index, ns=(newest * 10**9, newest * 10**9))
+    listings, _, stats, probes, kept = parity(repo, dirty)
+    row('young-index', listings == 0 and kept == len(set(young) | set(dirty)) and stats == 17000 and probes == 5000,
+        f'listings={listings} records={kept} young={len(young)} stats={stats} probes={probes}')
+    os.utime(index, ns=(old, old))
     # The final indexed directory has a source absent from the worktree.
     # A preflight can detect this without probing any earlier directory.
     attr = last.parent / '.gitattributes'
