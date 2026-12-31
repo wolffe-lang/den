@@ -18,6 +18,7 @@ for tier in native release; do
     "$WOLF" build $flag --deny-warnings probes/refs-client/main.lu -o "target/$tier/refs-client"
     tools/env python3 -I tools/refs-api-test.py --tier "$tier"
     tools/env python3 -I tools/refs-test.py --tier "$tier"
+    tools/env python3 -I tools/refs-scale-test.py --tier "$tier"
     cp "target/refs-api-$tier.json" "target/refs-oracle-$tier.json" target/runs/vc06-evidence/
 done
 for unit in refs reflog; do
