@@ -131,7 +131,8 @@ pub fn parse_tree_counted(
         let entry = TreeEntry {
             mode: mode,
             name: name,
-            id: oid.from_bytes(algorithm, data[pos..pos + width])?,
+            // width bytes, as checked above: from_bytes would copy them once more.
+            id: oid.Oid { algorithm: algorithm, bytes: data[pos..pos + width] },
         }
         let ordered = entries.len == 0 || before(entries[entries.len - 1], entry)
         if entries.len > 0 && prior_name(entries, entry, ordered, mut comparisons) {
