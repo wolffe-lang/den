@@ -96,6 +96,8 @@ for tier in native release; do
     tools/env python3 -I tools/rm-scale-test.py --tier "$tier"
     # The same for mv.
     tools/env python3 -I tools/mv-scale-test.py --tier "$tier"
+    # What add and commit hold for each file of the index, at most twice what Git holds.
+    tools/env python3 -I tools/index-held-test.py --tier "$tier"
 done
 # rm, mv, restore and checkout of a path build the index once: to write it.
 tools/env python3 -I tools/index-work-test.py --wolf "$WOLF"
