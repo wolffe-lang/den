@@ -332,8 +332,8 @@ one name, and `slot_named` searches the raw names.
 gitlink's text), pairs with equal mode and id are dropped, and what remains keeps
 only where its bodies are (`src/diff/later.lu`). `render_later` reads one change's
 bodies as it shows it, writes what that gives and lets them go; a stat reads them
-for its counts the same way. A search for renames holds the bodies it compares,
-those without a counterpart or an equal id. Text that attributes ask about is
+for its counts the same way. A search for renames keeps only marks of the bodies it
+compares, those without a counterpart or an equal id. Text that attributes ask about is
 checked before the first output.
 The worktree side is `worktree.tracked`: a regular file or symbolic link whose
 lstat is stat-clean against its entry (status's `stat_clean`: the times by
@@ -1467,13 +1467,15 @@ sources when copies are requested. Unique-basename preselection, four best
 candidates per destination, stable slot ties and rename-before-copy assignment
 are independently measured. No source/destination index is an absence sentinel.
 
-Commit's metadata-only preview counts unmatched paths, not modifications,
-without retaining a second edit list or reading unpublished `-a` blobs.
 The detail-only pass after a pull or merge skips unchanged names and modes,
 including content changes that the stat has already counted. Quiet
 commit skips display work. Nonquiet summaries count actual OID differences,
-even when a hash collision yields a 100-percent content score. The pairer is
-bounded at 2,000 candidates per side and body scoring at 1,000,000,000 bytes per
+even when a hash collision yields a 100-percent content score. The pairer
+(`src/rename/search.lu`) works in steps: equal ids by a sorted lookup, lone base
+names, then every pair left, unless `Options.limit` squared is fewer. Between steps
+it names the bodies it wants, and the caller hands over each one's `delta.marks`, its
+line weights by bucket, so a body is read once and no body is kept. `Search.needed`
+is the limit Git's warning names. Body scoring is bounded at 1,000,000,000 bytes per
 file. Without a source or destination there is no search; changed retained
 sources still count for copy detection. A summary counts each pair with
 `difftext.counts`, in a region of its own. The command checks the modes and
