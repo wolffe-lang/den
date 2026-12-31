@@ -34,7 +34,7 @@
    ["read_into", "if (env_get(\"DEN_TEST_LEGACY_PRIOR\") else \"\") == \"1\" {"],
    ["read_into", "let _ = index.serialize(checked)?"],
    ["read_into", "} else {"],
-   ["read_into", "let _ = index.serialize(checked)?"],
+   ["read_into", "index.check(checked)?"],
    ["read_into", "}"],
    ["read_into", "if (env_get(\"DEN_TEST_LEGACY_PRIOR\") else \"\") != \"\" { eprint(\"INDEX-COPY prior-accepted\") }"]
   ]

@@ -62,7 +62,7 @@ fn read_into(
     if prior.len == 1 {
         var checked = index.empty(2)?
         (mut checked.entries).push(copy prior[0])
-        let _ = index.serialize(checked)?
+        index.check(checked)?
         if index.stage(prior[0]) != 0 || compare(prior[0].path, path) != 0 { return invalid_index }
     }
     safe_parents(ctx, path, false)?
