@@ -8,6 +8,8 @@ repository. The counts are taken at two sizes, and what is held is what one more
   add-changed    one read and one hash for each changed file; one set of match tables for them all, and no
                  repository opened again
   add-bodies     peak memory does not follow the bytes added: many files of 1 MiB against two of them
+  commit-summary-lines
+                 commit counts the lines of a change in the middle of a long file without splitting the rest
   add-crlf-clean an unchanged file with CR-LF under a text attribute is left alone, as Git leaves it
   add-denied-*   a file that cannot be read ends the command as in Git: the same words, the index untouched, and
                  the objects of the files before it in the store
@@ -39,6 +41,7 @@ def mark(destination):
             ('object/raw.lu', '\npub fn identify(', 'hash'),
             ('object/raw.lu', '\npub fn identify_framed(', 'hash'),
             ('zlib/deflate.lu', '\npub fn make_tables(', 'tables'),
+            ('difftext/lines.lu', '\nfn spans(', 'split {data.len}'),
             ('repository/repository.lu', '\npub fn open(', 'open')):
         path = tree / file
         text = path.read_text()
@@ -171,6 +174,21 @@ class Rows:
         grown = peaks[1] - peaks[0]
         self.say('add-bodies', same and grown < 4096, f'two-kib={peaks[0]} many-kib={peaks[1]} grown-kib={grown} parity={int(same)}')
 
+    def summary_row(self):
+        body = [b'line %d\n' % n for n in range(9000)]
+
+        def base(repo):
+            (repo / 'long').write_bytes(b''.join(body))
+            self.commit(repo)
+
+        def change(repo):
+            (repo / 'long').write_bytes(b''.join(body[:4000] + [b'another line\n'] + body[4001:]))
+            self.g(repo, 'add', 'long')
+        same, counts, result, expected = self.both(base, change, 'commit', '-m', 'one line')
+        split = sum(int(key.split()[1]) * n for key, n in counts.items() if key.startswith('split'))
+        self.say('commit-summary-lines', same and 0 < split < 200, f'bytes={2 * len(b"".join(body))} split={split} parity={int(same)}',
+                 *([] if same else [result, expected]))
+
     def crlf_rows(self):
         def base(repo):
             (repo / 'crlf.txt').write_bytes(b'one\r\ntwo\r\n')
@@ -233,6 +251,7 @@ def main():
     git = os.environ['DEN_GIT']
     assert hashlib.sha256(Path(git).read_bytes()).hexdigest() == ORACLE, 'pinned Git digest'
     git_argv = runpy.run_path(str(ROOT / 'tools/fixture-git.py'))['git_argv']
+    os.environ.update(GIT_AUTHOR_DATE='1700000000 +0000', GIT_COMMITTER_DATE='1700000000 +0000')
     target = ROOT / 'target'
     target.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='add-work-', dir=target) as temp:
@@ -245,6 +264,7 @@ def main():
         rows = Rows(work, den, parent, lambda *words: git_argv(git, *words))
         rows.work_rows()
         rows.bodies_row()
+        rows.summary_row()
         rows.crlf_rows()
         rows.denied_rows()
     print(f'add-work: {rows.bad} rows differ' if rows.bad else 'PASS add-work: every row', flush=True)
