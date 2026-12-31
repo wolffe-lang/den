@@ -119,8 +119,11 @@ pub fn stage_all(
     loop {
         let at = terminal_next(value, plan, mut cursor)
         if at == 0 { break }
-        if at > 0 { (mut out).push(copy value.entries[at - 1]) }
-        else { (mut out).push(copy plan.entries[-1 - at]) }
+        if at > 0 {
+            (mut out).push(copy value.entries[at - 1])
+        } else {
+            (mut out).push(copy plan.entries[-1 - at])
+        }
     }
     var extensions = copy value.extensions
     stage_extensions(value.entries, plan.edits, mut extensions)?

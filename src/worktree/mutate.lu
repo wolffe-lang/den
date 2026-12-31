@@ -1149,7 +1149,11 @@ pub fn move_paths(ctx: Context, mut value: index.Index, plans: List[MovePlan]) -
     index.finish_replacements(mut changes, mut value)?
 }
 
-fn rename_paths(ctx: Context, mut value: index.Index, plans: List[MovePlan]) -> index.Replacements ! WorkErrors {
+fn rename_paths(
+    ctx: Context,
+    mut value: index.Index,
+    plans: List[MovePlan],
+) -> index.Replacements ! WorkErrors {
     // Every plan moves entries the index began with: no destination is another
     // plan's source (plan_moves). They keep their places until the index is
     // rebuilt, once, after the last rename.

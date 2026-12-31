@@ -180,7 +180,10 @@ pub fn finish_replacements(mut changes: Replacements, mut value: Index) -> () ! 
 /// Terminal mv has only stage-zero insertions. Keep the original slots, with
 /// any in-place updates already applied, and order only removals and additions
 /// for the writer. The compact slot marks never contain copied entries.
-pub fn finish_move_terminal(mut changes: Replacements, mut value: Index) -> TerminalEdits ! IndexErrors {
+pub fn finish_move_terminal(
+    mut changes: Replacements,
+    mut value: Index,
+) -> TerminalEdits ! IndexErrors {
     if changes.marks.len != value.entries.len { return invalid_index }
     var removed = List[List[byte]](), touched = changes.added.len > 0 || changes.dropped.len > 0
     for i in 0..changes.marks.len {

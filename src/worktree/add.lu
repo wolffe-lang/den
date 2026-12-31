@@ -269,7 +269,9 @@ pub fn stage_paths_observed(
     mut observer: observe.Observer,
 ) -> List[List[byte]] ! WorkErrors {
     let plan = plan_stage_paths(ctx, value, specs, options, mut warnings, mut observer)?
-    if plan.staged.len > 0 || plan.removed.len > 0 { value = index.stage_all(value, plan.staged, plan.removed)? }
+    if plan.staged.len > 0 || plan.removed.len > 0 {
+        value = index.stage_all(value, plan.staged, plan.removed)?
+    }
     plan.changed
 }
 
@@ -288,7 +290,14 @@ fn plan_stage_paths(
     validate_specs(specs)?
     index.check(value)?
     if any_slashed(specs) {
-        return stage_placed(ctx, value, placed(ctx, value, specs)?, options, mut warnings, mut observer)?
+        return stage_placed(
+            ctx,
+            value,
+            placed(ctx, value, specs)?,
+            options,
+            mut warnings,
+            mut observer,
+        )?
     }
     stage_placed(ctx, value, specs, options, mut warnings, mut observer)?
 }
@@ -348,7 +357,9 @@ fn stage_placed(
         }
     }
     if options.chmod < -1 || options.chmod > 1 { return invalid }
-    if paths.len == 0 && !options.all && !options.update { return StagePlan { changed: [], staged: [], removed: [] } }
+    if paths.len == 0 && !options.all && !options.update {
+        return StagePlan { changed: [], staged: [], removed: [] }
+    }
     ensure_filters(ctx)?
     var sparse = List[List[byte]]()
     if paths.len > 0 {

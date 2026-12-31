@@ -72,8 +72,11 @@ fn terminal_copy(mut out: TerminalOutput, data: List[byte], start: int) -> () ! 
 // What doubt_young does for the ordinary writer, without mutating an entry.
 fn terminal_doubt(entry: Entry, young: List[Entry], mut at: int) -> bool {
     while at < young.len && byte_compare(young[at].path, entry.path) < 0 { at += 1 }
-    if at == young.len || byte_compare(young[at].path, entry.path) != 0 ||
-        !oid.equal(young[at].id, entry.id) { return false }
+    if at == young.len ||
+        byte_compare(young[at].path, entry.path) != 0 ||
+        !oid.equal(young[at].id, entry.id) {
+        return false
+    }
     for i in 0..10 { if young[at].stat[i] != entry.stat[i] { return false } }
     true
 }
@@ -96,7 +99,9 @@ fn terminal_entry(
     if extended { put_be(mut out.bytes, entry.extended, 2) }
     var prefix = 0
     if version == 4 {
-        while prefix < previous.len && prefix < entry.path.len && previous[prefix] == entry.path[prefix] {
+        while prefix < previous.len &&
+            prefix < entry.path.len &&
+            previous[prefix] == entry.path[prefix] {
             prefix += 1
         }
         put_strip(mut out.bytes, previous.len - prefix)
@@ -126,7 +131,12 @@ fn terminal_emit(
     }
 }
 
-fn terminal_encode(fd: int, value: Index, plan: TerminalEdits, young: List[Entry]) -> () ! IndexErrors {
+fn terminal_encode(
+    fd: int,
+    value: Index,
+    plan: TerminalEdits,
+    young: List[Entry],
+) -> () ! IndexErrors {
     let (version, count) = terminal_header(value, plan)?
     var out = TerminalOutput { fd: fd, bytes: [], digest: hash.new1() }
     (mut out.bytes).reserve(65536)
