@@ -94,8 +94,8 @@ preserves modes, syncs the complete file, atomically renames and syncs its paren
 `config_destination` resolves existing file symlinks before IO, preserving the
 link while replacing its referent; dangling/nonregular destinations refuse by
 name. Hardlink observers retain the old bytes after atomic replacement.
-A post-rename sync error can leave the complete new file visible. Files remain
-bounded at 1 MiB. Remote/tracking edits retain their separate earlier limits.
+A post-rename sync error can leave the complete new file visible. Files may have
+any size.
 
 The config command writes local (default), global and explicit files. Global
 selection observes HOME, XDG and the explicit global override. Missing unsets
@@ -1495,8 +1495,8 @@ GIT_CONFIG_COUNT/KEY_n/VALUE_n override file values. Includes/includeIf refuse
 by distinct names. Repo.config remains a last-value scalar map (implicit=true);
 `config --get` preserves raw implicit output as an empty line. The
 `configuration_diagnostics`/`check_config` boundary carries contextual CLI
-errors without changing object APIs' RepoErrors. Files are capped at 1 MiB and
-runtime pairs at 65,536. The reader feeds the bounded config writer described above.
+errors without changing object APIs' RepoErrors. Files may have any size, and
+runtime pairs any number Git counts (2,147,483,647).
 
 Keys currently consulted (canonical matching is case-insensitive except quoted
 subsections); entries marked refusal controls do not imply feature support:
