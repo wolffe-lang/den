@@ -1,0 +1,204 @@
+// packed-refs written again with names left out, or as a transaction leaves it.
+// The file's bytes are held once and the new file is written a piece at a time,
+// so neither the number of records nor their length has a ceiling here.
+use std.fs
+use fsync
+use repository
+
+fn piece() -> int { 65536 }
+
+fn whole_file() -> int { 4611686018427387903 }
+
+fn put_byte(fd: int, mut out: List[byte], b: byte) -> () ! RefErrors {
+    if out.len >= piece() {
+        fs_write_chunk(fd, out)?
+        (mut out).reset()
+    }
+    (mut out).push(b)
+}
+
+fn put(fd: int, mut out: List[byte], bytes: List[byte]) -> () ! RefErrors {
+    for b in bytes { put_byte(fd, mut out, b)? }
+}
+
+fn hex_byte(n: int) -> byte { (if n < 10 then 48 + n else 87 + n) as byte }
+
+fn put_record(
+    fd: int,
+    mut out: List[byte],
+    names: Listing,
+    k: int,
+    ids: List[byte],
+    at: int,
+) -> () ! RefErrors {
+    for x in at..at + 20 {
+        put_byte(fd, mut out, hex_byte(ids[x] as int / 16))?
+        put_byte(fd, mut out, hex_byte(ids[x] as int % 16))?
+    }
+    put_byte(fd, mut out, 32 as byte)?
+    let start = if k == 0 then 0 else names.ends[k - 1]
+    for x in start..names.ends[k] { put_byte(fd, mut out, names.names[x])? }
+    put_byte(fd, mut out, 10 as byte)?
+}
+
+// A packed-refs file in memory, checked as parse_packed checks one: where each
+// record's line starts, where its peeled line starts (-1 for none), and the
+// records' places in name order (empty when the file has them in order).
+struct PackedText {
+    data: List[byte],
+    starts: List[int],
+    peels: List[int],
+    order: List[int],
+    traits: str,
+}
+
+fn text_compare(text: PackedText, a: int, b: int) -> int {
+    let data = text.data
+    var i = text.starts[a] + 41, j = text.starts[b] + 41
+    loop {
+        let x = data[i] as int, y = data[j] as int
+        if x == 10 || y == 10 { return if x == y then 0 else if x == 10 then -1 else 1 }
+        if x != y { return x - y }
+        i += 1
+        j += 1
+    }
+    0
+}
+
+fn packed_text(path: str) -> PackedText ! RefErrors {
+    var text = PackedText {
+        data: repository.read_bytes(path, whole_file())?,
+        starts: List[int](),
+        peels: List[int](),
+        order: List[int](),
+        traits: "",
+    }
+    if text.data.len > 0 && text.data[text.data.len - 1] != 10 as byte { return invalid_oid }
+    var key = List[byte](), peeled = false, header = true, utf8 = true, pos = 0
+    for _ in 0..20 { (mut key).push(0 as byte) }
+    while pos < text.data.len {
+        let end = bytes_find(text.data, 10 as byte, pos) else |_| { return invalid_oid }
+        region record {
+            let line = str_from_utf8(text.data[pos..end]) else |_| {
+                utf8 = false
+                break
+            }
+            if !line.starts_with("# pack-refs with:") {
+                header = false
+            } else if header {
+                let found = header_traits(line)
+                if found == 1 { text.traits = "peeled" }
+                if found == 2 { text.traits = "peeled fully-peeled" }
+            }
+            let kind = packed_line(line, text.starts.len > 0, peeled, mut key)
+            if kind < 0 { return invalid_oid }
+            if kind == 1 {
+                peeled = true
+                text.peels[text.peels.len - 1] = pos
+            } else if kind == 2 {
+                peeled = false
+                (mut text.starts).push(pos)
+                (mut text.peels).push(-1)
+            }
+        }
+        pos = end + 1
+    }
+    if !utf8 { return Unsupported("non-UTF-8 ref name") }
+    var ordered = true
+    for k in 1..text.starts.len {
+        let c = text_compare(text, k - 1, k)
+        if c == 0 { return invalid_oid }
+        if c > 0 { ordered = false; break }
+    }
+    if ordered { return text }
+    var names = empty_refs()
+    for k in 0..text.starts.len {
+        var x = text.starts[k] + 41
+        while text.data[x] != 10 as byte { (mut names.names).push(text.data[x]); x += 1 }
+        (mut names.ends).push(names.names.len)
+    }
+    text.order = arena_order(names.names, names.ends)
+    for r in 1..text.order.len {
+        if arena_compare(names, text.order[r - 1], names, text.order[r]) == 0 { return invalid_oid }
+    }
+    text
+}
+
+// The peeling a header vouches for: 0 none, 1 peeled, 2 fully peeled.
+fn header_traits(line: str) -> int {
+    var peeled = false, fully = false
+    for word in line[17..].words() {
+        if word == "peeled" { peeled = true }
+        if word == "fully-peeled" { fully = true }
+    }
+    if !peeled { 0 } else if fully { 2 } else { 1 }
+}
+
+fn text_named(text: PackedText, k: int, name: str) -> bool {
+    let want = name.bytes(), start = text.starts[k] + 41
+    for i in 0..want.len {
+        if text.data[start + i] != want[i] { return false }
+    }
+    text.data[start + want.len] == 10 as byte
+}
+
+// Leave name out of packed-refs. The lock is taken whether or not there is a
+// file, or the name is in it.
+fn remove_packed(repo: repository.Repo, name: str) -> () ! RefErrors {
+    let path = "{repo.gitdir}/packed-refs"
+    let _ = administrative(repo, "packed-refs", false)?
+    let lock_path = "{path}.lock"
+    let file = fs.create_new_with_mode(lock_path, 0o666)?
+    var fd = file.fd
+    var active = true
+    defer {
+        if fd >= 0 { fs_close(fd) else |_| {} }
+        if active { fs.remove(lock_path) else |_| {} }
+    }
+    if !fs.exists(path) { return }
+    let text = packed_text(path)?
+    var gone = -1
+    for k in 0..text.starts.len {
+        if text_named(text, k, name) {
+            gone = k
+            break
+        }
+    }
+    if gone < 0 { return }
+    var out = List[byte]()
+    (mut out).reserve(piece())
+    put(fd, mut out, packed_header(text.traits).bytes())?
+    for r in 0..text.starts.len {
+        let k = if text.order.len == 0 then r else text.order[r]
+        if k == gone { continue }
+        put_line(fd, mut out, text, text.starts[k])?
+        if text.peels[k] >= 0 {
+            put_byte(fd, mut out, 94 as byte)?
+            put_line(fd, mut out, text, text.peels[k] + 1)?
+        }
+    }
+    finish_packed(fd, out)?
+    fs_close(fd)?
+    fd = -1
+    fs_rename(lock_path, path)?
+    active = false
+    fsync.dir(repo.gitdir, "ordered")?
+}
+
+// A line that begins with an id, its forty digits in lowercase.
+fn put_line(fd: int, mut out: List[byte], text: PackedText, start: int) -> () ! RefErrors {
+    var x = start
+    loop {
+        let b = text.data[x]
+        let upper = x < start + 40 && b as int >= 65 && b as int <= 70
+        put_byte(fd, mut out, if upper then (b as int + 32) as byte else b)?
+        if b == 10 as byte { return }
+        x += 1
+    }
+}
+
+// The last piece of a new packed-refs, and the file made durable.
+fn finish_packed(fd: int, out: List[byte]) -> () ! RefErrors {
+    fs_write_chunk(fd, out)?
+    fsync.descriptor(fd, "ordered")?
+}

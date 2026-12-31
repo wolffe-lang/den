@@ -23,39 +23,52 @@ pub error RefErrors = {
 pub struct Packed { name: str, id: oid.Oid, peeled: List[oid.Oid] }
 
 /// Check a fully qualified reference, without revision or refspec grammar.
-pub fn valid(name: str) -> bool {
-    if !name.starts_with("refs/") ||
-        name.len > 4096 ||
-        name.ends_with(".") ||
-        name.contains("..") ||
-        name.contains("@{{") {
-        return false
-    }
-    for b in name.bytes() {
-        if b as int <= 32 ||
-            b as int == 127 ||
-            b == 92 as byte ||
-            b == 126 as byte ||
-            b == 94 as byte ||
-            b == 58 as byte ||
-            b == 63 as byte ||
-            b == 42 as byte ||
-            b == 91 as byte {
+pub fn valid(name: str) -> bool { valid_bytes(name.bytes(), 0, name.len) }
+
+// The name at data[start..end], in one pass and with nothing allocated: it is
+// asked of every line of packed-refs.
+fn valid_bytes(data: List[byte], start: int, end: int) -> bool {
+    if end - start < 6 || end - start > 4096 || !lies_at(data, start, end, "refs/") { return false }
+    // `component` is where the component that holds `i` starts.
+    var component = start, before = 0
+    for i in start..end {
+        let b = data[i] as int
+        if b <= 32 ||
+            b == 127 ||
+            b == 92 ||
+            b == 126 ||
+            b == 94 ||
+            b == 58 ||
+            b == 63 ||
+            b == 42 ||
+            b == 91 {
             return false
         }
-    }
-    for component in name.split("/") {
-        if component == "" || component.starts_with(".") || component.ends_with(".lock") {
-            return false
+        if b == 46 && (i == component || before == 46) { return false }
+        if b == 123 && before == 64 { return false }
+        if b == 47 {
+            if i == component || locked(data, component, i) { return false }
+            component = i + 1
         }
+        before = b
     }
+    before != 46 && component < end && !locked(data, component, end)
+}
+
+fn lies_at(data: List[byte], start: int, end: int, text: str) -> bool {
+    if end - start < text.len { return false }
+    let want = text.bytes()
+    for i in 0..want.len { if data[start + i] != want[i] { return false } }
     true
 }
 
-/// Parse bounded packed-refs with optional peeled lines. Reject malformed input,
+fn locked(data: List[byte], start: int, end: int) -> bool {
+    end - start >= 5 && lies_at(data, end - 5, end, ".lock")
+}
+
+/// Parse packed-refs with optional peeled lines. Reject malformed input,
 /// duplicate names and orphan/repeated peeling, never silently drop a record.
 pub fn parse_packed(data: List[byte]) -> List[Packed] ! RefErrors {
-    if data.len > 16777216 { return limit }
     let text = str_from_utf8(data) else |_| { return Unsupported("non-UTF-8 ref name") }
     if data.len > 0 && !text.ends_with("\n") { return invalid_oid }
     var out = List[Packed]()
@@ -79,7 +92,6 @@ pub fn parse_packed(data: List[byte]) -> List[Packed] ! RefErrors {
             id: oid.from_bytes("sha1", key)?,
             peeled: List[oid.Oid](),
         })
-        if out.len > 100000 { return limit }
     }
     out
 }
@@ -98,39 +110,54 @@ fn hex_digit(c: int) -> int {
 // takes them, is decoded into key. A record's name is line[41..]; whether it
 // repeats an earlier one is the caller's to find.
 fn packed_line(line: str, records: bool, peeled: bool, mut key: List[byte]) -> int {
-    if line == "" || line.starts_with("#") { return 0 }
-    let bytes = line.bytes()
-    var at = 0
-    if line.starts_with("^") {
-        if !records || line.len != 41 || peeled { return -1 }
-        at = 1
-    } else if line.len < 42 || bytes[40] != 32 as byte || !valid(line[41..]) {
+    packed_line_at(line.bytes(), 0, line.len, records, peeled, mut key)
+}
+
+// packed_line over data[start..end].
+fn packed_line_at(
+    data: List[byte],
+    start: int,
+    end: int,
+    records: bool,
+    peeled: bool,
+    mut key: List[byte],
+) -> int {
+    if start == end || data[start] == 35 as byte { return 0 }
+    var at = start
+    if data[start] == 94 as byte {
+        if !records || end - start != 41 || peeled { return -1 }
+        at = start + 1
+    } else if end - start < 42 ||
+        data[start + 40] != 32 as byte ||
+        !valid_bytes(data, start + 41, end) {
         return -1
     }
     for k in 0..20 {
-        let hi = hex_digit(bytes[at + 2 * k] as int)
-        let lo = hex_digit(bytes[at + 2 * k + 1] as int)
+        let hi = hex_digit(data[at + 2 * k] as int)
+        let lo = hex_digit(data[at + 2 * k + 1] as int)
         if hi < 0 || lo < 0 { return -1 }
         key[k] = (hi * 16 + lo) as byte
     }
-    if at == 1 { 1 } else { 2 }
+    if at == start { 2 } else { 1 }
+}
+
+fn packed_header(traits: str) -> str {
+    if traits == "" {
+        "# pack-refs with: sorted \n"
+    } else {
+        "# pack-refs with: {traits} sorted \n"
+    }
 }
 
 /// Build sorted records retaining only caller-proven peeling traits. A parser
 /// or deleting caller carries the source header's traits, never invents them.
 /// No object is read here, so absent peeled ids cannot prove non-tag objects.
 pub fn packed_bytes(records: List[Packed], traits: str) -> List[byte] ! RefErrors {
-    if records.len > 100000 { return limit }
     if traits != "" && traits != "peeled" && traits != "peeled fully-peeled" {
         return invalid
     }
     var out = List[byte]()
-    let header = if traits == "" {
-        "# pack-refs with: sorted \n"
-    } else {
-        "# pack-refs with: {traits} sorted \n"
-    }
-    for b in header.bytes() { (mut out).push(b) }
+    for b in packed_header(traits).bytes() { (mut out).push(b) }
     var previous = ""
     for record in records {
         if !valid(record.name) ||
@@ -138,7 +165,6 @@ pub fn packed_bytes(records: List[Packed], traits: str) -> List[byte] ! RefError
             record.peeled.len > 1 {
             return invalid_oid
         }
-        if record.name.len + 42 + record.peeled.len * 42 > 16777216 - out.len { return limit }
         previous = record.name
         for b in "{oid.hex(record.id)?} {record.name}\n".bytes() { (mut out).push(b) }
         if record.peeled.len == 1 {

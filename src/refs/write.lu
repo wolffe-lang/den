@@ -153,14 +153,7 @@ pub fn update_secured(
     if name != "HEAD" && !valid(name) { return invalid_oid }
     let _ = zero_or_hex(expected)?
     let encoded = zero_or_hex(after)?
-    if after.len > 0 {
-        for record in packed(repo)? {
-            if record.name != name &&
-                (record.name.starts_with("{name}/") || name.starts_with("{record.name}/")) {
-                return invalid
-            }
-        }
-    }
+    if after.len > 0 && packed_conflict(repo, name)? { return invalid }
     let path = administrative(repo, name, true)?
     let lock_path = "{path}.lock"
     let lock = fs.create_new_with_mode(lock_path, 0o666)?
@@ -196,56 +189,4 @@ pub fn update_secured(
     fs_rename(lock_path, path)?
     active = false
     fsync.dir(fs.parent(path) else |_| { return invalid }, "ordered")?
-}
-
-fn remove_packed(repo: repository.Repo, name: str) -> () ! RefErrors {
-    let path = "{repo.gitdir}/packed-refs"
-    let _ = administrative(repo, "packed-refs", false)?
-    let lock_path = "{path}.lock"
-    let file = fs.create_new_with_mode(lock_path, 0o666)?
-    var fd = file.fd
-    var active = true
-    defer {
-        if fd >= 0 { fs_close(fd) else |_| {} }
-        if active { fs.remove(lock_path) else |_| {} }
-    }
-    if !fs.exists(path) { return }
-    let raw = repository.read_bytes(path, 16777216)?
-    let records = parse_packed(raw)?
-    var kept = List[Packed]()
-    var found = false
-    for record in records {
-        if record.name == name { found = true } else { (mut kept).push(copy record) }
-    }
-    if !found { return }
-    let text = str_from_utf8(raw) else |_| { return invalid_oid }
-    var traits = ""
-    for line in text.lines() {
-        if !line.starts_with("# pack-refs with:") { break }
-        let words = line[17..].words()
-        var peeled = false, fully = false
-        for word in words {
-            if word == "peeled" { peeled = true }
-            if word == "fully-peeled" { fully = true }
-        }
-        if peeled { traits = if fully then "peeled fully-peeled" else "peeled" }
-    }
-    // Packed files need not have arrived sorted; sort the retained values.
-    for i in 1..kept.len {
-        var n = i
-        while n > 0 && kept[n - 1].name > kept[n].name {
-            let temp = copy kept[n - 1]
-            kept[n - 1] = copy kept[n]
-            kept[n] = temp
-            n -= 1
-        }
-    }
-    let encoded = packed_bytes(kept, traits)?
-    fs_write_chunk(fd, encoded)?
-    fsync.descriptor(fd, "ordered")?
-    fs_close(fd)?
-    fd = -1
-    fs_rename(lock_path, path)?
-    active = false
-    fsync.dir(repo.gitdir, "ordered")?
 }
