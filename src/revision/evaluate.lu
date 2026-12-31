@@ -70,7 +70,8 @@ fn read_ref(repo: repository.Repo, name: str) -> oid.Oid ! RevisionErrors {
     // Full root-level names, including the documented pseudorefs. A multi-line
     // MERGE_HEAD resolves its first record, as the pinned oracle does.
     let text = str_from_utf8(repository.read_bytes("{repo.gitdir}/{name}", 4096)?)?
-    let line = text.split("\n")[0].trim()
+    // FETCH_HEAD's records carry tab-separated notes after the id.
+    let line = text.split("\n")[0].split("\t")[0].trim()
     if line.starts_with("ref: ") { return refs.read(repo, line[5..])? }
     oid.parse("sha1", line)?
 }
