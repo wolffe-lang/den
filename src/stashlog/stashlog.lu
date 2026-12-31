@@ -13,7 +13,6 @@ pub struct Record { before: str, after: str, rest: List[byte] }
 /// Parse every record, oldest first, exactly as stored. Malformed or
 /// unterminated records refuse rather than guess.
 pub fn parse(data: List[byte]) -> List[Record] ! LogErrors {
-    if data.len > 16777216 { return limit }
     var out = List[Record](), start = 0
     for i in 0..data.len {
         if data[i] != 10 as byte { continue }
@@ -21,7 +20,6 @@ pub fn parse(data: List[byte]) -> List[Record] ! LogErrors {
         let whole = framed(data, start, i - start)
         start = i + 1
         if !whole { return Unsupported("stash malformed reflog record") }
-        if out.len >= 100000 { return Unsupported("stash reflog limit") }
         let before = str_from_utf8(line[0..40])?, after = str_from_utf8(line[41..81])?
         let _ = oid.parse("sha1", before)?
         let _ = oid.parse("sha1", after)?

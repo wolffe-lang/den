@@ -15,7 +15,7 @@ use worktree
 pub fn records(repo: repository.Repo) -> List[stashlog.Record] ! commit.CommitErrors {
     let path = "{repo.gitdir}/logs/refs/stash"
     if !fs.exists(path) { return List[stashlog.Record]() }
-    stashlog.parse(repository.read_bytes(path, 16777216)?)?
+    stashlog.parse(repository.read_bytes(path, repository.whole_file())?)?
 }
 
 fn write_loose(ctx: worktree.Context, id: oid.Oid) -> () ! commit.CommitErrors {

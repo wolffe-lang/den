@@ -448,14 +448,11 @@ fn dispatch(
     } else if value.amend {
         raw = owned(previous[0].message)
     } else if merging || reverting || picking {
-        // MERGE_MSG keeps a message's 16 MiB bound, named with its path.
-        raw = repository.read_bytes("{ctx.repo.gitdir}/MERGE_MSG", 16777216) else |e| match e {
-            Unsupported(reason) => {
-                if reason.starts_with("limit: ") {
-                    return Fatal("limit: {ctx.repo.gitdir}/MERGE_MSG is larger than 16777216 bytes")
-                }
-                return Unsupported(reason)
-            },
+        raw = repository.read_bytes(
+            "{ctx.repo.gitdir}/MERGE_MSG",
+            repository.whole_file(),
+        ) else |e| match e {
+            Unsupported(reason) => { return Unsupported(reason) },
             not_found => { return not_found },
             denied => { return denied },
             io => { return io },

@@ -124,12 +124,9 @@ fn main() -> int ! {invalid, limit, Unsupported(str)} {
         let _ = repository.parse_config(seed[0..end]) else []
         assert(malformed("{seed[0..end]}\0{seed[end..]}"))
     }
-    var limited = false
-    let _ = repository.parse_config("#".repeat(1048577)) else |e| {
-        limited = "{e}" == "limit"
-        []
-    }
-    assert(limited)
+    // Text of any length: a comment past 1 MiB, then a value.
+    let long = repository.parse_config("[a]\n#{"#".repeat(1048577)}\n\tb = c\n")?
+    assert(long.len == 1 && long[0].key == "a.b" && long[0].value == "c")
     print(
         "PASS config syntax, case, implicit values, escapes, continuation, includes and malformed rows",
     )
