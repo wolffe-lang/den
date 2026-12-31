@@ -104,6 +104,19 @@ def main():
         row('tree-loose', tree['loose'] == 4, tree['loose'])
         row('tree-windows', 0 < tree['reads'] <= 1600, tree['reads'])
         row('tree-window-space', 0 < tree['reserved'] <= 2 * 1024 * 1024, tree['reserved'])
+        # More names than the kept pages cover: each page is still read about once, not once a file.
+        wide = base / 'wide'
+        g('init', '-q', '-b', 'main', wide, cwd=base)
+        stream = [b'commit refs/heads/main\ncommitter F <f@example.invalid> 1700000000 +0000\ndata 0\n']
+        for n in range(120000):
+            body = b'file %06d\n' % n
+            stream.append(b'M 100644 inline d%03d/f%06d\ndata %d\n%s\n' % (n // 200, n, len(body), body))
+        g('fast-import', '--quiet', data=b''.join(stream), cwd=wide)
+        g('read-tree', 'main', cwd=wide)
+        pages = (120000 + 601 + 1) * 20 // 1000 + 1
+        many = dict(word.split('=') for word in run(probe, 'tree-work', wide / '.git').split())
+        row('wide-windows', many['root'] == g('rev-parse', 'main^{tree}', cwd=wide) and int(many['reads']) <= 2 * pages,
+            f"reads={many['reads']} pages={pages} checks={many['checks']}")
         idx = pack.with_suffix('.idx')
         idx.chmod(0o644)
         broken = run(probe, 'broken-index', repo / '.git', idx, loose, names[0])
