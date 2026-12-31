@@ -136,7 +136,7 @@ fn edit(
                 }
             }
         }
-        affected = refs.list(repo, "refs/remotes/{name}/") else |e| {
+        affected = refs.list_whole(repo, "refs/remotes/{name}/") else |e| {
             return Unsupported("remote refs: {e}")
         }
         if affected.len > 0 {
