@@ -432,15 +432,13 @@ fn text_merge(
     if repeated { return Unsupported("merge repeated-line alignment") }
     // Each side's line table and script are built once, here, and the file
     // merge takes them (mergefile.merge_with): it built both again (den#145).
-    // A side's line diff keeps the script's budget of 2,000 differing lines,
-    // named as a patch names it.
     let bl = difftext.lines(data)?, ol = difftext.lines(ours)?, tl = difftext.lines(theirs)?
     let ours_edits = difftext.edits_with(data, bl, ours, ol) else |e| match e {
-        limit => { return Fatal(budget()) },
+        limit => { return Fatal(side_bound()) },
         invalid => { return invalid },
     }
     let theirs_edits = difftext.edits_with(data, bl, theirs, tl) else |e| match e {
-        limit => { return Fatal(budget()) },
+        limit => { return Fatal(side_bound()) },
         invalid => { return invalid },
     }
     if ours_edits.len > 1 || theirs_edits.len > 1 {
@@ -464,17 +462,14 @@ fn text_merge(
     ) else |e| match e {
         binary => { return Unsupported("merge binary conflict") },
         invalid => { return invalid },
-        // Each side was read whole within an object read's bound, so a limit
-        // here is the line diff's budget.
-        limit => { return Fatal(budget()) },
+        // Each side was read whole within an object read's bound, which is the
+        // only one a line diff has.
+        limit => { return Fatal(side_bound()) },
     }
 }
 
-/// The three-way file merge's line diff budget, named (a literal: an error
-/// can leave the region the merge ran in).
-fn budget() -> str {
-    "limit: a file whose line diff passes 2000 differing lines in a three-way file merge"
-}
+// A literal: an error can leave the region the merge ran in.
+fn side_bound() -> str { "limit: a file larger than 1000000000 bytes in a three-way file merge" }
 
 // Whether files' paths ascend strictly, in compare's byte order: a side
 // flattened from a tree or an index does.

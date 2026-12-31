@@ -225,12 +225,9 @@ def main():
     # A merge and a pull of a changed 17 MB file stopped at the object
     # readers' 16 MiB bound; tools/large-blob-test.py holds those pulls, and
     # the other everyday commands over such a blob, to Git's output (den#145).
-    # A line diff's script keeps a budget of 2,000 differing lines (Git's has
-    # none): a patch and a three-way file merge past it name it.
-    row('diff-patch-lines', lambda n: appended(n, False), ['diff'],
-        lambda w, _: 'limit: a file whose line diff passes 2000 differing lines in a patch')
-    row('pull-merge-lines', lambda n: appended(n, True), ['pull', '--no-rebase', 'origin', 'main'],
-        lambda w, _: 'limit: a file whose line diff passes 2000 differing lines in a three-way file merge')
+    # A patch and a three-way file merge follow any number of differing lines (den#241).
+    unbounded('diff-patch-lines', lambda n: appended(n, False), ['diff'])
+    unbounded('pull-merge-lines', lambda n: appended(n, True), ['pull', '--no-rebase', 'origin', 'main'])
     # The 256-pack refusal is gone: 257 packs are read as Git reads them.
     unbounded('fetch-pack-count', many_packs, ['fetch', 'origin'], packs=257)
     unbounded('pull-pack-count', many_packs, ['pull', 'origin', 'main'], packs=257)

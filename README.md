@@ -607,10 +607,9 @@ parses them.
 
 Diff bodies are limited to 1,000,000,000 bytes per file (an object read's
 bound, as a checkout's), with any number of lines, and the bodies a diff reads
-to 128 MiB (den#145). General edit searches (a patch, a three-way file merge)
-keep a budget of 2,000 changed lines, named when reached (`limit: a file whose
-line diff passes 2000 differing lines in a patch`, or `in a three-way file
-merge`); Git's have none. A stat's counts (`--stat`, `--numstat`,
+to 128 MiB (den#145). A patch and a three-way file merge follow any number of
+changed lines. Up to 2,000 their script is minimal; past that it is exact but may
+hold more lines than a minimal one, as Git's may without `--minimal`. A stat's counts (`--stat`, `--numstat`,
 `--shortstat`, the summary a pull or merge prints after it moves HEAD, and a
 commit's summary) have no bound on differing lines: they are a minimal
 script's counts, found in space linear in the two bodies (den#105). They equal

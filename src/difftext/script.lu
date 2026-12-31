@@ -1,0 +1,403 @@
+// The edit script of two files. Original implementation of Myers (1986),
+// sections 2-3, Figure 2 and trace recovery, and past its exact reach a
+// division of the files at lines that occur once in each (B. Cohen's patience
+// diff, from its published description). No VCS or diff-library implementation
+// was consulted.
+
+// Two inputs as line numbers: equal bytes have the same number, and only those.
+struct Numbered { left: List[int], right: List[int], kinds: int }
+
+// The lines from `from` on, numbered through one open-addressed table (as
+// hash_set's) of kinds seen: each slot holds a kind's first line plus one, a
+// line of the second input after all of the first's.
+fn numbered(
+    a: List[byte],
+    left: List[Line],
+    b: List[byte],
+    right: List[Line],
+    from: int,
+) -> Numbered {
+    let n = left.len - from, m = right.len - from
+    var size = 16
+    while size < 2 * (n + m) { size *= 2 }
+    var slots = List[int](), out = Numbered { left: List[int](), right: List[int](), kinds: 0 }
+    (mut slots).reserve(size)
+    for _ in 0..size { (mut slots).push(0) }
+    (mut out.left).reserve(n)
+    (mut out.right).reserve(m)
+    for i in 0..n {
+        let row = copy left[from + i]
+        var at = row.hash * 40503 & size - 1, kind = -1
+        while slots[at] != 0 {
+            let seen = slots[at] - 1
+            if equal_line(a, left[from + seen], a, row) {
+                kind = out.left[seen]
+                break
+            }
+            at = at + 1 & size - 1
+        }
+        if kind < 0 {
+            kind = out.kinds
+            out.kinds += 1
+            slots[at] = i + 1
+        }
+        (mut out.left).push(kind)
+    }
+    for j in 0..m {
+        let row = copy right[from + j]
+        var at = row.hash * 40503 & size - 1, kind = -1
+        while slots[at] != 0 {
+            let seen = slots[at] - 1
+            if seen < n {
+                if equal_line(a, left[from + seen], b, row) { kind = out.left[seen] }
+            } else if equal_line(b, right[from + seen - n], b, row) {
+                kind = out.right[seen - n]
+            }
+            if kind >= 0 { break }
+            at = at + 1 & size - 1
+        }
+        if kind < 0 {
+            kind = out.kinds
+            out.kinds += 1
+            slots[at] = n + j + 1
+        }
+        (mut out.right).push(kind)
+    }
+    out
+}
+
+// Runs of equal lines in order: old line, new line, length.
+struct Runs { data: List[int] }
+
+fn add_run(mut runs: Runs, x: int, y: int, count: int) {
+    if count == 0 { return }
+    let at = runs.data.len
+    if at > 0 &&
+        runs.data[at - 3] + runs.data[at - 1] == x &&
+        runs.data[at - 2] + runs.data[at - 1] == y {
+        runs.data[at - 1] += count
+        return
+    }
+    (mut runs.data).push(x)
+    (mut runs.data).push(y)
+    (mut runs.data).push(count)
+}
+
+// The differing lines a search follows before it gives way to a division. It
+// bounds the work of one search, and nothing else: every pair of files has a
+// script.
+fn search_reach() -> int { 2000 }
+
+// A stretch of both inputs, half open.
+struct Stretch { x0: int, x1: int, y0: int, y1: int, depth: int }
+
+// A minimal script of a stretch by the greedy forward search, if it has at most
+// `reach` differing lines; its equal runs are added. Of each furthest path only
+// one bit is kept, whether its last step went down or right. The steps are read
+// back from the bits and then walked again from the start: the walk finds the
+// same furthest points, so the script is the one a kept trace gives, in a
+// hundredth of its memory. When the search falls short it adds nothing, and the
+// answer is the furthest point it reached.
+fn search(
+    left: List[int],
+    right: List[int],
+    part: Stretch,
+    reach: int,
+    partial: bool,
+    mut runs: Runs,
+) -> (bool, int, int) {
+    let n = part.x1 - part.x0, m = part.y1 - part.y0
+    let maximum = n + m
+    let bound = if maximum < reach then maximum else reach
+    let offset = bound + 1
+    var v = List[int](), bits = List[byte](), used = 0
+    (mut v).reserve(2 * bound + 3)
+    for _ in 0..2 * bound + 3 { (mut v).push(0) }
+    var distance = 0, found = false, diagonal = 0
+    while distance <= bound {
+        var k = -distance
+        while k <= distance {
+            let down = k == -distance || k != distance && v[offset + k - 1] < v[offset + k + 1]
+            if used % 8 == 0 { (mut bits).push(0 as byte) }
+            if down { bits[used / 8] = (bits[used / 8] as int + (1 << used % 8)) as byte }
+            used += 1
+            var x = if down then v[offset + k + 1] else v[offset + k - 1] + 1
+            var y = x - k
+            while x < n && y < m && left[part.x0 + x] == right[part.y0 + y] {
+                x += 1
+                y += 1
+            }
+            v[offset + k] = x
+            if x >= n && y >= m {
+                found = true
+                diagonal = k
+                break
+            }
+            k += 2
+        }
+        if found { break }
+        distance += 1
+    }
+    if !found {
+        if !partial { return (false, part.x0, part.y0) }
+        // The furthest point of the last round that lies inside the stretch.
+        distance = bound
+        var best = -1, k = -bound
+        while k <= bound {
+            let x = v[offset + k]
+            if x <= n && x - k <= m && x - k >= 0 && 2 * x - k > best {
+                best = 2 * x - k
+                diagonal = k
+            }
+            k += 2
+        }
+        // Every furthest point lies past an edge: go on from the middle.
+        if best < 0 { return (false, part.x0 + (n + 1) / 2, part.y0 + (m + 1) / 2) }
+    }
+    var steps = List[byte]()
+    (mut steps).reserve(distance)
+    var k = diagonal, d = distance
+    while d > 0 {
+        let at = d * (d + 1) / 2 + (k + d) / 2
+        let down = bits[at / 8] as int >> at % 8 & 1
+        (mut steps).push(down as byte)
+        k += if down == 1 then 1 else -1
+        d -= 1
+    }
+    var x = 0, y = 0, step = steps.len
+    loop {
+        let start = x
+        while x < n && y < m && left[part.x0 + x] == right[part.y0 + y] {
+            x += 1
+            y += 1
+        }
+        add_run(mut runs, part.x0 + start, part.y0 + y - (x - start), x - start)
+        if step == 0 { break }
+        step -= 1
+        if steps[step] == 1 as byte { y += 1 } else { x += 1 }
+    }
+    (found, part.x0 + x, part.y0 + y)
+}
+
+// Places in a stretch where the files surely meet: lines that occur once in
+// each side of it, the longest series of them in the same order in both. Pairs
+// of old and new line; counts and places are scratch by kind, all zero outside.
+fn anchors(
+    left: List[int],
+    right: List[int],
+    part: Stretch,
+    mut counts: List[int],
+    mut places: List[int],
+) -> List[int] {
+    for i in part.x0..part.x1 { counts[left[i]] += 1 }
+    for j in part.y0..part.y1 {
+        // The new side counts in steps past any count of the old one.
+        counts[right[j]] += 4294967296
+        places[right[j]] = j
+    }
+    // Patience: tails[r] is the candidate that ends the shortest-ending series
+    // of r + 1; before[c] the candidate that precedes c in its series.
+    var old = List[int](), new = List[int](), before = List[int](), tails = List[int]()
+    for i in part.x0..part.x1 {
+        if counts[left[i]] != 4294967297 { continue }
+        let j = places[left[i]]
+        var lo = 0, hi = tails.len
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if new[tails[mid]] < j { lo = mid + 1 } else { hi = mid }
+        }
+        (mut before).push(if lo == 0 then -1 else tails[lo - 1])
+        if lo == tails.len { (mut tails).push(old.len) } else { tails[lo] = old.len }
+        (mut old).push(i)
+        (mut new).push(j)
+    }
+    for i in part.x0..part.x1 { counts[left[i]] = 0 }
+    for j in part.y0..part.y1 { counts[right[j]] = 0 }
+    var chain = List[int]()
+    var at = if tails.len == 0 then -1 else tails[tails.len - 1]
+    while at >= 0 {
+        (mut chain).push(at)
+        at = before[at]
+    }
+    var out = List[int]()
+    (mut out).reserve(2 * chain.len)
+    var r = chain.len
+    while r > 0 {
+        r -= 1
+        (mut out).push(old[chain[r]])
+        (mut out).push(new[chain[r]])
+    }
+    out
+}
+
+// The equal runs of two inputs too far apart for one search. Lines that occur
+// on one side only are set aside first. What is left is divided at its anchors,
+// and each part searched or divided again; a part without an anchor is followed
+// a search's reach at a time. The work grows with the lines, not their square.
+fn divided(lines: Numbered, mut runs: Runs) {
+    var counts = List[int](), places = List[int]()
+    (mut counts).reserve(lines.kinds)
+    (mut places).reserve(lines.kinds)
+    for _ in 0..lines.kinds {
+        (mut counts).push(0)
+        (mut places).push(0)
+    }
+    for kind in lines.left { counts[kind] = 1 }
+    for kind in lines.right { if counts[kind] == 1 { counts[kind] = 2 } }
+    var left = List[int](), right = List[int](), old = List[int](), new = List[int]()
+    for i in 0..lines.left.len {
+        if counts[lines.left[i]] == 2 {
+            (mut left).push(lines.left[i])
+            (mut old).push(i)
+        }
+    }
+    for j in 0..lines.right.len {
+        if counts[lines.right[j]] == 2 {
+            (mut right).push(lines.right[j])
+            (mut new).push(j)
+        }
+    }
+    for i in 0..counts.len { counts[i] = 0 }
+    var kept = Runs { data: List[int]() }
+    var parts = [Stretch { x0: 0, x1: left.len, y0: 0, y1: right.len, depth: 0 }]
+    while parts.len > 0 {
+        var part = (mut parts).pop() else |_| { break }
+        while part.x0 < part.x1 && part.y0 < part.y1 && left[part.x0] == right[part.y0] {
+            add_run(mut kept, part.x0, part.y0, 1)
+            part.x0 += 1
+            part.y0 += 1
+        }
+        if part.x0 == part.x1 || part.y0 == part.y1 { continue }
+        var tail = 0
+        while part.x0 < part.x1 && part.y0 < part.y1 && left[part.x1 - 1] == right[part.y1 - 1] {
+            part.x1 -= 1
+            part.y1 -= 1
+            tail += 1
+        }
+        if tail > 0 {
+            // Its end is taken after its middle, which is taken now.
+            (mut parts).push(Stretch {
+                x0: part.x1,
+                x1: part.x1 + tail,
+                y0: part.y1,
+                y1: part.y1 + tail,
+                depth: part.depth,
+            })
+        }
+        if part.x0 == part.x1 || part.y0 == part.y1 { continue }
+        let (found, _, _) = search(left, right, part, search_reach() / 8, false, mut kept)
+        if found { continue }
+        // Each division makes parts shorter than what it divides. Parts that
+        // shrink by a line at a time would take the square of the lines.
+        let marks = if part.depth < 32 {
+            anchors(left, right, part, mut counts, mut places)
+        } else {
+            List[int]()
+        }
+        if marks.len == 0 {
+            let (done, x, y) = search(left, right, part, search_reach() / 8, true, mut kept)
+            if !done {
+                (mut parts).push(Stretch {
+                    x0: x,
+                    x1: part.x1,
+                    y0: y,
+                    y1: part.y1,
+                    depth: part.depth,
+                })
+            }
+            continue
+        }
+        var end_x = part.x1, end_y = part.y1, r = marks.len
+        while r > 0 {
+            r -= 2
+            (mut parts).push(Stretch {
+                x0: marks[r],
+                x1: end_x,
+                y0: marks[r + 1],
+                y1: end_y,
+                depth: part.depth + 1,
+            })
+            end_x = marks[r]
+            end_y = marks[r + 1]
+        }
+        (mut parts).push(Stretch {
+            x0: part.x0,
+            x1: end_x,
+            y0: part.y0,
+            y1: end_y,
+            depth: part.depth + 1,
+        })
+    }
+    var at = 0
+    while at < kept.data.len {
+        for i in 0..kept.data[at + 2] {
+            add_run(mut runs, old[kept.data[at] + i], new[kept.data[at + 1] + i], 1)
+        }
+        at += 3
+    }
+}
+
+/// An insertion/deletion script between two line tables that lines() made. It
+/// is minimal when at most 2,000 lines differ, and otherwise an exact but not
+/// always minimal one, as Git's is without --minimal. Neither the number of
+/// lines nor of differing lines is bounded.
+pub fn edits_with(
+    before: List[byte],
+    left: List[Line],
+    after: List[byte],
+    right: List[Line],
+) -> List[Edit] ! DeltaErrors {
+    var same = 0
+    while same < left.len &&
+        same < right.len &&
+        equal_line(before, left[same], after, right[same]) {
+        same += 1
+    }
+    var runs = Runs { data: List[int]() }
+    add_run(mut runs, 0, 0, same)
+    if same < left.len && same < right.len {
+        region numbers {
+            let rows = numbered(before, left, after, right, same)
+            var found = Runs { data: List[int]() }
+            let whole = Stretch { x0: 0, x1: rows.left.len, y0: 0, y1: rows.right.len, depth: 0 }
+            let (done, _, _) = search(
+                rows.left,
+                rows.right,
+                whole,
+                search_reach(),
+                false,
+                mut found,
+            )
+            if !done { divided(rows, mut found) }
+            var at = 0
+            while at < found.data.len {
+                add_run(
+                    mut runs,
+                    same + found.data[at],
+                    same + found.data[at + 1],
+                    found.data[at + 2],
+                )
+                at += 3
+            }
+        }
+    }
+    var out = List[Edit](), x = 0, y = 0, at = 0
+    while at <= runs.data.len {
+        let last = at == runs.data.len
+        let i = if last then left.len else runs.data[at]
+        let j = if last then right.len else runs.data[at + 1]
+        if x < i || y < j {
+            (mut out).push(Edit {
+                old_start: x,
+                old_count: i - x,
+                new_start: y,
+                new_count: j - y,
+            })
+        }
+        if last { break }
+        x = i + runs.data[at + 2]
+        y = j + runs.data[at + 2]
+        at += 3
+    }
+    out
+}

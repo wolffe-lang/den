@@ -1598,8 +1598,10 @@ pub fn diffbinary.patch(before: List[byte], after: List[byte]) -> List[byte] ! B
 ```
 
 `difftext` uses byte lines, including LF, and verifies line equality after a
-hash prefilter. It keeps a bounded Myers trace; direct empty-side edits avoid
-that search. General searches cap at 2,000 changed lines, inputs at
+hash prefilter. `src/difftext/script.lu` searches forward (Myers) to 2,000
+changed lines, keeping one bit a step. Past them it sets aside lines that one side
+does not have, divides the rest at lines that occur once in each, and searches the
+parts; the number of changed lines has no bound. Inputs are bounded at
 1,000,000,000 bytes with any number of lines, context at 200,000. `repeated`
 answers whether a line occurs twice, comparing the bytes of lines whose hashes
 collide. Invalid arguments and limits are explicit rows.

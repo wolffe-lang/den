@@ -51,7 +51,11 @@ pub fn hunks(
     if context < 0 || context > 200000 { return invalid }
     let left = lines(before)?
     let right = lines(after)?
-    let changes = if indent then aligned(before, after)? else compact(before, after)?
+    let changes = if indent {
+        aligned_with(before, left, after, right)?
+    } else {
+        compact_with(before, left, after, right)?
+    }
     var out = List[byte]()
     var at = 0
     while at < changes.len {

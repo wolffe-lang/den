@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Patches and merges with any number of changed lines
+
+- `diff`, `show`, `log -p`, `blame`, `merge` and `pull` stopped at a file in which
+  more than 2,000 lines differ (den#241). They no longer do. Up to 2,000 the patch is
+  the one den gave before; past that it is exact, and may hold more lines than the
+  smallest possible one, as Git's may.
+- A patch near the old bound takes a tenth of the memory it took.
+
 ### serving a few new commits no longer walks the whole history
 
 - For every fetch, den listed all that the client has, back to its first commit,
