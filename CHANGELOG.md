@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Any number of refs
+
+- den stopped at 4,096 refs in a listing, at 100,000 records or 16 MiB of
+  packed-refs, and at 10,000 refs in an atomic push (den#241). `tag`, `branch`,
+  `log --decorate`, `clone`, `fetch`, `repack`, the serving side and every lookup of
+  a packed name were stopped by them. None of these bounds is left.
+- One name is now found in a sorted packed-refs by reading a few windows of it, not
+  the whole file. Damage elsewhere in the file is then not noticed, as in Git;
+  listing refs, deleting one and `den fsck` still refuse the file.
+- `log --decorate` on a commit with 5,000 tags no longer takes 434 MiB.
+
 ### serving a few new commits no longer walks the whole history
 
 - For every fetch, den listed all that the client has, back to its first commit,
