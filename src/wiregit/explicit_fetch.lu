@@ -494,7 +494,9 @@ fn own_refspec_fetch(args: List[str], mut observer: observe.Observer) -> int ! o
         for (key, _) in repo.config.pairs() {
             if key.starts_with("remote.") && key.ends_with(".url") { remotes = true }
         }
-        return if !given && !remotes then 0 else -1
+        if given || remotes { return -1 }
+        write_fetch_head(repo, "")?
+        return 0
     }
     var specs = List[str]()
     for entry in repository.configuration(repo.gitdir)? {

@@ -35,10 +35,24 @@ fn short_ref(name: str) -> str {
 }
 
 fn fetch_url(url: str) -> str {
-    var out = copy url
+    var out = without_user(url)
     while out.ends_with("/") { out = out[0..out.len - 1] }
     if out.ends_with(".git") { out = out[0..out.len - 4] }
     out
+}
+
+// git-fetch(1) prints and records a URL without the user it names, before the
+// host of a scheme URL or of the host:path form.
+fn without_user(url: str) -> str {
+    let at = url.find("@") else { return copy url }
+    let scheme = url.find("://") else {
+        if url[0..at].contains("/") || url[0..at].contains(":") || !url[at..].contains(":") {
+            return copy url
+        }
+        return url[at + 1..]
+    }
+    if at < scheme + 3 || url[scheme + 3..at].contains("/") { return copy url }
+    "{url[0..scheme + 3]}{url[at + 1..]}"
 }
 
 /// The summary column's least width, as Git pads it: two short names of the
