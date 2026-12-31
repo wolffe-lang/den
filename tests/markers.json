@@ -46,6 +46,7 @@
  },
  "add-work-test.py mark": {
   "object/raw.lu": [
+   ["identify_framed", "eprint(\"ADD-WORK hash\")"],
    ["identify", "eprint(\"ADD-WORK hash\")"]
   ],
   "repository/repository.lu": [
@@ -626,7 +627,7 @@
    ["read_into", "let named = fs_lstat(work_seen(\"stat\", full))?"],
    ["read_into", "if !stable(named, fs_lstat(work_seen(\"stat\", full))?) {"],
    ["read_into", "var file = fs.File { fd: fs_open_mode(work_seen(\"open\", full), 21)? }"],
-   ["read_into", "if !stable(before, record) || !stable(record, fs_lstat(work_seen(\"stat\", full))?) {"],
+   ["read_into", "!stable(record, fs_lstat(work_seen(\"stat\", full))?) {"],
    ["hash_file", "let named = fs_lstat(work_seen(\"stat\", full))?"],
    ["hash_file", "var file = fs.File { fd: fs_open_mode(work_seen(\"open\", full), 21)? }"],
    ["hash_file", "if grew || total != before[1] || !stable(before, record) || !stable(record, fs_lstat(work_seen(\"stat\", full))?) {"],

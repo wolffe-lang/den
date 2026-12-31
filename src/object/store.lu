@@ -785,10 +785,10 @@ fn stored_for_write(mut r: Reader, id: oid.Oid) -> bool ! StoreErrors {
     contains(mut r, id)?
 }
 
-/// Whether a stored object is kind with exactly data's bytes.
-fn same_object(existing: Object, kind: str, data: List[byte]) -> bool {
-    if existing.kind != kind || existing.data.len != data.len { return false }
-    for i in 0..data.len { if existing.data[i] != data[i] { return false } }
+/// Whether a stored object is kind with exactly the bytes of data from start on.
+fn same_object(existing: Object, kind: str, data: List[byte], start: int) -> bool {
+    if existing.kind != kind || existing.data.len != data.len - start { return false }
+    for i in 0..existing.data.len { if existing.data[i] != data[start + i] { return false } }
     true
 }
 
@@ -874,7 +874,7 @@ fn write_store(
     defer release_writer(mut w)
     w.fail = fail
     let id = identify(kind, data)?
-    write_known(mut w, kind, data, id, secure_found)?
+    write_known(mut w, kind, data, 0, id, secure_found)?
     id
 }
 
@@ -910,32 +910,36 @@ pub fn writer(repo: repository.Repo) -> Writer ! StoreErrors {
 /// Close what w holds open (release).
 pub fn release_writer(mut w: Writer) { release(mut w.reader) }
 
-/// Write kind's object with these bytes, whose name the caller has computed from
-/// them. A stored one is compared and kept, and secured too when secure_found.
+/// Write kind's object, whose name the caller has computed from its bytes. data is
+/// the body, with start 0, or its whole frame, with start where the body begins
+/// (start_frame, framed_body): then no second copy of it is made. A stored one is
+/// compared and kept, and secured too when secure_found.
 pub fn write_known(
     mut w: Writer,
     kind: str,
     data: List[byte],
+    start: int,
     id: oid.Oid,
     secure_found: bool,
 ) -> () ! StoreErrors {
+    let size = data.len - start
     // The stored copy is compared in a region of its own and reclaimed (den#145).
     // A pack this writer opened may be gone since: a read that fails runs again
     // over the repository as it is now, outside, where its message can leave.
     if contains(mut w.reader, id)? {
         var outcome = 0
         region stored {
-            let existing = read_loaded(w.reader, id, data.len) else |_| {
+            let existing = read_loaded(w.reader, id, size) else |_| {
                 outcome = 3
                 Object { kind: "", data: List[byte]() }
             }
-            if outcome == 0 && !same_object(existing, kind, data) { outcome = 1 }
+            if outcome == 0 && !same_object(existing, kind, data, start) { outcome = 1 }
         }
         if outcome == 3 {
             var now = reader(w.checked)
             if contains(mut now, id)? {
-                let existing = read_object(w.checked, id, data.len)?
-                outcome = if same_object(existing, kind, data) then 0 else 1
+                let existing = read_object(w.checked, id, size)?
+                outcome = if same_object(existing, kind, data, start) then 0 else 1
             } else {
                 outcome = 2
             }
@@ -974,7 +978,7 @@ pub fn write_known(
         if w.fail == "write" { return io }
         if !w.ready { zlib.make_tables(mut w.tables) }
         w.ready = false
-        write_deflated(file.fd, mut w.tables, kind, data)?
+        write_deflated(file.fd, mut w.tables, kind, data, start)?
         w.ready = true
         if w.fail == "sync" { return io }
         fsync.file(mut file, "ordered")?
@@ -984,7 +988,7 @@ pub fn write_known(
         var raced = false
         fs.link(temp, destination) else |e| match e {
             exists => {
-                let _ = read_object(w.checked, id, data.len)?
+                let _ = read_object(w.checked, id, size)?
                 raced = true
             },
             not_found => { return not_found },
@@ -1013,12 +1017,17 @@ fn write_deflated(
     mut tables: zlib.Tables,
     kind: str,
     data: List[byte],
+    start: int,
 ) -> () ! StoreErrors {
     region streamed {
-        let framed = frame(kind, data)?
-        var d = zlib.deflating(List[byte](), framed.len, zlib.quick())
+        let made = if start > 0 then List[byte]() else frame(kind, data)?
+        var d = zlib.deflating(List[byte](), if start > 0 then data.len else made.len, zlib.quick())
         while !d.done {
-            zlib.deflate_step(mut tables, framed, mut d)?
+            if start > 0 {
+                zlib.deflate_step(mut tables, data, mut d)?
+            } else {
+                zlib.deflate_step(mut tables, made, mut d)?
+            }
             if !d.done && d.out.data.len < 65536 { continue }
             fs_write_chunk(fd, d.out.data)?
             (mut d.out.data).reset()

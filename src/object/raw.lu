@@ -46,6 +46,26 @@ pub fn frame(kind: str, data: List[byte]) -> List[byte] ! {bad_header} {
     out
 }
 
+/// Begin a frame in one buffer, with room for a body of size bytes, for a caller
+/// that adds the body itself.
+pub fn start_frame(mut out: List[byte], kind: str, size: int) {
+    let header = "{kind} {size}\0".bytes()
+    if size >= 0 && size <= 1000000000 { (mut out).reserve(header.len + size) }
+    (mut out).extend(header)
+}
+
+/// Where the body begins in a whole frame: after its first NUL.
+pub fn framed_body(framed: List[byte]) -> int {
+    var at = 0
+    while at < framed.len && framed[at] != 0 as byte { at += 1 }
+    at + 1
+}
+
+/// The identity of an object whose frame is whole in one buffer.
+pub fn identify_framed(framed: List[byte]) -> oid.Oid {
+    oid.Oid { algorithm: "sha1", bytes: hash.sum1(framed) }
+}
+
 /// SHA-1 object identity without concatenating a second copy of the body.
 pub fn identify(kind: str, data: List[byte]) -> oid.Oid ! {bad_header} {
     if !valid_kind(kind) { return bad_header }

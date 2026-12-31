@@ -98,7 +98,7 @@ fn chosen_mode(mode: int, options: AddOptions) -> int ! WorkErrors {
     if options.chmod == 1 then 0o100755 else 0o100644
 }
 
-// A file the walk left unread, read now: its bytes into data, its id and stat in
+// A file the walk left unread, read now: its blob's frame into data, its id and stat in
 // the answer. An intent to add reads nothing. The caller's region ends with the
 // file, and a message made in it would end too: one leaves through raised (1
 // Unsupported, 2 Pathspec, 4 Failure, 5 a file that cannot be read, 6 Fatal) and message.
@@ -112,7 +112,7 @@ fn staged_file(
     mut message: str,
 ) -> FileState ! WorkErrors {
     if intent { return copy seen }
-    let file = read_into(ctx, seen.path, prior, mut data) else |e| match e {
+    let file = read_into(ctx, seen.path, prior, true, mut data) else |e| match e {
         denied => {
             raised = 5
             message = copy "Permission denied"
@@ -169,7 +169,7 @@ fn staged_file(
     }
     // A text rule may apply, and den converts nothing: a body with CR-LF is refused by name.
     if seen.dirt & 8 != 0 && (file.mode == 0o100644 || file.mode == 0o100755) {
-        check_text_content(ctx, file.path, data) else |e| match e {
+        check_text_content(ctx, file.path, data[object.framed_body(data)..]) else |e| match e {
             Unsupported(text) => {
                 raised = 1
                 message = copy text
@@ -215,7 +215,14 @@ fn write_blob(
         let _ = object.write_placeholder(ctx.repo, "blob", [])?
         return
     }
-    object.write_known(mut writer[0], "blob", data, id, object.must_secure(named))?
+    object.write_known(
+        mut writer[0],
+        "blob",
+        data,
+        object.framed_body(data),
+        id,
+        object.must_secure(named),
+    )?
 }
 
 fn path_present(ctx: Context, path: List[byte]) -> bool ! WorkErrors {

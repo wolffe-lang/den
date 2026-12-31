@@ -37,6 +37,7 @@ def mark(destination):
             ('worktree/scan.lu', '\nfn read_into(', 'read'),
             ('worktree/scan.lu', '\nfn hash_file(', 'read'),
             ('object/raw.lu', '\npub fn identify(', 'hash'),
+            ('object/raw.lu', '\npub fn identify_framed(', 'hash'),
             ('zlib/deflate.lu', '\npub fn make_tables(', 'tables'),
             ('repository/repository.lu', '\npub fn open(', 'open')):
         path = tree / file
