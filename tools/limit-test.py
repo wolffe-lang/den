@@ -249,12 +249,9 @@ def main():
         return base / 'work'
     row('clone-url', plain, ['clone', 'git://127.0.0.1:1/' + 'x' * 5000, 'unused'],
         lambda w, _: 'limit: a remote URL longer than 4096 bytes')
-    # Kept as protections, named with their paths (den#145): a commit message
-    # file past 16 MiB, a configuration file past 1 MiB. Git takes both.
-    row('commit-message-file', big_message, ['commit', '-F', 'message'],
-        lambda w, _: "limit: the message file 'message' is larger than 16777216 bytes")
-    row('config-file', big_config, ['status'],
-        lambda w, _: 'limit: the configuration file .git/config is larger than 1048576 bytes')
+    # A commit message and a configuration file may have any size (den#241).
+    unbounded('commit-message-file', big_message, ['commit', '-q', '-F', 'message'])
+    unbounded('config-file', big_config, ['status'])
     # A 2,500-line rewrite under pull and merge reached the stat's bound on
     # differing lines; it has none now, and tools/summary-scale-test.py holds
     # those pulls to Git's output (den#105).
