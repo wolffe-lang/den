@@ -1,0 +1,221 @@
+// Bodies read when a change is shown, one change at a time, and let go after it:
+// a diff holds its changes' paths, modes and ids, never all their bodies.
+use index
+use rename
+use worktree
+
+// Where each side of a change has its body, as Pending.source says it: 0 in the
+// change, 1 in the object store, 2 in the worktree file of index entry `at`.
+struct Later { before: int, before_at: int, after: int, after_at: int }
+
+fn body(
+    ctx: worktree.Context,
+    value: index.Index,
+    file: File,
+    source: int,
+    at: int,
+) -> File ! worktree.WorkErrors {
+    if source == 0 { return copy file }
+    if source == 1 {
+        return blob(ctx, worktree.
+            FlatEntry { path: copy file.path, mode: file.mode, id: copy file.id })?
+    }
+    // The id and mode are the read's own.
+    let read = worktree.read_file(ctx, file.path, [copy value.entries[at]])?
+    File { path: copy read.path, mode: read.mode, id: copy read.id, data: read.data }
+}
+
+fn filled(
+    ctx: worktree.Context,
+    value: index.Index,
+    change: Change,
+    later: Later,
+) -> Change ! worktree.WorkErrors {
+    var before = List[File](), after = List[File]()
+    if change.before.len == 1 {
+        (mut before).push(body(ctx, value, change.before[0], later.before, later.before_at)?)
+    }
+    if change.after.len == 1 {
+        (mut after).push(body(ctx, value, change.after[0], later.after, later.after_at)?)
+    }
+    let whole = Change {
+        before: before,
+        after: after,
+        status: copy change.status,
+        percent: change.percent,
+    }
+    validate_change(whole)?
+    whole
+}
+
+// The endpoint at a path; the list is in path order.
+fn endpoint_at(list: List[Pending], path: List[byte]) -> int {
+    var low = 0, high = list.len
+    while low < high {
+        let mid = (low + high) / 2
+        if compare(list[mid].file.path, path) < 0 { low = mid + 1 } else { high = mid }
+    }
+    if low < list.len && compare(list[low].file.path, path) == 0 then low else -1
+}
+
+fn places(changes: List[Change], before: List[Pending], after: List[Pending]) -> List[Later] {
+    var out = List[Later]()
+    (mut out).reserve(changes.len)
+    for change in changes {
+        let old = if change.before.len == 0 then -1 else endpoint_at(before, change.before[0].path)
+        let new = if change.after.len == 0 then -1 else endpoint_at(after, change.after[0].path)
+        (mut out).push(Later {
+            before: if old < 0 then 0 else before[old].source,
+            before_at: if old < 0 then -1 else before[old].at,
+            after: if new < 0 then 0 else after[new].source,
+            after_at: if new < 0 then -1 else after[new].at,
+        })
+    }
+    out
+}
+
+fn without_body(file: File) -> File {
+    if file.mode == 0o160000 { return copy file }
+    File { path: copy file.path, mode: file.mode, id: copy file.id, data: List[byte]() }
+}
+
+fn unread(file: File, retained: bool) -> rename.Candidate {
+    rename.Candidate {
+        path: copy file.path,
+        mode: file.mode,
+        id: copy file.id,
+        data: List[byte](),
+        retained: retained,
+    }
+}
+
+// Which endpoints a search for renames or copies compares by their contents:
+// those with no counterpart (and, for copies, the old side of every change) that
+// no equal id has paired already. `wanted` holds a mark for each endpoint, all
+// of before and then all of after.
+fn compared(
+    before: List[Pending],
+    after: List[Pending],
+    options: Options,
+) -> List[bool] ! worktree.WorkErrors {
+    var wanted = List[bool]()
+    for _ in 0..before.len + after.len { (mut wanted).push(false) }
+    if !options.renames { return wanted }
+    var sources = List[rename.Candidate](), targets = List[rename.Candidate]()
+    var from = List[int](), to = List[int]()
+    var a = 0, b = 0
+    while a < before.len || b < after.len {
+        let cmp = if a == before.len {
+            1
+        } else if b == after.len {
+            -1
+        } else {
+            compare(before[a].file.path, after[b].file.path)
+        }
+        if cmp < 0 || cmp == 0 && options.copies {
+            (mut sources).push(unread(before[a].file, cmp == 0))
+            (mut from).push(a)
+        }
+        if cmp > 0 {
+            (mut targets).push(unread(after[b].file, false))
+            (mut to).push(b)
+        }
+        if cmp <= 0 { a += 1 }
+        if cmp >= 0 { b += 1 }
+    }
+    if sources.len == 0 || targets.len == 0 { return wanted }
+    let pairs = rename.exact(sources, targets, rename.Options {
+        enabled: true,
+        copies: options.copies,
+        threshold: options.threshold,
+    })?
+    for i in from { wanted[i] = true }
+    for i in to { wanted[before.len + i] = true }
+    for pair in pairs {
+        // A source an equal id used is a source again only for copies.
+        if !options.copies { wanted[from[pair.source]] = false }
+        wanted[before.len + to[pair.destination]] = false
+    }
+    // With every destination paired there is nothing left to compare.
+    if pairs.len == targets.len { for i in from { wanted[i] = false } }
+    wanted
+}
+
+// The changes between two lists of endpoints, without bodies. A search for
+// renames holds the bodies it compares while it runs.
+fn bare_changes(
+    ctx: worktree.Context,
+    value: index.Index,
+    before: List[Pending],
+    after: List[Pending],
+    options: Options,
+) -> List[Change] ! worktree.WorkErrors {
+    let wanted = compared(before, after, options)?
+    var old = List[File](), new = List[File]()
+    for i in 0..before.len {
+        let item = copy before[i]
+        (mut old).push(
+            if wanted[i] {
+                body(ctx, value, item.file, item.source, item.at)?
+            } else {
+                item.file
+            },
+        )
+    }
+    for i in 0..after.len {
+        let item = copy after[i]
+        (mut new).push(
+            if wanted[before.len + i] {
+                body(ctx, value, item.file, item.source, item.at)?
+            } else {
+                item.file
+            },
+        )
+    }
+    var out = List[Change]()
+    for change in changes(old, new, options)? {
+        var left = List[File](), right = List[File]()
+        for file in change.before { (mut left).push(without_body(file)) }
+        for file in change.after { (mut right).push(without_body(file)) }
+        (mut out).push(Change {
+            before: left,
+            after: right,
+            status: copy change.status,
+            percent: change.percent,
+        })
+    }
+    out
+}
+
+// Every body a diff shows passes the worktree attribute policy, before any
+// output. Only a file whose attributes ask about its text is read for it.
+fn endpoint_attributes(
+    ctx: worktree.Context,
+    list: List[Pending],
+    value: index.Index,
+) -> () ! worktree.WorkErrors {
+    // Endpoints are path ordered: one directory cache, no per-file key.
+    var directories = worktree.directory_modes()
+    var identity = List[worktree.AttributeCache]()
+    for item in list {
+        if item.file.mode != 0o100644 && item.file.mode != 0o100755 { continue }
+        let modes = worktree.path_modes(ctx, item.file.path, value, mut directories)?
+        // Identity-breaking metadata resolves per path through one shared
+        // resolver; an LF body under text rules pays only the byte scan.
+        if modes[1] { worktree.check_path_identity(ctx, item.file.path, value, mut identity)? }
+        if !modes[0] && !modes[1] { continue }
+        // A refusal is met again outside the region its first message was made in.
+        var refused = false
+        region text { check_endpoint(ctx, value, item) else |_| { refused = true } }
+        if refused { check_endpoint(ctx, value, item)? }
+    }
+}
+
+fn check_endpoint(
+    ctx: worktree.Context,
+    value: index.Index,
+    item: Pending,
+) -> () ! worktree.WorkErrors {
+    let whole = body(ctx, value, item.file, item.source, item.at)?
+    worktree.check_text_content(ctx, whole.path, whole.data)?
+}

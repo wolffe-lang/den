@@ -229,9 +229,7 @@ fn dispatch(args: List[str]) -> int ! worktree.WorkErrors {
         return Fatal("this operation must be run in a work tree")
     }
     let collected = collect_known(ctx, options)?
-    let bytes = render_known(ctx, collected.changes, options, [collected.policies])?
-    var stdout = fs.stdout()
-    fs.write_chunk(mut stdout, bytes)?
+    let _ = render_later(reading(ctx, collected), collected, options, fs.stdout().fd)?
     // Every entry stat-clean and nothing hashed leaves autoRefreshIndex
     // nothing to refresh: the step is skipped, taking neither the lock nor a
     // second reading of the index, as Git takes neither (measured).

@@ -302,7 +302,7 @@ pub fn render_with_index(
     options: Options,
     value: index.Index,
 ) -> List[byte] ! worktree.WorkErrors {
-    render_from(ctx, changes, options, List[List[str]](), value)?
+    render_from(ctx, changes, options, List[List[str]](), value, List[Later](), -1)?
 }
 
 /// render with the changes' diff drivers the caller's collect already
@@ -314,16 +314,45 @@ pub fn render_known(
     options: Options,
     known: List[List[str]],
 ) -> List[byte] ! worktree.WorkErrors {
-    render_from(ctx, changes, options, known, index.empty(2)?)?
+    render_from(ctx, changes, options, known, index.empty(2)?, List[Later](), -1)?
 }
 
-/// render_known, with the index the drivers resolve against.
+/// render for changes whose bodies are still to be read, each as it is shown. With
+/// a descriptor (not -1) every change is written there when it is complete, and
+/// the answer is empty.
+fn render_later(
+    ctx: worktree.Context,
+    collected: Collected,
+    options: Options,
+    sink: int,
+) -> List[byte] ! worktree.WorkErrors {
+    render_from(
+        ctx,
+        collected.changes,
+        options,
+        [collected.policies],
+        collected.held.value,
+        collected.later,
+        sink,
+    )?
+}
+
+fn flush(mut out: List[byte], sink: int) -> () ! worktree.WorkErrors {
+    if sink < 0 || out.len == 0 { return }
+    fs_write_chunk(sink, out)?
+    (mut out).reset()
+}
+
+/// render_known, with the index the drivers resolve against and, for changes
+/// without their bodies, where those are.
 fn render_from(
     ctx: worktree.Context,
     changes: List[Change],
     options: Options,
     known: List[List[str]],
     value: index.Index,
+    later: List[Later],
+    sink: int,
 ) -> List[byte] ! worktree.WorkErrors {
     if options.context < 0 ||
         options.context > 200000 ||
@@ -335,7 +364,11 @@ fn render_from(
     var out = List[byte]()
     if options.quiet { return out }
     if options.names || options.name_status {
-        for change in changes { name_record(mut out, change, options) }
+        for change in changes {
+            name_record(mut out, change, options)
+            if out.len >= 65536 { flush(mut out, sink)? }
+        }
+        flush(mut out, sink)?
         return out
     }
     let policies = if options.patch || options.stat || options.numstat || options.shortstat {
@@ -350,7 +383,7 @@ fn render_from(
         List[str]()
     }
     if options.stat || options.numstat || options.shortstat {
-        render_stats(mut out, changes, options, policies)?
+        render_stats(mut out, ctx, changes, options, policies, value, later)?
     }
     if options.patch {
         if changes.len > 0 && (options.stat || options.numstat || options.shortstat) {
@@ -362,10 +395,21 @@ fn render_from(
         // 1 Unsupported, 2 Pathspec, 3 Fatal, 4 Failure) and raised once the region
         // is freed.
         var error_payload = "", raised = 0
-        for change in changes {
+        // A body that cannot be read is read again outside the region, for its error.
+        var unread = false
+        for bare in changes {
             let driver = policies[at]
             at += 1
+            flush(mut out, sink)?
             region patch_scratch {
+                let change = if at <= later.len {
+                    filled(ctx, value, bare, later[at - 1]) else |_| {
+                        unread = true
+                        break
+                    }
+                } else {
+                    copy bare
+                }
                 if options.submodule != "short" && gitlink_change(change) {
                     submodule_patch(mut out, ctx, change, shown, driver) else |e| match e {
                         invalid_index => { return invalid_index },
@@ -434,11 +478,16 @@ fn render_from(
                 }
             }
         }
+        if unread {
+            let _ = filled(ctx, value, changes[at - 1], later[at - 1])?
+            return io
+        }
         if raised == 1 { return Unsupported(error_payload) }
         if raised == 2 { return Pathspec(error_payload) }
         if raised == 3 { return Fatal(error_payload) }
         if raised == 4 { return Failure(error_payload) }
     }
+    flush(mut out, sink)?
     out
 }
 

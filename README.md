@@ -606,8 +606,10 @@ it first reads a body from the packs, so such a diff of a clean tree never
 parses them.
 
 Diff bodies are limited to 1,000,000,000 bytes per file (an object read's
-bound, as a checkout's), with any number of lines, and the bodies a diff reads
-to 128 MiB (den#145). A patch and a three-way file merge follow any number of
+bound, as a checkout's), with any number of lines. `diff`, `show` and `log -p` read
+the bodies of one change at a time, so what they hold follows the largest pair; a
+search for renames holds the bodies it compares, and a root commit's or a merge's
+own diff still stops past 128 MiB. A patch and a three-way file merge follow any number of
 changed lines. Up to 2,000 their script is minimal; past that it is exact but may
 hold more lines than a minimal one, as Git's may without `--minimal`. A stat's counts (`--stat`, `--numstat`,
 `--shortstat`, the summary a pull or merge prints after it moves HEAD, and a

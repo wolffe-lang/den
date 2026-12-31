@@ -291,7 +291,8 @@ struct Pending { file: File, source: int, at: int }
 /// autoRefreshIndex step (refresh_known), which then reads nothing again.
 struct Hashed { entry: index.Entry, state: worktree.FileState }
 
-/// collect's answer with the hashes the worktree side made.
+/// collect's answer with the hashes the worktree side made. later says where each
+/// change's bodies are (later.lu); empty when the changes hold them.
 /// policies are the changes' diff drivers as rendering needs them, resolved
 /// while collect's own index is alive, so rendering neither parses the index
 /// again nor holds it (empty when the display needs no attributes).
@@ -303,6 +304,7 @@ struct Hashed { entry: index.Entry, state: worktree.FileState }
 /// (den#193); nothing for every other diff.
 struct Collected {
     changes: List[Change],
+    later: List[Later],
     hashed: List[Hashed],
     policies: List[str],
     stat_clean: bool,
@@ -777,41 +779,6 @@ fn differing(before: List[Pending], after: List[Pending]) -> (List[Pending], Lis
     (old, new)
 }
 
-/// Bodies for the endpoints that differ, within the 128 MiB bound on what a
-/// diff holds. A worktree body is read as before (read_file), and its id and
-/// mode are the read's own.
-fn bodies(
-    ctx: worktree.Context,
-    value: index.Index,
-    list: List[Pending],
-    mut total: int,
-) -> List[File] ! worktree.WorkErrors {
-    var out = List[File]()
-    for item in list {
-        let file = if item.source == 0 {
-            copy item.file
-        } else if item.source == 1 {
-            blob(ctx, worktree.FlatEntry {
-                path: copy item.file.path,
-                mode: item.file.mode,
-                id: copy item.file.id,
-            })?
-        } else {
-            let read = worktree.read_file(ctx, item.file.path, [copy value.entries[item.at]])?
-            File {
-                path: copy read.path,
-                mode: read.mode,
-                id: copy read.id,
-                data: read.data,
-            }
-        }
-        total += file.data.len
-        if total > 134217728 { return Fatal(bodies_bound()) }
-        (mut out).push(file)
-    }
-    out
-}
-
 fn without_gitlinks(list: List[Pending]) -> List[Pending] {
     var out = List[Pending]()
     for item in list { if item.file.mode != 0o160000 { (mut out).push(copy item) } }
@@ -824,24 +791,6 @@ fn chosen(list: List[Pending], specs: List[Spec]) -> List[Pending] ! worktree.Wo
         if selected(item.file.path, item.file.mode, specs)? { (mut out).push(copy item) }
     }
     out
-}
-
-fn endpoint_attributes(
-    ctx: worktree.Context,
-    files: List[File],
-    value: index.Index,
-) -> () ! worktree.WorkErrors {
-    // Endpoints are path ordered: one directory cache, no per-file key.
-    var directories = worktree.directory_modes()
-    var identity = List[worktree.AttributeCache]()
-    for file in files {
-        if file.mode != 0o100644 && file.mode != 0o100755 { continue }
-        let modes = worktree.path_modes(ctx, file.path, value, mut directories)?
-        // Identity-breaking metadata resolves per path through one shared
-        // resolver; an LF body under text rules pays only the byte scan.
-        if modes[1] { worktree.check_path_identity(ctx, file.path, value, mut identity)? }
-        if modes[0] || modes[1] { worktree.check_text_content(ctx, file.path, file.data)? }
-    }
 }
 
 fn regular_change(change: Change) -> bool {
@@ -939,6 +888,7 @@ fn collect_known(ctx: worktree.Context, options: Options) -> Collected ! worktre
             if oid.equal(old[0].id, new[0].id) {
                 return Collected {
                     changes: List[Change](),
+                    later: List[Later](),
                     hashed: hashed,
                     policies: List[str](),
                     stat_clean: false,
@@ -951,6 +901,7 @@ fn collect_known(ctx: worktree.Context, options: Options) -> Collected ! worktre
                 let policies = known_policies(ctx, changes, options, value)?
                 return Collected {
                     changes: changes,
+                    later: List[Later](),
                     hashed: hashed,
                     policies: policies,
                     stat_clean: false,
@@ -961,6 +912,7 @@ fn collect_known(ctx: worktree.Context, options: Options) -> Collected ! worktre
             let policies = known_policies(ctx, changes, options, value)?
             return Collected {
                 changes: changes,
+                later: List[Later](),
                 hashed: hashed,
                 policies: policies,
                 stat_clean: false,
@@ -1016,7 +968,11 @@ fn collect_known(ctx: worktree.Context, options: Options) -> Collected ! worktre
         before = without_gitlinks(before)
         after = without_gitlinks(after)
     }
-    let (old, new) = differing(chosen(before, specs)?, chosen(after, specs)?)
+    let (old, new) = if options.reverse {
+        differing(chosen(after, specs)?, chosen(before, specs)?)
+    } else {
+        differing(chosen(before, specs)?, chosen(after, specs)?)
+    }
     // A worktree diff's context comes unopened (diff.dispatch): its packs
     // open here, once, only when a body is read from the object store.
     var result = if !ctx.repo.packs.loaded && (reads_store(old) || reads_store(new)) {
@@ -1034,7 +990,8 @@ fn reads_store(list: List[Pending]) -> bool {
     false
 }
 
-/// collect_known's answer from its differing endpoints: their bodies, their
+/// collect_known's answer from its differing endpoints (the new side first when
+/// the diff is reversed): where their bodies are, their
 /// changes and the changes' diff drivers, in the context ctx (opened when a
 /// body comes from the object store).
 fn known_bodies(
@@ -1046,22 +1003,23 @@ fn known_bodies(
     hashed: List[Hashed],
     stat_clean: bool,
 ) -> Collected ! worktree.WorkErrors {
-    var total: int = 0
-    let selected_old = bodies(ctx, value, old, mut total)?
-    let selected_new = bodies(ctx, value, new, mut total)?
-    // Every body a diff shows passes the worktree attribute policy. The
-    // worktree side was also checked as it was hashed (pending_worktree).
-    endpoint_attributes(ctx, selected_old, value)?
-    endpoint_attributes(ctx, selected_new, value)?
-    var result = if options.reverse {
-        changes(selected_new, selected_old, options)?
-    } else {
-        changes(selected_old, selected_new, options)?
+    // The worktree side was also checked as it was hashed (pending_worktree).
+    endpoint_attributes(ctx, old, value)?
+    endpoint_attributes(ctx, new, value)?
+    var failed = false
+    var result = copy region {
+        bare_changes(ctx, value, old, new, options) else |_| {
+            failed = true
+            List[Change]()
+        }
     }
+    if failed { result = bare_changes(ctx, value, old, new, options)? }
     stat_only_names(ctx, options, mut result)?
+    let later = places(result, old, new)
     let policies = known_policies(ctx, result, options, value)?
     Collected {
         changes: result,
+        later: later,
         hashed: copy hashed,
         policies: policies,
         stat_clean: stat_clean,
@@ -1072,11 +1030,33 @@ fn known_bodies(
 /// collect and render with one index read, for history's per-commit output.
 pub fn collect_render(ctx: worktree.Context, options: Options) -> List[byte] ! worktree.WorkErrors {
     let collected = collect_known(ctx, options)?
-    render_known(ctx, collected.changes, options, [collected.policies])?
+    render_later(reading(ctx, collected), collected, options, -1)?
 }
 
 /// Resolve supported loose endpoints without refreshing or publishing the index.
 pub fn collect(ctx: worktree.Context, options: Options) -> List[Change] ! worktree.WorkErrors {
     let collected = collect_known(ctx, options)?
-    collected.changes
+    let reader = reading(ctx, collected)
+    if collected.later.len == 0 { return collected.changes }
+    var out = List[Change]()
+    for i in 0..collected.changes.len {
+        (mut out).push(
+            if i < collected.later.len {
+                filled(reader, collected.held.value, collected.changes[i], collected.later[i])?
+            } else {
+                copy collected.changes[i]
+            },
+        )
+    }
+    out
+}
+
+// The context bodies are read in: with the packs open, once, when one comes from
+// the object store.
+fn reading(ctx: worktree.Context, collected: Collected) -> worktree.Context {
+    if ctx.repo.packs.loaded { return copy ctx }
+    for later in collected.later {
+        if later.before == 1 || later.after == 1 { return worktree.opened(ctx) }
+    }
+    copy ctx
 }
