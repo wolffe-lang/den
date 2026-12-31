@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### add and commit do less
+
+- `add` read and compressed with every file of the work tree in memory, changed or
+  not. It now leaves a file unread whose entry in the index describes it, as Git
+  does, and reads, hashes and writes each changed file in its own turn.
+- A file that cannot be read ends `add` in Git's words. What was added before it is
+  in the object store and the index is as it was, as with Git.
+- `add`, `commit` and `write-tree` read and write the index a window at a time, and
+  a commit describes itself from the directories it changes.
+- A loose object is searched for matches less hard than before. It is up to a sixth
+  larger, about the size Git gives it; packs are what they were.
+
 ### serving a few new commits no longer walks the whole history
 
 - For every fetch, den listed all that the client has, back to its first commit,
