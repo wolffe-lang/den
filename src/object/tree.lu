@@ -138,7 +138,8 @@ pub fn parse_tree_counted(
             return duplicate_name
         }
         if !ordered { return invalid_tree }
-        (mut entries).push(entry)
+        // The entry moves into the list: a plain push would copy its name and id.
+        (mut entries).push(take entry)
         pos += width
     }
     entries

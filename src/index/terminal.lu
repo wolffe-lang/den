@@ -118,12 +118,13 @@ fn terminal_emit(
     entry: Entry,
     version: int,
     previous: int,
+    none: List[byte],
     value: Index,
     plan: TerminalEdits,
     doubt: bool,
 ) -> () ! IndexErrors {
     if version != 4 || previous == 0 {
-        terminal_entry(mut out, entry, version, List[byte](), doubt)?
+        terminal_entry(mut out, entry, version, none, doubt)?
     } else if previous > 0 {
         terminal_entry(mut out, entry, version, value.entries[previous - 1].path, doubt)?
     } else {
@@ -144,15 +145,35 @@ fn terminal_encode(
     put_be(mut out.bytes, version, 4)
     put_be(mut out.bytes, count, 4)
     var cursor = TerminalCursor { old: 0, edit: 0 }, previous = 0, at = 0
+    // One empty list for every entry with no name before it to share a prefix with.
+    let none = List[byte]()
     loop {
         let i = terminal_next(value, plan, mut cursor)
         if i == 0 { break }
         if i > 0 {
             let doubt = terminal_doubt(value.entries[i - 1], young, mut at)
-            terminal_emit(mut out, value.entries[i - 1], version, previous, value, plan, doubt)?
+            terminal_emit(
+                mut out,
+                value.entries[i - 1],
+                version,
+                previous,
+                none,
+                value,
+                plan,
+                doubt,
+            )?
         } else {
             let doubt = terminal_doubt(plan.entries[-1 - i], young, mut at)
-            terminal_emit(mut out, plan.entries[-1 - i], version, previous, value, plan, doubt)?
+            terminal_emit(
+                mut out,
+                plan.entries[-1 - i],
+                version,
+                previous,
+                none,
+                value,
+                plan,
+                doubt,
+            )?
         }
         previous = i
     }
