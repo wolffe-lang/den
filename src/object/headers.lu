@@ -48,6 +48,9 @@ pub fn parse_headers(data: List[byte]) -> Headers ! {invalid_header} {
 /// Serialize preserved fields exactly; reject injection of unprefixed new headers.
 pub fn build_headers(headers: Headers) -> List[byte] ! {invalid_header} {
     var out = List[byte]()
+    var size = headers.message.len + 1
+    for field in headers.fields { size += field.key.len + field.value.len + 2 }
+    (mut out).reserve(size)
     for field in headers.fields {
         if field.key.len == 0 { return invalid_header }
         for b in field.key.bytes() {
