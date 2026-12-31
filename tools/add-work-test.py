@@ -5,7 +5,8 @@ Each row runs the pinned Git and a den with counters in a disposable copy of its
 repository. The counts are taken at two sizes, and what is held is what one more file costs:
 
   add-unchanged  no read for each file the index already describes
-  add-changed    one read and one hash for each changed file, no match table and no repository opened again
+  add-changed    one read and one hash for each changed file; one set of match tables for them all, and no
+                 repository opened again
   add-bodies     peak memory does not follow the bytes added: many files of 1 MiB against two of them
   add-crlf-clean an unchanged file with CR-LF under a text attribute is left alone, as Git leaves it
   add-denied-*   a file that cannot be read ends the command as in Git: the same words, the index untouched, and
@@ -36,7 +37,7 @@ def mark(destination):
             ('worktree/scan.lu', '\nfn read_into(', 'read'),
             ('worktree/scan.lu', '\nfn hash_file(', 'read'),
             ('object/raw.lu', '\npub fn identify(', 'hash'),
-            ('zlib/deflate.lu', '\npub fn tables(', 'tables'),
+            ('zlib/deflate.lu', '\npub fn make_tables(', 'tables'),
             ('repository/repository.lu', '\npub fn open(', 'open')):
         path = tree / file
         text = path.read_text()
@@ -141,7 +142,7 @@ class Rows:
                 ('add-changed', ((10, 2), (10, 102)), dict(read=1, hash=1, tables=0, open=0))):
             (same0, low, *_), (same1, high, *_) = (self.both(*tree(*size), 'add', '.') for size in sizes)
             each = {key: (high[key] - low[key]) / 100 for key in wanted}
-            self.say(name, same0 and same1 and each == wanted,
+            self.say(name, same0 and same1 and each == wanted and high['tables'] == 1,
                      *(f'{key}={each[key]:g}' for key in wanted), f'tables-in-all={high["tables"]}', f'parity={int(same0 and same1)}')
 
     def bodies_row(self):
@@ -174,14 +175,22 @@ class Rows:
             (repo / 'crlf.txt').write_bytes(b'one\r\ntwo\r\n')
             (repo / 'plain').write_bytes(b'before\n')
             self.commit(repo)
+
+        def attributes(repo):
+            # Set once the index describes crlf.txt: a refresh under the rule would find the file changed.
             (repo / '.gitattributes').write_bytes(b'*.txt text\n')
             self.g(repo, 'add', '.gitattributes')
             self.g(repo, 'commit', '-qm', 'attributes')
 
-        same, _, result, expected = self.both(base, lambda repo: (repo / 'plain').write_bytes(b'after, longer\n'), 'add', '.')
+        def clean(repo):
+            attributes(repo)
+            (repo / 'plain').write_bytes(b'after, longer\n')
+
+        same, _, result, expected = self.both(base, clean, 'add', '.')
         self.say('add-crlf-clean', same, f'parity={int(same)}', *([] if same else [result, expected]))
 
         def change(repo):
+            attributes(repo)
             (repo / 'crlf.txt').write_bytes(b'one\r\ntwo\r\nthree\r\n')
         ours = self.pair(base, change)[1]
         index = ours / '.git/index'
