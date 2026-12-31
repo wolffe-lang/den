@@ -819,17 +819,9 @@ fn merge_command_with(
                 if message != "" { message += "\n\n" }
                 message += args[at]
             } else {
-                // A message file keeps its 16 MiB bound, named with its path.
                 let path = args[at]
-                let bytes = repository.read_bytes(path, 16777216) else |e| match e {
-                    Unsupported(reason) => {
-                        if reason.starts_with("limit: ") {
-                            return Fatal(
-                                "limit: the message file '{path}' is larger than 16777216 bytes",
-                            )
-                        }
-                        return Unsupported(reason)
-                    },
+                let bytes = repository.read_bytes(path, repository.whole_file()) else |e| match e {
+                    Unsupported(reason) => { return Unsupported(reason) },
                     not_found => { return not_found },
                     denied => { return denied },
                     io => { return io },
@@ -870,7 +862,7 @@ fn merge_command_with(
         Unsupported(feature) => { return Unsupported(feature) },
         _ => { return Failure("{name} - not something we can merge") },
     }
-    if object.read_object(ctx.repo, raw_target, 16777216)?.kind == "tag" {
+    if object.read_object(ctx.repo, raw_target, 1000000000)?.kind == "tag" {
         return Unsupported("merge annotated tag message")
     }
     let target = revision.peel(ctx.repo, raw_target, "commit") else |_| {

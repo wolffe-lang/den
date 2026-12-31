@@ -84,7 +84,7 @@ fn display(ctx: worktree.Context, parent: str, path: str) -> str {
 }
 
 fn config_text(repo: repository.Repo) -> str ! worktree.WorkErrors {
-    let raw = repository.read_bytes("{repo.gitdir}/config", 1048576)?
+    let raw = repository.read_bytes("{repo.gitdir}/config", repository.whole_file())?
     str_from_utf8(raw) else |_| { return invalid }
 }
 
@@ -207,7 +207,7 @@ fn checkout_detached(
 ) -> () ! worktree.WorkErrors {
     let current = worktree.head(sub)?
     let tree = worktree.flatten_tree(sub.repo, id)?
-    var tx = index.begin(sub.repo, 16777216, worktree.index_version(sub)?)?
+    var tx = index.begin(sub.repo, 1000000000, worktree.index_version(sub)?)?
     defer index.abort(mut tx)
     worktree.transition(sub, mut tx.value, tree, if whole || force then "hard" else "switch")?
     worktree.commit_index(sub, mut tx)?
@@ -239,7 +239,7 @@ fn identity(sub: worktree.Context) -> str ! worktree.WorkErrors {
 }
 
 fn commit_present(repo: repository.Repo, id: oid.Oid) -> bool {
-    let value = object.read_object(repo, id, 16777216) else |_| { return false }
+    let value = object.read_object(repo, id, 1000000000) else |_| { return false }
     value.kind == "commit"
 }
 

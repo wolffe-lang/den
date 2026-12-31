@@ -73,7 +73,7 @@ fn file(
         if entry.mode != 0o100644 && entry.mode != 0o100755 {
             return Unsupported("blame nonregular path")
         }
-        let blob = object.read_object(repo, entry.id, 16777216)?
+        let blob = object.read_object(repo, entry.id, 1000000000)?
         if blob.kind != "blob" { return invalid_tree }
         return [File { path: copy path, data: copy blob.data }]
     }
@@ -91,7 +91,7 @@ fn files(
         if entry.mode != 0o100644 && entry.mode != 0o100755 {
             return Unsupported("blame rename nonregular tree")
         }
-        let blob = object.read_object(repo, entry.id, 16777216)?
+        let blob = object.read_object(repo, entry.id, 1000000000)?
         if blob.kind != "blob" { return invalid_tree }
         total += blob.data.len
         charged += blob.data.len

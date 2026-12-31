@@ -129,7 +129,7 @@ fn show(ctx: worktree.Context, reference: str, args: List[str]) -> int ! commit.
     let id = target(ctx.repo, single(args, 1, "show")?)?
     let blob = find(read(ctx.repo, reference)?, id)
     if blob.len == 0 { return Failure("no note found for object {oid.hex(id)?}.") }
-    let stored = object.read_object(ctx.repo, blob[0], 16777216)?
+    let stored = object.read_object(ctx.repo, blob[0], 1000000000)?
     if stored.kind != "blob" { return Unsupported("notes show {stored.kind} note") }
     var stdout = fs.stdout()
     fs.write_chunk(mut stdout, stored.data)?

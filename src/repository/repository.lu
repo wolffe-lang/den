@@ -36,6 +36,9 @@ fn file_limit(cap: int) -> str {
     "limit: a file larger than its read allows"
 }
 
+/// The bound for a file that has none: what it takes is its own size in memory.
+pub fn whole_file() -> int { 4611686018427387903 }
+
 /// Bounded binary read, including a growth check after stat; never reads a pack.
 pub fn read_bytes(path: str, cap: int) -> List[byte] ! RepoErrors {
     if cap < 0 { return invalid }

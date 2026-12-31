@@ -3,7 +3,9 @@ use refs
 use repository
 
 fn raw(repo: repository.Repo) -> str ! repository.RepoErrors {
-    str_from_utf8(repository.read_bytes("{repo.gitdir}/config", 1048576)?) else |_| {
+    str_from_utf8(
+        repository.read_bytes("{repo.gitdir}/config", repository.whole_file())?,
+    ) else |_| {
         return invalid
     }
 }

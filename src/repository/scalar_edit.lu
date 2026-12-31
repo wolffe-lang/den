@@ -6,10 +6,11 @@ fn edit_header(name: str) -> str {
     "[{name[0..dot]} \"{sub}\"]"
 }
 
+fn add_text(mut out: List[byte], text: str) { for b in text.bytes() { (mut out).push(b) } }
+
 /// Set one scalar in ordinary whole-line sections, preserving unrelated bytes.
 /// Repeated assignments refuse; the caller publishes all prepared edits once.
 pub fn config_set(text: str, key: str, value: str) -> str ! RepoErrors {
-    if value.len > 1048576 { return limit }
     let canonical = config_key(key)?
     let dot = canonical.rfind(".") else { return invalid }
     let name = canonical[0..dot], variable = canonical[dot + 1..]
@@ -32,7 +33,10 @@ pub fn config_set(text: str, key: str, value: str) -> str ! RepoErrors {
     } else {
         if existing >= 0 { selected = existing }
         let section = copy sections[selected]
-        out = copy text[0..section.body]
+        var bytes = List[byte]()
+        (mut bytes).reserve(text.len + encoded.len + variable.len + 6)
+        add_text(mut bytes, text[0..section.body])
+        let set = "\t{variable} = {encoded}\n"
         let lines = text[section.body..section.end].split("\n")
         var replaced = false
         for i in 0..lines.len {
@@ -40,15 +44,16 @@ pub fn config_set(text: str, key: str, value: str) -> str ! RepoErrors {
             if i == lines.len - 1 && line == "" { continue }
             let entries = parse_config("{header}\n{line}\n")?
             if entries.len == 1 && entries[0].key == canonical {
-                out = "{out}\t{variable} = {encoded}\n"
+                add_text(mut bytes, set)
                 replaced = true
             } else {
-                out = "{out}{line}\n"
+                add_text(mut bytes, line)
+                (mut bytes).push(10 as byte)
             }
         }
-        if !replaced { out = "{out}\t{variable} = {encoded}\n" }
-        out = "{out}{text[section.end..]}"
+        if !replaced { add_text(mut bytes, set) }
+        add_text(mut bytes, text[section.end..])
+        out = str_from_utf8(bytes) else |_| { return invalid }
     }
-    if out.len > 1048576 { return limit }
     out
 }

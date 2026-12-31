@@ -63,7 +63,7 @@ fn config_write(args: List[str]) -> int ! Errors {
         if fs.is_dir(".git") then ".git/config" else "{repo.gitdir}/config"
     }
     let destination = repository.config_destination(path)?
-    let bytes = repository.read_bytes(destination, 1048576) else |e| match e {
+    let bytes = repository.read_bytes(destination, repository.whole_file()) else |e| match e {
         not_found => List[byte](),
         denied => { return denied },
         io => { return io },
