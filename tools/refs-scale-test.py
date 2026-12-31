@@ -177,6 +177,15 @@ class Rows:
         push('two-that-clash', ['HEAD:refs/t/new', 'HEAD:refs/t/new/er'], (False, 0), many)
         shutil.rmtree(target, ignore_errors=True)
 
+    def ordered_after(self, name, args, packed):
+        """A header that lies about the order: every ref that was not named is still there."""
+        repo = self.repo(packed)
+        status, _, err = run(self.den, args, repo)
+        kept = sorted(line.split(b' ')[1] for line in packed.splitlines() if line[:1] not in (b'#', b'^'))
+        gone = b'refs/tags/' + args[-1].encode()
+        now = [line.split(b' ')[1] for line in (repo / '.git/packed-refs').read_bytes().splitlines() if line[:1] not in (b'#', b'^')]
+        self.note(name, status == 0 and now == [n for n in kept if n != gone], status=status, err=err.decode()[:300], left=len(now))
+
     def lookups(self):
         """The bytes of packed-refs one name costs, counted by the system calls that read it."""
         cost = []
@@ -218,6 +227,9 @@ class Rows:
         self.same('tag-delete-16-mib', ['tag', '-d', '00042' + 'n' * 180], wide)
         self.same('tag-list-16-mib', ['tag'], wide)
         self.peak('tag-list-memory', ['tag'], FULL + records(ids, 100001), 32768)
+        # A deletion writes while it reads: some 40 MB of packed-refs, and den holds a few windows of it.
+        self.peak('tag-delete-memory', ['tag', '-d', 't0200000'], FULL + records(ids, 400001), 12288)
+        self.peak('decorate-memory-100000', ['log', '--oneline', '--decorate'], FULL + records(ids, 100000), 40960)
         long = 'd/' * 300 + 'end'
         self.same('read-long-name', ['rev-parse', f'refs/tags/{long}'],
                   FULL + records(ids, 9, kind='tags/a') + f'{commit} refs/tags/{long}\n'.encode() + records(ids, 9))
@@ -244,6 +256,16 @@ class Rows:
         self.refuse('refuse-damaged-fsck', ['fsck', '--full'], damaged)
         self.refuse('refuse-damaged-list', ['tag'], damaged)
         self.refuse('refuse-damaged-delete', ['tag', '-d', 't0000001'], damaged)
+        # The deletion of a loose ref only asks whether packed-refs has the name too.
+        self.same('loose-delete-past-damage', ['tag', '-d', 'aa'], damaged, [('refs/tags/aa', commit)])
+        self.same('loose-delete', ['tag', '-d', 'aa'], packed, [('refs/tags/aa', commit)])
+        # Names in order under ids in capitals: Git's file has them in lowercase.
+        upper = FULL + b''.join(f'{commit.upper()} refs/tags/u{i:05}\n'.encode() for i in range(3000))
+        self.same('tag-delete-capitals', ['tag', '-d', 'u00007'], upper)
+        # Out of order only after the first windows, under a header that says sorted.
+        late = [f'{commit} refs/tags/w{i:05}\n' for i in range(9000)]
+        late[7000], late[7001] = late[7001], late[7000]
+        self.ordered_after('tag-delete-late-disorder', ['tag', '-d', 'w00003'], FULL + ''.join(late).encode())
         twice = FULL + records(ids, 5000) + f'{commit} refs/tags/t0004999\n'.encode()
         self.refuse('refuse-repeated-list', ['tag'], twice)
         self.refuse('refuse-repeated-delete', ['tag', '-d', 't0000001'], twice)
