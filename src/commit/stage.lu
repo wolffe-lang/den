@@ -157,6 +157,12 @@ fn check_merged(value: index.Index) -> () ! CommitErrors {
     for entry in value.entries { if index.stage(entry) != 0 { return unmerged } }
 }
 
+// Whether an entry is only an intent to add, which no tree holds.
+fn intends(value: index.Index) -> bool {
+    for entry in value.entries { if entry.extended & 0x2000 != 0 { return true } }
+    false
+}
+
 // Whether refresh_observed finds a file changed whose stat data does not show it.
 fn racy_observed(value: index.Index, files: List[worktree.FileState]) -> bool {
     var pos = 0

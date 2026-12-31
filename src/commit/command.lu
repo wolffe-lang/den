@@ -311,11 +311,7 @@ fn dispatch(
         !picking &&
         !fast_revert &&
         replay_action == ""
-    let selective = ordinary &&
-        value.quiet &&
-        value.messages.len > 0 &&
-        !edited &&
-        previous.len == 1
+    let selective = ordinary && value.messages.len > 0 && !edited && previous.len == 1
     // The diagnostic pass must judge against the same index, not the one
     // installed between observing the worktree and checking committability.
     let written = if ordinary then worktree.index_written(ctx) else List[int]()
@@ -390,10 +386,17 @@ fn dispatch(
             } else {
                 baseline = owned_flat(snapshot.head_entries)
             }
-            // A quiet commit describes no change: it only asks for a merged index.
-            if value.quiet { check_merged(tx.value)? } else { preview = flat_index(tx.value)? }
+            // A quiet commit describes no change, and another one's is found below from
+            // the trees it makes: here they only ask for a merged index.
+            if value.quiet || selective {
+                check_merged(tx.value)?
+            } else {
+                preview = flat_index(tx.value)?
+            }
         }
-        if !value.quiet && parents.len < 2 { check_summary_policy(ctx, baseline, preview)? }
+        if !value.quiet && !selective && parents.len < 2 {
+            check_summary_policy(ctx, baseline, preview)?
+        }
     }
     refreshed_files += snapshot.files.len
     // The index as it was read is needed again only beside a file that changed
@@ -410,6 +413,17 @@ fn dispatch(
         worktree.settle_young(ctx, mut tx)
     }
     let trees = if recorded { recorded_commit_trees(tx.value)? } else { commit_trees(tx.value)? }
+    if selective && !value.quiet {
+        if intends(tx.value) {
+            baseline = owned_flat(worktree.flatten_tree(ctx.repo, parents[0])?)
+            preview = flat_index(tx.value)?
+        } else {
+            let diffed = worktree.commit_tree_diff(ctx, tx.value, trees.cache)?
+            baseline = diffed.before
+            preview = diffed.after
+        }
+        check_summary_policy(ctx, baseline, preview)?
+    }
     let unchanged = matched &&
         recorded &&
         !value.all &&

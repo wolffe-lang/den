@@ -533,7 +533,29 @@ pub fn replay_commit_diff(ctx: Context, value: index.Index) -> ReplayCommitDiff 
         }
         return ReplayCommitDiff { head: current, before: snapshot.head_entries, after: after }
     }
-    let data = value.extensions[0].data
+    record_diff(ctx, value, value.extensions[0].data, current)?
+}
+
+/// What a commit of value changes, for its summary: HEAD's entries and value's
+/// under the directories whose trees differ, and no others. record is the TREE
+/// record that value's entries were just built into (index.build_trees), so value
+/// holds no intent to add.
+pub fn commit_tree_diff(
+    ctx: Context,
+    value: index.Index,
+    record: List[byte],
+) -> ReplayCommitDiff ! WorkErrors {
+    let current = head(ctx)?
+    if current.commits.len != 1 { return Fatal("HEAD changed during commit") }
+    record_diff(ctx, value, record, current)?
+}
+
+fn record_diff(
+    ctx: Context,
+    value: index.Index,
+    data: List[byte],
+    current: Head,
+) -> ReplayCommitDiff ! WorkErrors {
     let top = index.tree_record_at(data, 0)
     if top.body < 0 || top.end != 0 || top.count != value.entries.len || top.id < 0 {
         return invalid_index
@@ -541,7 +563,7 @@ pub fn replay_commit_diff(ctx: Context, value: index.Index) -> ReplayCommitDiff 
     let head_root = commit_tree_oid(ctx.repo, current.commits[0])?
     if oid_matches_slice(head_root.bytes, data, top.id) {
         let _ = tree_id(ctx.repo, current.commits[0])?
-        return ReplayCommitDiff { head: current, before: [], after: [] }
+        return ReplayCommitDiff { head: copy current, before: [], after: [] }
     }
     var reader = object.reader_batch(ctx.repo)
     defer object.release(mut reader)
@@ -744,7 +766,7 @@ pub fn replay_commit_diff(ctx: Context, value: index.Index) -> ReplayCommitDiff 
     }
     sort_flat_entries(mut before)
     sort_flat_entries(mut after)
-    ReplayCommitDiff { head: current, before: before, after: after }
+    ReplayCommitDiff { head: copy current, before: before, after: after }
 }
 
 /// The direct commit never consumes worktree bodies. Its original HEAD
