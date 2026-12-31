@@ -31,16 +31,22 @@ fn empty_refs() -> Listing {
     Listing { names: List[byte](), ends: List[int](), ids: List[byte]() }
 }
 
-/// fsck's refs: every ref under refs/ with its id, as list(repo, "refs/")
-/// gives them, with the same errors in the same order.
-pub fn fsck_refs(repo: repository.Repo) -> Listing ! RefErrors { listing(repo, "refs/")? }
+/// fsck's refs: every ref under refs/ with its id. A symbolic ref whose target
+/// is missing is not_found here.
+pub fn fsck_refs(repo: repository.Repo) -> Listing ! RefErrors { gathered(repo, "refs/", true)? }
 
 /// Every ref under a directory of refs/ (prefix, with its slash), loose over
-/// packed, in unsigned byte order of name.
+/// packed, in unsigned byte order of name. A symbolic ref whose target is missing
+/// is left out, as Git leaves it out.
 pub fn listing(repo: repository.Repo, prefix: str) -> Listing ! RefErrors {
+    gathered(repo, prefix, false)?
+}
+
+// listing's answer; when `whole`, a symbolic ref without a target is not_found.
+fn gathered(repo: repository.Repo, prefix: str, whole: bool) -> Listing ! RefErrors {
     let packed = packed_records(repo, prefix)?
     var loose = empty_refs()
-    loose_walk(repo, prefix, packed, mut loose)?
+    loose_walk(repo, prefix, packed, whole, mut loose)?
     if loose.ends.len == 0 { return packed }
     let order = arena_order(loose.names, loose.ends)
     var out = empty_refs()
@@ -277,6 +283,7 @@ fn loose_walk(
     repo: repository.Repo,
     prefix: str,
     packed: Listing,
+    whole: bool,
     mut out: Listing,
 ) -> () ! RefErrors {
     var pending = [prefix[0..prefix.len - 1]]
@@ -297,7 +304,22 @@ fn loose_walk(
                 (mut pending).push(name)
             } else if entry.kind == 0 {
                 if !valid(name) { return invalid_oid }
-                let id = read_chain(repo, name, packed, prefix)?
+                let id = read_chain(repo, name, packed, prefix) else |e| match e {
+                    not_found => {
+                        if !whole && dangles(repo, name)? { continue }
+                        return not_found
+                    },
+                    invalid => { return invalid },
+                    invalid_oid => { return invalid_oid },
+                    unsupported_format => { return unsupported_format },
+                    limit => { return limit },
+                    denied => { return denied },
+                    io => { return io },
+                    exists => { return exists },
+                    unsupported => { return unsupported },
+                    cross_device => { return cross_device },
+                    Unsupported(reason) => { return Unsupported(reason) },
+                }
                 for b in name.bytes() { (mut out.names).push(b) }
                 (mut out.ends).push(out.names.len)
                 for b in id.bytes { (mut out.ids).push(b) }
@@ -306,6 +328,14 @@ fn loose_walk(
             }
         }
     }
+}
+
+// Whether a loose ref is symbolic and its target is still missing when asked
+// again. A plain ref that went away while it was read is not passed by: a repack
+// keeps what this list names.
+fn dangles(repo: repository.Repo, name: str) -> bool ! RefErrors {
+    if symbolic(repo, name)? == "" { return false }
+    optional(repo, name)?.len == 0
 }
 
 // Unsigned byte order of a's k-th name against b's m-th.

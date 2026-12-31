@@ -68,10 +68,20 @@ pub fn optional(repo: repository.Repo, name: str) -> List[oid.Oid] ! RefErrors {
 
 /// Every ref under a directory of refs/ (prefix, with its slash), loose over
 /// packed, in unsigned byte order of name. A name that is not UTF-8 is refused,
-/// never dropped.
+/// never dropped. A symbolic ref whose target is missing is left out.
 pub fn list(repo: repository.Repo, prefix: str) -> List[Packed] ! RefErrors {
+    list_from(repo, prefix, false)?
+}
+
+/// list, but a symbolic ref whose target is missing is not_found: for a caller
+/// that moves or removes every ref it is given.
+pub fn list_whole(repo: repository.Repo, prefix: str) -> List[Packed] ! RefErrors {
+    list_from(repo, prefix, true)?
+}
+
+fn list_from(repo: repository.Repo, prefix: str, whole: bool) -> List[Packed] ! RefErrors {
     if !valid("{prefix}placeholder") || !prefix.ends_with("/") { return invalid }
-    let found = listing(repo, prefix)?
+    let found = gathered(repo, prefix, whole)?
     var out = List[Packed]()
     (mut out).reserve(found.ends.len)
     var start = 0
