@@ -105,6 +105,12 @@ class Rows:
                 self.good(repo, 'config', 'diff.renameLimit', str(limit))
                 self.same(f'small-{label}-{limit}-diff', repo, ['diff', '--cached', '--name-status'])
                 self.same(f'small-{label}-{limit}-status', repo, ['status', '--short'])
+        # A shared base name pairs by itself only when enough of the file is the same.
+        for alike in (66, 72, 74, 75, 76, 80):
+            def body(name, keep):
+                return ''.join(f'{name}{i:03}\n' if i < keep else f'N{i:03}\n' for i in range(100))
+            repo = self.repo({f'old/{n}': body(n, 100) for n in 'za'}, {f'new/{n}': body(n, alike) for n in 'za'})
+            self.same(f'small-alike-{alike}', repo, ['diff', '--cached', '-l1', '--name-status'])
         self.good(uneven, 'config', 'diff.renameLimit', '3')
         for label, args in (('stat', ['--stat']), ('patch', ['-p']), ('quiet', ['--quiet']), ('reversed', ['-R', '--name-status'])):
             self.same(f'small-uneven-{label}', uneven, ['diff', '--cached', *args])
