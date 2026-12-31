@@ -119,12 +119,22 @@ class Rows:
         self.note(name, status != 0 and text != '' and 'limit' not in text and state(repo) == before,
                   status=status, err=text[:300], unchanged=state(repo) == before)
 
+    def peak(self, name, args, packed, kib):
+        """den's peak resident memory, started from a process that holds almost none."""
+        meter, report = self.out / 'minimal-parent', self.out / 'report'
+        if not meter.exists():
+            subprocess.run(['cc', '-O2', str(ROOT / 'tools/minimal-parent.c'), '-o', str(meter)], check=True)
+        run(meter, [report, self.den, *args], self.repo(packed))
+        status, held = report.read_text().split()[:2]
+        self.note(name, status == '0' and int(held) < kib, status=status, kib=int(held), below=kib)
+
     def refs_of(self, repo):
         return good(self.git, ['for-each-ref', '--format=%(refname) %(objectname)'], repo)
 
     def between(self):
         """Two repositories: den clones, serves and receives what Git would."""
         packed = FULL + records(self.ids, 5000)
+        self.peak('decorate-5000-memory', ['log', '--oneline', '--decorate'], packed, 49152)
         self.same('decorate-5000', ['log', '--oneline', '--decorate'], packed)
         source = self.repo(packed)
         status, _, err = run(self.den, ['repack', '-a', '-n', '-q'], source)
@@ -207,6 +217,7 @@ class Rows:
         assert len(wide) > LIMIT, len(wide)
         self.same('tag-delete-16-mib', ['tag', '-d', '00042' + 'n' * 180], wide)
         self.same('tag-list-16-mib', ['tag'], wide)
+        self.peak('tag-list-memory', ['tag'], FULL + records(ids, 100001), 32768)
         long = 'd/' * 300 + 'end'
         self.same('read-long-name', ['rev-parse', f'refs/tags/{long}'],
                   FULL + records(ids, 9, kind='tags/a') + f'{commit} refs/tags/{long}\n'.encode() + records(ids, 9))
