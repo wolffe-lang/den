@@ -78,6 +78,11 @@ fn decorations(repo: repository.Repo) -> Decorations ! worktree.WorkErrors {
         }
     }
     let found = refs.listing(repo, "refs/")?
+    // Of a size to hold them all: a list that grows leaves its smaller selves behind.
+    (mut out.names).reserve(out.names.len + found.names.len)
+    (mut out.ends).reserve(out.ends.len + found.ends.len)
+    (mut out.ids).reserve(out.ids.len + found.ids.len)
+    (mut out.kinds).reserve(out.kinds.len + found.ends.len)
     var k = found.ends.len
     while k > 0 {
         k -= 1
@@ -132,6 +137,11 @@ fn decorated_from(kind: int, full: bool) -> int {
     11
 }
 
+fn decorates(values: Decorations, k: int, id: oid.Oid) -> bool {
+    for i in 0..20 { if values.ids[20 * k + i] != id.bytes[i] { return false } }
+    true
+}
+
 fn append_painted(mut out: List[byte], text: List[byte], code: str, color: bool) {
     if color { add(mut out, "\u{1b}[{code}m".bytes()) }
     add(mut out, text)
@@ -140,17 +150,16 @@ fn append_painted(mut out: List[byte], text: List[byte], code: str, color: bool)
 
 // One buffer that grows in place: a string made anew for every name took the
 // square of a commit's names (434 MiB for 5,000 tags of one commit).
-fn decoration_text(
-    values: Decorations,
-    id: oid.Oid,
-    full: bool,
-    color: bool,
-) -> List[byte] ! worktree.WorkErrors {
+fn decoration_text(values: Decorations, id: oid.Oid, full: bool, color: bool) -> List[byte] {
     var out = List[byte](), count = 0
+    var size = 0
     for k in 0..values.ends.len {
-        var same = true
-        for i in 0..20 { if values.ids[20 * k + i] != id.bytes[i] { same = false; break } }
-        if !same { continue }
+        if !decorates(values, k, id) { continue }
+        size += values.ends[k] - (if k == 0 then 0 else values.ends[k - 1]) + 40
+    }
+    (mut out).reserve(size)
+    for k in 0..values.ends.len {
+        if !decorates(values, k, id) { continue }
         append_painted(mut out, (if count > 0 then ", " else " (").bytes(), "33", color)
         count += 1
         let kind = values.kinds[k] as int
@@ -172,7 +181,9 @@ fn decoration_text(
             append_painted(mut out, " -> ".bytes(), "33", color)
         }
         if kind == a_tag() { append_painted(mut out, "tag: ".bytes(), code, color) }
-        append_painted(mut out, values.names[start..values.ends[k]], code, color)
+        if color { add(mut out, "\u{1b}[{code}m".bytes()) }
+        for i in start..values.ends[k] { (mut out).push(values.names[i]) }
+        if color { add(mut out, "\u{1b}[m".bytes()) }
     }
     if count > 0 { append_painted(mut out, ")".bytes(), "33", color) }
     out
@@ -197,9 +208,12 @@ fn history_header(
         while end < formatted.len && formatted[end] != 10 as byte { end += 1 }
     }
     let first = str_from_utf8(formatted[0..end])?
+    // What each name's appending takes goes with the region.
+    let names = copy region { decoration_text(values, id, full, color) }
     var out = List[byte]()
+    (mut out).reserve(formatted.len + names.len + 16)
     add(mut out, painted(first, "33", color).bytes())
-    add(mut out, decoration_text(values, id, full, color)?)
+    add(mut out, names)
     add(mut out, formatted[end..])
     out
 }
