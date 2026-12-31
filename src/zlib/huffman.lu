@@ -88,6 +88,19 @@ fn codes(take widths: List[int]) -> Codes {
     Codes { widths: widths, values: values }
 }
 
+// Each used code as put writes it, its first bit lowest: a block spells most of its
+// codes many times.
+fn spelled(t: Codes) -> List[int] {
+    var out = List[int]()
+    (mut out).reserve(t.values.len)
+    for s in 0..t.values.len {
+        var reversed = 0, rest = t.values[s]
+        for _ in 0..t.widths[s] { reversed = reversed * 2 + (rest & 1); rest = rest >> 1 }
+        (mut out).push(reversed)
+    }
+    out
+}
+
 fn emit_code(mut w: Writer, t: Codes, s: int) -> () ! {limit} {
     code(mut w, t.values[s], t.widths[s])?
 }
@@ -206,15 +219,16 @@ fn emit_dynamic(
         emit_code(mut w, plan.header, r.symbol)?
         put(mut w, r.extra, r.width)?
     }
+    let lit = spelled(plan.lit), dist = spelled(plan.dist)
     for t in ts {
         if t.distance == 0 {
-            emit_code(mut w, plan.lit, t.value)?
+            put(mut w, lit[t.value], plan.lit.widths[t.value])?
         } else {
             let lc = length_code(t.value, bases)
             let dc = distance_code(t.distance)
-            emit_code(mut w, plan.lit, lc + 257)?
+            put(mut w, lit[lc + 257], plan.lit.widths[lc + 257])?
             put(mut w, t.value - bases[lc], length_extra(lc))?
-            emit_code(mut w, plan.dist, dc)?
+            put(mut w, dist[dc], plan.dist.widths[dc])?
             put(mut w, t.distance - distance_base(dc), distance_extra(dc))?
         }
     }

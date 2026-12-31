@@ -52,26 +52,34 @@ fn hash3(src: List[byte], pos: int) -> int {
 }
 
 fn insert(src: List[byte], pos: int, mut heads: List[int], mut links: List[int]) {
-    if src.len - pos >= 3 {
-        let h = hash3(src, pos)
-        links[pos & 32767] = heads[h]
-        heads[h] = pos
-    }
+    if src.len - pos >= 3 { let _ = chain(src, pos, mut heads, mut links) }
 }
 
-fn longest(src: List[byte], pos: int, end: int, heads: List[int], links: List[int]) -> Token {
-    var best = Token { value: 0, distance: 0 }
-    if end - pos < 3 { return best }
-    var candidate = heads[hash3(src, pos)]
-    var trials = 0
+// Put pos at the head of its chain, and give the head it had: the first place a
+// match for pos may be. Three bytes are left at pos.
+fn chain(src: List[byte], pos: int, mut heads: List[int], mut links: List[int]) -> int {
+    let h = hash3(src, pos)
+    let before = heads[h]
+    links[pos & 32767] = before
+    heads[h] = pos
+    before
+}
+
+// The longest of the first 32 matches from candidate on, the nearest on a tie.
+fn longest(src: List[byte], pos: int, end: int, first: int, links: List[int]) -> Token {
     let bound = if end - pos < 258 then end - pos else 258
+    var candidate = first, trials = 0, length = 0, distance = 0
+    // What a longer match must have at its new end: most candidates fail there.
+    var wanted = src[pos]
     while candidate >= 0 && candidate < pos && pos - candidate <= 32768 && trials < 32 {
-        if src[candidate] == src[pos] && src[candidate + best.value] == src[pos + best.value] {
-            var length = 0
-            while length < bound && src[candidate + length] == src[pos + length] { length += 1 }
-            if length >= 3 && length > best.value {
-                best = Token { value: length, distance: pos - candidate }
-                if length == bound { break }
+        if src[candidate + length] == wanted && src[candidate] == src[pos] {
+            var same = 1
+            while same < bound && src[candidate + same] == src[pos + same] { same += 1 }
+            if same >= 3 && same > length {
+                length = same
+                distance = pos - candidate
+                if same == bound { break }
+                wanted = src[pos + same]
             }
         }
         let next = links[candidate & 32767]
@@ -79,7 +87,7 @@ fn longest(src: List[byte], pos: int, end: int, heads: List[int], links: List[in
         candidate = next
         trials += 1
     }
-    best
+    Token { value: length, distance: distance }
 }
 
 fn tokens(
@@ -91,12 +99,24 @@ fn tokens(
 ) -> List[Token] {
     var result = List[Token]()
     var pos = start
+    // A look one byte ahead that wins is the next byte's own search: its answer
+    // is kept, for nothing it reads changes in between.
+    var ahead = Token { value: 0, distance: 0 }, looked = false
     while pos < end {
-        var found = longest(src, pos, end, heads, links)
-        insert(src, pos, mut heads, mut links)
+        var found = ahead
+        ahead = Token { value: 0, distance: 0 }
+        if src.len - pos >= 3 {
+            let first = chain(src, pos, mut heads, mut links)
+            if !looked && end - pos >= 3 { found = longest(src, pos, end, first, links) }
+        }
+        looked = false
         if found.value >= 3 && found.value < 258 && end - pos > 3 {
-            let next = longest(src, pos + 1, end, heads, links)
-            if next.value > found.value + 1 { found.value = 0 }
+            let next = longest(src, pos + 1, end, heads[hash3(src, pos + 1)], links)
+            if next.value > found.value + 1 {
+                found.value = 0
+                ahead = next
+                looked = true
+            }
         }
         if found.value < 3 {
             (mut result).push(Token { value: src[pos] as int, distance: 0 })
@@ -110,16 +130,32 @@ fn tokens(
     result
 }
 
-fn length_code(length: int, bases: List[int]) -> int {
-    var n = 28
-    while bases[n] > length { n -= 1 }
+// The place of value's highest bit; value is from 1 to 32767.
+fn highest_bit(value: int) -> int {
+    var rest = value, n = 0
+    if rest >= 256 { rest = rest >> 8; n = 8 }
+    if rest >= 16 { rest = rest >> 4; n += 4 }
+    if rest >= 4 { rest = rest >> 2; n += 2 }
+    if rest >= 2 { n += 1 }
     n
 }
 
+// RFC 1951, 3.2.5: past the first eight, each run of four codes has one extra bit
+// more than the run before, so a length's bits give its code; 258 has its own.
+fn length_code(length: int, _bases: List[int]) -> int {
+    if length == 258 { return 28 }
+    let past = length - 3
+    if past < 8 { return past }
+    let top = highest_bit(past)
+    4 * (top - 1) + (past >> top - 2 & 3)
+}
+
+// The same for distances, in runs of two past the first four.
 fn distance_code(distance: int) -> int {
-    var n = 0
-    while n < 29 && distance_base(n + 1) <= distance { n += 1 }
-    n
+    let past = distance - 1
+    if past < 4 { return past }
+    let top = highest_bit(past)
+    2 * top + (past >> top - 1 & 1)
 }
 
 fn fixed_code(mut w: Writer, s: int) -> () ! {limit} {
