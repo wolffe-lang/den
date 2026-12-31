@@ -6,7 +6,41 @@ use repository
 use revision
 use worktree
 
-struct Decoration { name: str, id: oid.Oid, kind: str }
+// What refs decorate which commits, in the order they are shown. The k-th name is
+// names[ends[k - 1]..ends[k]] (from 0 for k = 0), its commit ids[20 * k..20 * k + 20].
+struct Decorations { names: List[byte], ends: List[int], ids: List[byte], kinds: List[byte] }
+
+fn no_decorations() -> Decorations {
+    Decorations {
+        names: List[byte](),
+        ends: List[int](),
+        ids: List[byte](),
+        kinds: List[byte](),
+    }
+}
+
+// The kinds: HEAD detached, HEAD on a branch, tag, remote, branch, stash.
+fn detached_head() -> int { 0 }
+
+fn attached_head() -> int { 1 }
+
+fn a_tag() -> int { 2 }
+
+fn a_remote() -> int { 3 }
+
+fn a_branch() -> int { 4 }
+
+fn a_stash() -> int { 5 }
+
+// HEAD on a ref outside refs/heads/, whose name is shown whole.
+fn head_elsewhere() -> int { 6 }
+
+fn decorate(mut out: Decorations, name: List[byte], id: List[byte], kind: int) {
+    for b in name { (mut out.names).push(b) }
+    (mut out.ends).push(out.names.len)
+    for b in id { (mut out.ids).push(b) }
+    (mut out.kinds).push(kind as byte)
+}
 
 fn tag_target(repo: repository.Repo, original: oid.Oid) -> List[oid.Oid] ! worktree.WorkErrors {
     var id = copy original
@@ -27,52 +61,58 @@ fn tag_target(repo: repository.Repo, original: oid.Oid) -> List[oid.Oid] ! workt
     limit
 }
 
-fn decorations(repo: repository.Repo) -> List[Decoration] ! worktree.WorkErrors {
-    var out = List[Decoration]()
+fn decorations(repo: repository.Repo) -> Decorations ! worktree.WorkErrors {
+    var out = no_decorations()
     let origin = revision.provenance(repo)?
     if !origin.unborn {
-        (mut out).push(Decoration {
-            name: if origin.detached then "HEAD" else origin.reference,
-            id: refs.read(repo, "HEAD")?,
-            kind: if origin.detached then "detached" else "head",
-        })
-    }
-    let names = refs.list(repo, "refs/")?
-    for n in 0..names.len {
-        let record = copy names[names.len - 1 - n]
-        if !origin.detached && record.name == origin.reference { continue }
-        let kind = if record.name.starts_with("refs/tags/") {
-            "tag"
-        } else if record.name.starts_with("refs/remotes/") {
-            "remote"
-        } else if record.name.starts_with("refs/heads/") {
-            "branch"
-        } else if record.name == "refs/stash" {
-            "stash"
+        let head = refs.read(repo, "HEAD")?
+        if origin.detached {
+            decorate(mut out, "HEAD".bytes(), head.bytes, detached_head())
         } else {
-            continue
-        }
-        if kind != "tag" {
-            (mut out).push(Decoration { name: record.name, id: record.id, kind: kind })
-            continue
-        }
-        // Each tag's objects are read into a region of their own. A failed read is
-        // made again outside it, so that its message outlives the region.
-        var target = List[byte](), failed = false
-        region reads {
-            let found = tag_target(repo, record.id) else |_| {
-                failed = true
-                List[oid.Oid]()
+            let kind = if origin.reference.starts_with("refs/heads/") {
+                attached_head()
+            } else {
+                head_elsewhere()
             }
-            for id in found { for b in id.bytes { (mut target).push(b) } }
+            decorate(mut out, origin.reference.bytes(), head.bytes, kind)
         }
-        if failed { let _ = tag_target(repo, record.id)? }
-        if target.len > 0 {
-            (mut out).push(Decoration {
-                name: record.name,
-                id: oid.from_bytes("sha1", target)?,
-                kind: kind,
-            })
+    }
+    let found = refs.listing(repo, "refs/")?
+    var k = found.ends.len
+    while k > 0 {
+        k -= 1
+        // Each ref's scratch, and a tag's objects, are gone before the next. A failed
+        // read is made again outside the region, so that its message outlives it.
+        var failed = false
+        region reads {
+            let bytes = refs.listed(found, k, 0)
+            let name = str_from_utf8(bytes)?
+            let id = found.ids[20 * k..20 * k + 20]
+            let kind = if name.starts_with("refs/tags/") {
+                a_tag()
+            } else if name.starts_with("refs/remotes/") {
+                a_remote()
+            } else if name.starts_with("refs/heads/") {
+                a_branch()
+            } else if name == "refs/stash" {
+                a_stash()
+            } else {
+                -1
+            }
+            if kind < 0 || !origin.detached && name == origin.reference { continue }
+            if kind == a_tag() {
+                let target = tag_target(repo, oid.from_bytes("sha1", id)?) else |_| {
+                    failed = true
+                    List[oid.Oid]()
+                }
+                if target.len > 0 { decorate(mut out, bytes, target[0].bytes, kind) }
+            } else {
+                decorate(mut out, bytes, id, kind)
+            }
+        }
+        if failed {
+            let id = oid.from_bytes("sha1", found.ids[20 * k..20 * k + 20])?
+            let _ = tag_target(repo, id)?
         }
     }
     out
@@ -82,62 +122,67 @@ fn painted(text: str, code: str, color: bool) -> str {
     if color then "\u{1b}[{code}m{text}\u{1b}[m" else text
 }
 
-fn decorated_name(name: str, full: bool) -> str {
-    if !full {
-        for prefix in ["refs/heads/", "refs/tags/", "refs/remotes/"] {
-            if name.starts_with(prefix) { return name[prefix.len..] }
-        }
+// Where the shown part of a name starts.
+fn decorated_from(kind: int, full: bool) -> int {
+    if full || kind == detached_head() || kind == a_stash() || kind == head_elsewhere() {
+        return 0
     }
-    name
+    if kind == a_tag() { return 10 }
+    if kind == a_remote() { return 13 }
+    11
 }
 
-fn append_painted(mut out: List[byte], text: str, code: str, color: bool) {
+fn append_painted(mut out: List[byte], text: List[byte], code: str, color: bool) {
     if color { add(mut out, "\u{1b}[{code}m".bytes()) }
-    add(mut out, text.bytes())
+    add(mut out, text)
     if color { add(mut out, "\u{1b}[m".bytes()) }
 }
 
 // One buffer that grows in place: a string made anew for every name took the
 // square of a commit's names (434 MiB for 5,000 tags of one commit).
 fn decoration_text(
-    values: List[Decoration],
+    values: Decorations,
     id: oid.Oid,
     full: bool,
     color: bool,
-) -> str ! worktree.WorkErrors {
+) -> List[byte] ! worktree.WorkErrors {
     var out = List[byte](), count = 0
-    append_painted(mut out, " (", "33", color)
-    for value in values {
-        if !oid.equal(value.id, id) { continue }
-        if count > 0 { append_painted(mut out, ", ", "33", color) }
-        let name = decorated_name(value.name, full)
-        match value.kind {
-            "head" => {
-                append_painted(mut out, "HEAD", "1;36", color)
-                append_painted(mut out, " -> ", "33", color)
-                append_painted(mut out, name, "1;32", color)
-            },
-            "detached" => { append_painted(mut out, "HEAD", "1;36", color) },
-            "tag" => {
-                append_painted(mut out, "tag: ", "1;33", color)
-                append_painted(mut out, name, "1;33", color)
-            },
-            "remote" => { append_painted(mut out, name, "1;31", color) },
-            "branch" => { append_painted(mut out, name, "1;32", color) },
-            _ => { append_painted(mut out, name, "1;35", color) },
-        }
+    for k in 0..values.ends.len {
+        var same = true
+        for i in 0..20 { if values.ids[20 * k + i] != id.bytes[i] { same = false; break } }
+        if !same { continue }
+        append_painted(mut out, (if count > 0 then ", " else " (").bytes(), "33", color)
         count += 1
+        let kind = values.kinds[k] as int
+        let attached = kind == attached_head() || kind == head_elsewhere()
+        let start = (if k == 0 then 0 else values.ends[k - 1]) + decorated_from(kind, full)
+        let code = if attached || kind == a_branch() {
+            "1;32"
+        } else if kind == a_tag() {
+            "1;33"
+        } else if kind == a_remote() {
+            "1;31"
+        } else if kind == detached_head() {
+            "1;36"
+        } else {
+            "1;35"
+        }
+        if attached {
+            append_painted(mut out, "HEAD".bytes(), "1;36", color)
+            append_painted(mut out, " -> ".bytes(), "33", color)
+        }
+        if kind == a_tag() { append_painted(mut out, "tag: ".bytes(), code, color) }
+        append_painted(mut out, values.names[start..values.ends[k]], code, color)
     }
-    if count == 0 { return "" }
-    append_painted(mut out, ")", "33", color)
-    str_from_utf8(out)?
+    if count > 0 { append_painted(mut out, ")".bytes(), "33", color) }
+    out
 }
 
 fn history_header(
     formatted: List[byte],
     id: oid.Oid,
     format: str,
-    values: List[Decoration],
+    values: Decorations,
     full: bool,
     color: bool,
 ) -> List[byte] ! worktree.WorkErrors {
@@ -152,9 +197,9 @@ fn history_header(
         while end < formatted.len && formatted[end] != 10 as byte { end += 1 }
     }
     let first = str_from_utf8(formatted[0..end])?
-    let prefix = painted(first, "33", color) + decoration_text(values, id, full, color)?
     var out = List[byte]()
-    add(mut out, prefix.bytes())
+    add(mut out, painted(first, "33", color).bytes())
+    add(mut out, decoration_text(values, id, full, color)?)
     add(mut out, formatted[end..])
     out
 }

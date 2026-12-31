@@ -254,7 +254,7 @@ fn dispatch(args: List[str], mut observer: observe.Observer) -> int ! worktree.W
         color_mode == "true" ||
         color_mode == "1" ||
         color_mode == "auto" && terminal && (env_get("TERM") else "dumb") != "dumb"
-    var labels = List[Decoration]()
+    var labels = no_decorations()
     if decoration != "no" { labels = decorations(ctx.repo)? }
     if worktree.config_bool(ctx, "log.showsignature", false)? {
         return Unsupported("history signatures")
