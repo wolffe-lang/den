@@ -465,9 +465,64 @@ fn be32(data: List[byte], pos: int) -> int {
     n
 }
 
+fn same_bytes_prefix(a: List[byte], a_len: int, b: List[byte]) -> bool {
+    if a_len != b.len { return false }
+    for i in 0..a_len { if a[i] != b[i] { return false } }
+    true
+}
+
+fn check_into_buf(
+    src: List[byte],
+    start: int,
+    src_end: int,
+    cap: int,
+    mut buf: List[byte],
+    mut tables: zlib.InflateTables,
+) {
+    let ref_slice = if start >= 0 && src_end >= start && src_end <= src.len {
+        src[start..src_end]
+    } else {
+        List[byte]()
+    }
+    let ref_ans = if start < 0 || src_end < start || src_end > src.len {
+        RefOutcome { tag: "invalid", consumed: 0, why: 0, data: List[byte]() }
+    } else {
+        ref_decode(ref_slice, 0, cap, false)
+    }
+    let need = if cap >= 0 then cap + 1 else 1
+    if buf.len < need {
+        (mut buf).reserve(need)
+        while buf.len < need { (mut buf).push(0 as byte) }
+    }
+    let canary = 0xa7 as byte
+    if cap >= 0 { buf[cap] = canary }
+    var out_len = -1
+    var got_tag = "ok"
+    let got_consumed = zlib.inflate_into_buf(
+        src,
+        start,
+        src_end,
+        cap,
+        mut buf,
+        mut out_len,
+        mut tables,
+    ) else |e| {
+        got_tag = "{e}"
+        0
+    }
+    assert(got_tag == ref_ans.tag)
+    if cap >= 0 { assert(buf[cap] == canary) }
+    if got_tag == "ok" {
+        assert(got_consumed == ref_ans.consumed)
+        assert(same_bytes_prefix(buf, out_len, ref_ans.data))
+    }
+}
+
 fn run_batch(path: str) -> int ! {invalid, io} {
     let data = fs_read_bytes(path) else |_| { return io }
     var pos = 0, count = 0
+    var buf = List[byte]()
+    var tables = zlib.lent_inflate_tables()
     while pos < data.len {
         if data.len - pos < 16 { return invalid }
         let mode = be32(data, pos)
@@ -484,6 +539,9 @@ fn run_batch(path: str) -> int ! {invalid, io} {
                 check_resume_every_byte(slice, cap)
             } else {
                 check_one(slice, start, cap, mode)
+                if mode == 0 || mode == 2 {
+                    check_into_buf(data, pos + start, pos + n, cap, mut buf, mut tables)
+                }
             }
         }
         pos += n
@@ -923,6 +981,83 @@ fn run_unit_and_fuzz(rounds: int) -> () ! {invalid, unsupported_level, limit} {
         if !is_raw && idx < 4 { check_resume_every_byte(s, sz) }
     }
 
+    // Verify eager and lazy lent InflateTables reuse across valid, fixed, dynamic and damaged streams.
+    var lent = zlib.inflate_tables()
+    var lazy_lent = zlib.lent_inflate_tables()
+    var fast_buf = List[byte]()
+    for mv in malformed { check_into_buf(mv, 0, mv.len, 512, mut fast_buf, mut lazy_lent) }
+    for idx in 0..streams.len {
+        if raws[idx] { continue }
+        let s = copy streams[idx]
+        let sz = sizes[idx]
+        let ref_ans = ref_decode(s, 0, sz, false)
+        assert(ref_ans.tag == "ok")
+        // Verify inflate_into_buf with prefix + valid slice + trailing guard bytes past src_end.
+        var padded = List[byte]()
+        (mut padded).reserve(5 + s.len + 7)
+        for p in 0..5 { (mut padded).push((0x41 + p) as byte) }
+        for b in s { (mut padded).push(b) }
+        for p in 0..7 { (mut padded).push((0x91 + p) as byte) }
+        check_into_buf(padded, 5, 5 + s.len, sz, mut fast_buf, mut lazy_lent)
+        check_into_buf(padded, 5, 5 + s.len + 4, sz, mut fast_buf, mut lent)
+        if s.len > 2 {
+            // Truncated via src_end even though valid bytes continue in padded!
+            check_into_buf(padded, 5, 5 + s.len - 1, sz, mut fast_buf, mut lazy_lent)
+        }
+        region reuse_ok {
+            var st = zlib.resume_start()
+            var out = List[byte](), reserved: int = 0
+            let used = zlib.inflate_resume_with(
+                s,
+                0,
+                0,
+                sz,
+                mut st,
+                mut out,
+                mut reserved,
+                mut lent,
+            ) else |_| -1
+            assert(used == ref_ans.consumed && same_bytes(out, ref_ans.data))
+            var st2 = zlib.resume_start()
+            var out2 = List[byte](), reserved2: int = 0
+            let used2 = zlib.inflate_resume_with(
+                s,
+                0,
+                0,
+                sz,
+                mut st2,
+                mut out2,
+                mut reserved2,
+                mut lazy_lent,
+            ) else |_| -1
+            assert(used2 == ref_ans.consumed && same_bytes(out2, ref_ans.data))
+        }
+        // Corrupt last byte -> checksum failure must not corrupt lent tables for next stream.
+        if s.len >= 6 {
+            region reuse_err {
+                var bad = copy s
+                bad[bad.len - 1] = (bad[bad.len - 1] as int ^ 1) as byte
+                var st = zlib.resume_start()
+                var out = List[byte](), reserved: int = 0
+                var tag = "ok"
+                let _ = zlib.inflate_resume_with(
+                    bad,
+                    0,
+                    0,
+                    sz,
+                    mut st,
+                    mut out,
+                    mut reserved,
+                    mut lent,
+                ) else |e| {
+                    tag = "{e}"
+                    -1
+                }
+                assert(tag == "checksum")
+            }
+        }
+    }
+
     // Seeded mutation and truncation differential fuzz against ref_decode.
     var seed = 20261229
     for r in 0..rounds {
@@ -984,6 +1119,7 @@ fn run_unit_and_fuzz(rounds: int) -> () ! {invalid, unsupported_level, limit} {
             check_one(m, 0, cap, if is_raw then 1 else 0)
             if !is_raw {
                 check_diagnosed(m, cap)
+                check_into_buf(m, 0, m.len, cap, mut fast_buf, mut lazy_lent)
                 var framed = List[byte]()
                 (mut framed).reserve(2 + m.len + 4)
                 (mut framed).push(0x33 as byte)
@@ -991,6 +1127,7 @@ fn run_unit_and_fuzz(rounds: int) -> () ! {invalid, unsupported_level, limit} {
                 for b in m { (mut framed).push(b) }
                 for t in 0..4 { (mut framed).push((0x90 + t) as byte) }
                 check_one(framed, 2, cap, 2)
+                check_into_buf(framed, 2, 2 + m.len, cap, mut fast_buf, mut lent)
             }
         }
     }
