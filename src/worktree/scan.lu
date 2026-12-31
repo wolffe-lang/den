@@ -1446,7 +1446,7 @@ pub fn compare_status_with_warnings(
 /// extension and cache-span checks, its bytes dropped. A scan counts each
 /// pass it makes into its Snapshot's validations.
 fn validate_counted(value: index.Index, mut validations: int) -> () ! WorkErrors {
-    let _ = index.serialize(value)?
+    index.check(value)?
     validations += 1
 }
 
@@ -1788,7 +1788,6 @@ fn refresh_candidate(value: index.Index, written: List[int]) -> bool ! WorkError
         if index.stage(entry) != 0 ||
             entry.flags & 0x8000 != 0 ||
             entry.extended != 0 ||
-            entry.stat[2] >= written[0] ||
             prior != 0o100644 && prior != 0o100755 ||
             entry.path.len >= length &&
                 entry.path[entry.path.len - length] == 46 as byte &&
