@@ -506,16 +506,22 @@ fn build_trees_impl(
     while at > 0 {
         at -= 1
         if keep_objects {
-            var data = List[byte]()
-            serialize_dir_span(value.entries, dirs, at, mut data)?
-            let id = object.identify("tree", data)?
-            dirs[at].id = copy id.bytes
-            let dir_path = if dirs[at].path_len == 0 {
-                List[byte]()
-            } else {
-                owned_path(value.entries[dirs[at].first].path[0..dirs[at].path_len])
+            var id_bytes = List[byte]()
+            // What a tree outgrew while it was made goes with this region: only the
+            // tree itself, at its size, is kept.
+            region one_tree {
+                var data = List[byte]()
+                serialize_dir_span(value.entries, dirs, at, mut data)?
+                let id = object.identify("tree", data)?
+                id_bytes = copy id.bytes
+                let dir_path = if dirs[at].path_len == 0 {
+                    List[byte]()
+                } else {
+                    owned_path(value.entries[dirs[at].first].path[0..dirs[at].path_len])
+                }
+                (mut objects).push(copy TreeObject { path: dir_path, id: copy id, data: data })
             }
-            push_tree_object(mut objects, dir_path, copy id, take data)
+            dirs[at].id = id_bytes
         } else {
             var id_bytes = List[byte]()
             region one_tree {

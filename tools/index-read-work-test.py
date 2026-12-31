@@ -4,7 +4,7 @@
 Builds a marked copy of src/ (no counters in production source) and checks a
 12,000-file (~1.19 MiB) Git-built index on both read_index and read_index_held:
 
-  index-read-work-pushes        byte-by-byte pushes in repository.read_bytes on 12k index (want 0)
+  index-read-work-pushes        bytes repository.read_bytes copies out of its chunks on a 12k index (want 0)
   index-read-held-work-pushes   same for read_index_held (want 0)
   index-read-region-bytes       bytes allocated in read_index region (no 2x file buffer bloat)
   index-read-held-region-bytes  same for read_index_held
@@ -130,11 +130,11 @@ def mark_repository(src_dir):
         needle_decl + '    var _pushes: int = 0, _chunks: int = 0\n',
         1,
     )
-    needle_push = '            for b in bytes { (mut out).push(b) }\n'
+    needle_push = '            (mut out).extend(bytes)\n'
     assert needle_push in text, 'read_bytes push loop not found'
     text = text.replace(
         needle_push,
-        '            _chunks += 1\n            for b in bytes { _pushes += 1; (mut out).push(b) }\n',
+        '            _chunks += 1\n            _pushes += bytes.len\n' + needle_push,
         1,
     )
     needle_end = '    if exceeded { return Unsupported(file_limit(cap)) }\n    out\n'

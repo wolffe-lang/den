@@ -65,7 +65,7 @@ fn owned(bytes: List[byte]) -> List[byte] {
 }
 
 fn add_bytes(mut out: List[byte], bytes: List[byte]) {
-    for b in bytes { (mut out).push(b) }
+    (mut out).extend(bytes)
 }
 
 fn options(args: List[str]) -> Options ! CommitErrors {

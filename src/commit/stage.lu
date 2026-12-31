@@ -4,21 +4,10 @@ use observe
 use oid
 use worktree
 
-// A pure tree build keeps only its assembly. A failure may own text, so
-// rerun the failed computation outside the region to propagate it intact.
+// The trees of a commit. A build keeps no more than its assembly and a few words for
+// each directory (index.build_trees).
 fn commit_trees(value: index.Index) -> index.TreeAssembly ! CommitErrors {
-    var result = List[index.TreeAssembly]()
-    region assembly {
-        let trees = index.build_trees(value) else |_| {
-            index.TreeAssembly {
-                root: oid.Oid { algorithm: "", bytes: [] },
-                objects: [],
-                cache: [],
-            }
-        }
-        if trees.root.bytes.len != 0 { (mut result).push(copy trees) }
-    }
-    (mut result).pop() else { index.build_trees(value)? }
+    index.build_trees(value)?
 }
 
 /// commit_trees for an index whose TREE record is known to be what its entries

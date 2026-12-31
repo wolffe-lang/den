@@ -220,7 +220,7 @@
   "repository/repository.lu": [
    ["read_bytes", "var _pushes: int = 0, _chunks: int = 0"],
    ["read_bytes", "_chunks += 1"],
-   ["read_bytes", "for b in bytes { _pushes += 1; (mut out).push(b) }"],
+   ["read_bytes", "_pushes += bytes.len"],
    ["read_bytes", "if path.ends_with(\"/index\") { eprint(\"READ-WORK pushes={_pushes} chunks={_chunks}\") }"]
   ]
  },

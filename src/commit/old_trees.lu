@@ -59,34 +59,60 @@ fn check_old_trees(
 ) -> bool ! CommitErrors {
     if oid.equal(parent, trees.root) { return true }
     var pending = [OldDirectory { path: List[byte](), id: copy parent, depth: 1 }]
-    var reader = object.reader(ctx.repo)
+    var reader = object.reader_batch(ctx.repo)
     defer object.release(mut reader)
     while pending.len > 0 {
         let next = (mut pending).pop() else |_| { return invalid_tree }
-        if next.depth > 1024 { return Fatal("limit: a tree nested more than 1024 deep") }
-        let stored = object.read_with(mut reader, next.id, 1000000000) else |e| match e {
-            not_found => {
-                if next.depth == 1 { return false }
-                return Fatal("unable to read tree ({oid.hex(next.id)?})")
-            },
-            bad_header => { return Fatal(old_header(ctx, next.id)?) },
-            Unsupported(reason) => { return Unsupported(reason) },
-            _ => { return Fatal("{e}") },
+        // One tree's bytes at a time. A refusal is raised again outside, where its
+        // message can leave.
+        var found = true, failed = false, damaged = false
+        region tree {
+            found = old_children(mut reader, next, trees, mut pending, mut damaged) else |_| {
+                failed = true
+                true
+            }
         }
-        if stored.kind != "tree" { return invalid_tree }
-        for child in object.parse_tree(stored.data, "sha1")? {
-            if compare_path(child.name, ".git".bytes()) == 0 { return invalid_tree }
-            if child.mode != 0o40000 { continue }
-            var path = copy next.path
-            add_bytes(mut path, child.name)
-            (mut path).push(47 as byte)
-            if !unchanged(trees, path, child.id) {
-                (mut pending).push(OldDirectory {
+        if damaged { return Fatal(old_header(ctx, next.id)?) }
+        if failed { found = old_children(mut reader, next, trees, mut pending, mut damaged)? }
+        if !found { return false }
+    }
+    true
+}
+
+// Check the tree of next and add the changed directories in it to pending. damaged:
+// its header does not inflate, which old_header words.
+fn old_children(
+    mut reader: object.Reader,
+    next: OldDirectory,
+    trees: index.TreeAssembly,
+    mut pending: List[OldDirectory],
+    mut damaged: bool,
+) -> bool ! CommitErrors {
+    if next.depth > 1024 { return Fatal("limit: a tree nested more than 1024 deep") }
+    let stored = object.read_cached(mut reader, next.id, 1000000000) else |e| match e {
+        not_found => {
+            if next.depth == 1 { return false }
+            return Fatal("unable to read tree ({oid.hex(next.id)?})")
+        },
+        bad_header => { damaged = true; return bad_header },
+        Unsupported(reason) => { return Unsupported(reason) },
+        _ => { return Fatal("{e}") },
+    }
+    if stored.kind != "tree" { return invalid_tree }
+    for child in object.parse_tree(stored.data, "sha1")? {
+        if compare_path(child.name, ".git".bytes()) == 0 { return invalid_tree }
+        if child.mode != 0o40000 { continue }
+        var path = copy next.path
+        add_bytes(mut path, child.name)
+        (mut path).push(47 as byte)
+        if !unchanged(trees, path, child.id) {
+            (mut pending).push(
+                copy OldDirectory {
                     path: path,
                     id: copy child.id,
                     depth: next.depth + 1,
-                })
-            }
+                },
+            )
         }
     }
     true

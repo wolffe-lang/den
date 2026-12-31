@@ -79,15 +79,14 @@ fn be(data: List[byte], start: int, n: int) -> int {
 }
 
 fn append(mut out: List[byte], data: List[byte]) {
-    for b in data { (mut out).push(b) }
+    (mut out).extend(data)
 }
 
 fn put_be(mut out: List[byte], value: int, width: int) {
-    var divisor: int = 1
-    for _ in 1..width { divisor *= 256 }
-    for _ in 0..width {
-        (mut out).push((value / divisor % 256) as byte)
-        divisor /= 256
+    var shift = 8 * width
+    while shift > 0 {
+        shift -= 8
+        (mut out).push((value >> shift & 255) as byte)
     }
 }
 

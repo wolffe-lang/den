@@ -459,10 +459,10 @@ pub struct Walk {
 // looked up there alone (index_within).
 struct PendingWalk { path: List[byte], attributes: bool, lo: int, hi: int }
 
-// One path the walk visits: an entry a directory listed (`kind` its own kind
+// One path the walk visits, its bytes from start to end of the listing's: an entry a directory listed (`kind` its own kind
 // from the listing), or a tracked path below a directory that could not be
 // listed (`probe`), looked up by its own name.
-struct Visit { path: List[byte], kind: int, probe: bool }
+struct Visit { start: int, end: int, kind: int, probe: bool }
 
 // A path strictly below `directory` that one of `paths` names.
 fn selector_inside(paths: List[List[byte]], directory: List[byte]) -> bool {
@@ -749,6 +749,10 @@ pub fn walk_submodules_observed(
     var directories = List[List[byte]]()
     // The visits' index lookups, counted (Snapshot.walk_lookups).
     var lookups = no_lookups()
+    // One directory's visits, their paths end to end, and the path at hand: each
+    // directory and each path takes the place of the one before it, so a walk holds
+    // no more of its paths than its widest directory's and those it keeps.
+    var visits = List[Visit](), names = List[byte](), path = List[byte]()
     while pending.len > 0 {
         let todo = (mut pending).pop() else |_| { return invalid }
         let parent = copy todo.path
@@ -761,7 +765,9 @@ pub fn walk_submodules_observed(
         if index_at(value.entries, attribute_path) >= 0 { attributes_seen = true }
         var listed = true
         // The listing's own rows live in a region; only the visits are kept.
-        var visits = copy region {
+        (mut visits).reset()
+        (mut names).reset()
+        region listing {
             work.listings += 1
             let items = fs.entries(absolute(ctx, parent)?) else |e| match e {
                 denied => {
@@ -773,20 +779,24 @@ pub fn walk_submodules_observed(
                 io => { return io },
             }
             work.names += items.len
-            var listing = List[Visit]()
-            (mut listing).reserve(items.len)
+            var room = 0
+            for item in items { room += parent.len + 1 + item.name.len }
+            (mut visits).reserve(items.len)
+            (mut names).reserve(room)
             for item in items {
                 if attribute_basename(item.name) { attributes_seen = true }
                 if compare(item.name, ".git".bytes()) == 0 { continue }
-                var path = List[byte]()
-                (mut path).reserve(parent.len + 1 + item.name.len)
-                bytes_add(mut path, parent)
-                if path.len > 0 { (mut path).push(47 as byte) }
-                bytes_add(mut path, item.name)
-                let visit = Visit { path: path, kind: item.kind, probe: false }
-                (mut listing).push(take visit)
+                let start = names.len
+                bytes_add(mut names, parent)
+                if parent.len > 0 { (mut names).push(47 as byte) }
+                bytes_add(mut names, item.name)
+                (mut visits).push(Visit {
+                    start: start,
+                    end: names.len,
+                    kind: item.kind,
+                    probe: false,
+                })
             }
-            listing
         }
         if !listed {
             if include_untracked {
@@ -800,7 +810,9 @@ pub fn walk_submodules_observed(
                     !under(entry.path, parent) {
                     continue
                 }
-                (mut visits).push(Visit { path: copy entry.path, kind: -1, probe: true })
+                let start = names.len
+                bytes_add(mut names, entry.path)
+                (mut visits).push(Visit { start: start, end: names.len, kind: -1, probe: true })
             }
         }
         let attribute_modes = if listed && attributes_seen {
@@ -816,14 +828,10 @@ pub fn walk_submodules_observed(
         var at_visit = 0
         while at_visit < visits.len {
             observe.event(mut observer, observe.scanning(), files.len + omitted, -1, total_bytes)
-            // Each visit's path moves out of this directory's listing (a
-            // binding moves), and an empty path takes its place, so the
-            // element is whole again before the next one moves. The listing
-            // is dropped with the directory: no second copy of a path is made.
             let visit_kind = visits[at_visit].kind
             let visit_probe = visits[at_visit].probe
-            let path = visits[at_visit].path
-            visits[at_visit].path = List[byte]()
+            (mut path).reset()
+            for i in visits[at_visit].start..visits[at_visit].end { (mut path).push(names[i]) }
             at_visit += 1
             // A selected leaf may need its ancestors traversed, but unrelated
             // paths must not be opened incidentally by add <tracked> or -u.
@@ -974,7 +982,7 @@ pub fn walk_submodules_observed(
                         return Fatal("limit: more than 1000000 directories in the work tree scan")
                     }
                     (mut directories).push(copy path)
-                    (mut deeper).push(path)
+                    (mut deeper).push(copy path)
                     continue
                 }
                 if visit_kind != 0 && visit_kind != 3 || !selected(path, paths) { continue }
@@ -1098,7 +1106,7 @@ pub fn walk_submodules_observed(
                     })
                     continue
                 }
-                (mut deeper).push(path)
+                (mut deeper).push(copy path)
             } else if kind == 0 || kind == 3 {
                 if !wanted { continue }
                 if submodule { return Unsupported("submodule worktree") }
@@ -1114,8 +1122,7 @@ pub fn walk_submodules_observed(
                     continue
                 }
                 var file = FileState {
-                    // The visit's path is this walk's own: it moves into the file.
-                    path: path,
+                    path: copy path,
                     mode: mode,
                     id: if clean then copy value.entries[staged].id else copy empty,
                     data: List[byte](),

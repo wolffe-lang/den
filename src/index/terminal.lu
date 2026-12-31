@@ -64,7 +64,7 @@ fn terminal_copy(mut out: TerminalOutput, data: List[byte], start: int) -> () ! 
         if out.bytes.len == 65536 { terminal_flush(mut out)? }
         let free = 65536 - out.bytes.len
         let end = if data.len - at <= free then data.len else at + free
-        for i in at..end { (mut out.bytes).push(data[i]) }
+        (mut out.bytes).extend(data[at..end])
         at = end
     }
 }

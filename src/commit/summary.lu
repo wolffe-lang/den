@@ -158,12 +158,12 @@ fn changes(
             defer object.release(mut reader)
             for i in 0..left.len {
                 if !used_left[i] && left[i].mode & 0o170000 == 0o100000 {
-                    left[i].data = blob(reader, before[out[sources[i]].old_at])?
+                    left[i].data = blob(mut reader, before[out[sources[i]].old_at])?
                 }
             }
             for i in 0..right.len {
                 if !used_right[i] && right[i].mode & 0o170000 == 0o100000 {
-                    right[i].data = blob(reader, after[out[destinations[i]].new_at])?
+                    right[i].data = blob(mut reader, after[out[destinations[i]].new_at])?
                 }
             }
             pairs = rename.pair(left, right, options)?
@@ -212,10 +212,12 @@ fn renamed_path(before: List[byte], after: List[byte]) -> List[byte] {
 
 // One reader per summary: its pack indexes are parsed once, where a read per
 // blob parsed every pack's index for every blob.
-fn blob(reader: object.Reader, entry: worktree.FlatEntry) -> List[byte] ! CommitErrors {
+fn blob(mut reader: object.Reader, entry: worktree.FlatEntry) -> List[byte] ! CommitErrors {
     // A gitlink counts as Git's `Subproject commit` text (den#77).
     if entry.mode == 0o160000 { return worktree.subproject_text(entry.id, false)? }
-    let stored = object.read_loaded(reader, entry.id, 1000000000)?
+    // Versions of one file, and files made together, share a delta chain: a base is
+    // rebuilt once and kept for the next.
+    let stored = object.read_cached(mut reader, entry.id, 1000000000)?
     if stored.kind != "blob" { return invalid_tree }
     owned(stored.data)
 }
@@ -224,15 +226,15 @@ fn blob(reader: object.Reader, entry: worktree.FlatEntry) -> List[byte] ! Commit
 /// hunk headers are patch-only: named drivers never make commit's shortstat
 /// refuse.
 fn pair_counts(
-    reader: object.Reader,
+    mut reader: object.Reader,
     before: List[worktree.FlatEntry],
     after: List[worktree.FlatEntry],
     change: Change,
     driver: str,
 ) -> LineCounts ! CommitErrors {
     var old_data = List[byte](), new_data = List[byte]()
-    if change.old_at >= 0 { old_data = blob(reader, before[change.old_at])? }
-    if change.new_at >= 0 { new_data = blob(reader, after[change.new_at])? }
+    if change.old_at >= 0 { old_data = blob(mut reader, before[change.old_at])? }
+    if change.new_at >= 0 { new_data = blob(mut reader, after[change.new_at])? }
     line_counts_with_diff(old_data, new_data, driver)?
 }
 
@@ -440,13 +442,13 @@ fn summary_with_index(
             // fails runs again outside, where its message can leave.
             var count = LineCounts { added: 0, deleted: 0, binary: false }, failed = false
             region pair {
-                let found = pair_counts(reader, before, after, change, policies[i]) else |_| {
+                let found = pair_counts(mut reader, before, after, change, policies[i]) else |_| {
                     failed = true
                     LineCounts { added: 0, deleted: 0, binary: false }
                 }
                 count = found
             }
-            if failed { count = pair_counts(reader, before, after, change, policies[i])? }
+            if failed { count = pair_counts(mut reader, before, after, change, policies[i])? }
             added += count.added
             deleted += count.deleted
         }

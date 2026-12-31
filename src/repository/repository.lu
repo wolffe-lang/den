@@ -74,7 +74,7 @@ pub fn read_bytes(path: str, cap: int) -> List[byte] ! RepoErrors {
                 exceeded = true
                 break
             }
-            for b in bytes { (mut out).push(b) }
+            (mut out).extend(bytes)
         }
     }
     if exceeded { return Unsupported(file_limit(cap)) }

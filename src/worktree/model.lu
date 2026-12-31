@@ -188,7 +188,7 @@ fn asked(words: List[str], paths: List[List[byte]], i: int) -> str ! WorkErrors 
     text(paths[i])?
 }
 
-fn bytes_add(mut out: List[byte], bytes: List[byte]) { for b in bytes { (mut out).push(b) } }
+fn bytes_add(mut out: List[byte], bytes: List[byte]) { (mut out).extend(bytes) }
 
 fn compare(a: List[byte], b: List[byte]) -> int {
     var i = 0
