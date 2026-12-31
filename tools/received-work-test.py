@@ -226,6 +226,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('den', type=Path)
     ap.add_argument('--count', action='store_true', help='Linux strace and Callgrind work gate')
+    ap.add_argument('--release', action='store_true', help='the binary is a release build: hold its instructions too')
     args = ap.parse_args()
     binary = args.den.resolve(strict=True)
     errors = []
@@ -304,6 +305,16 @@ def main():
                     ok = actual == limit if key == 'inflations' else actual <= limit
                     row = f'received-{key}-{n}'
                     print('PASS' if ok else 'FAIL', row, f'observed={actual} budget={limit} objects={len(entries)} bytes={len(payload)}', flush=True)
+                    if not ok:
+                        errors.append(row)
+                if args.release:
+                    # A commit's stream is some 150 bytes. Read bit by bit it
+                    # took 99,000 instructions; most of what is left builds
+                    # the code tables its header describes.
+                    each = inflate_edges(profile)[1] // len(entries)
+                    ok = each <= 50000
+                    row = f'received-inflate-instructions-{n}'
+                    print('PASS' if ok else 'FAIL', row, f'observed={each} budget=50000 objects={len(entries)}', flush=True)
                     if not ok:
                         errors.append(row)
     for name in errors:
