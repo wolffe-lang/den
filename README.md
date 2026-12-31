@@ -683,8 +683,8 @@ this bounded surface. Explicit unsupported cases are counted separately.
 
 Ref commands share the revision evaluator, including ancestry, peels, numeric
 reflogs and previous-checkout inputs where appropriate. Set operands refuse by
-name rather than selecting an arbitrary tip. Packed-ref files are bounded at 16 MiB and
-100,000 records; a listing is bounded at 4,096 entries. Tree transitions refuse
+name rather than selecting an arbitrary tip. The number of refs and the size of
+packed-refs have no bound. Tree transitions refuse
 higher-stage or flagged index entries rather than losing their
 metadata. `switch` protects in-progress operations; `reset --soft` refuses an
 in-progress merge. Reflog management/expiry commands remain future work.
