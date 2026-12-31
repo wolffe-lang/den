@@ -39,6 +39,46 @@ def mark(destination):
     copied = '    let current = copy value\n'
     assert text.count(copied) <= 1, 'add current copy marker is ambiguous'
     path.write_text(text.replace(copied, copied + '    eprint("INDEX-COPY current")\n'))
+    _mark_prior_read(tree)
+
+
+def _mark_prior_read(tree):
+    # Exercise the real read_file and CLI error mapping, using a prior entry we
+    # can damage after parsing. Compare against the old validator in the same
+    # binary; only the selected validation call differs.
+    command = tree / 'worktree/commands.lu'
+    entry = 'fn move_command(ctx: Context, args: List[str]) -> int ! WorkErrors {\n'
+    extra = '''    if args.len == 2 && args[0] == "--probe-read-prior" {
+        let value = index.read(ctx.repo, 1000000000)?
+        var prior = copy value.entries[0], path = copy value.entries[0].path
+        if args[1] == "bad-mode" { prior.stat[6] = 0 }
+        if args[1] == "bad-name" { prior.path = [0 as byte] }
+        if args[1] == "long-v2" {
+            path = List[byte]()
+            for _ in 0..4096 { (mut path).push(120 as byte) }
+            prior.path = copy path
+        }
+        let file = read_file(ctx, path, [copy prior])?
+        print("read {file.data.len} index-version {value.version}")
+        return 0
+    }
+'''
+    text = command.read_text()
+    assert text.count(entry) == 1, 'move command entry changed'
+    command.write_text(text.replace(entry, entry + extra))
+
+    scan = tree / 'worktree/scan.lu'
+    text = scan.read_text()
+    check = next((line for line in (
+        '        let _ = index.serialize(checked)?\n', '        index.check(checked)?\n',
+    ) if line in text), None)
+    assert check and text.count(check) == 1, 'prior-entry validation site changed'
+    text = text.replace(check, '        if (env_get("DEN_TEST_LEGACY_PRIOR") else "") == "1" {\n'
+                        '            let _ = index.serialize(checked)?\n'
+                        '        } else {\n' + '    ' + check + '        }\n')
+    path_check = '        if index.stage(prior[0]) != 0 || compare(prior[0].path, path) != 0 { return invalid_index }\n'
+    assert text.count(path_check) == 1, 'prior-entry stage and path guard changed'
+    scan.write_text(text.replace(path_check, path_check + '        if (env_get("DEN_TEST_LEGACY_PRIOR") else "") != "" { eprint("INDEX-COPY prior-accepted") }\n'))
 
 
 def run(command, repo, **options):
@@ -53,7 +93,7 @@ def marked_result(den, repo, *words, **options):
             counts['encoding'] += 1
         elif line.startswith(PREFIX):
             event = line[len(PREFIX):].rstrip(b'\n').decode('ascii')
-            assert event in ('parse', 'current', 'dense', 'buffered'), line
+            assert event in ('parse', 'current', 'dense', 'buffered', 'prior-accepted'), line
             counts[event] += 1
         else:
             other.append(line)
@@ -116,6 +156,32 @@ def terminal_rows(work, den, git_command, g):
                   f'encode={counts["encoding"]} current={counts["current"]} dense={counts["dense"]} '
                   f'buffered={counts["buffered"]} checksum={int(checksum)} parity={int(parity)}', flush=True)
             bad += not ok
+    return bad
+
+
+def prior_read_rows(work, den, g):
+    bad = 0
+    for name, version, known, accepted in (
+            ('bad-mode', 2, (128, b'', b'fatal: invalid_tree\n'), 0),
+            ('bad-name', 2, (128, b'', b'fatal: invalid_index\n'), 0),
+            ('long-v2', 2, None, 1),
+            ('valid-v4', 4, (0, b'read 5 index-version 4\n', b''), 1)):
+        repo = work / f'prior-read-{name}'
+        seed(repo, g, version=version)
+        before = state(repo)
+        words = ('mv', '--probe-read-prior', name)
+        original, old_counts = marked_result(den, repo, *words, env=dict(os.environ, DEN_TEST_LEGACY_PRIOR='1'))
+        candidate, counts = marked_result(den, repo, *words, env=dict(os.environ, DEN_TEST_LEGACY_PRIOR='0'))
+        # 4,096 bytes exceed the name-length field, not the v2 format. Both
+        # validators must reach the filesystem and get the same refusal there.
+        same = candidate == original and (original == known if known is not None else original[0] > 0)
+        unchanged = state(repo) == before
+        ok = same and unchanged and old_counts['encoding'] == 1 and counts['encoding'] == 0
+        ok = ok and old_counts['prior-accepted'] == counts['prior-accepted'] == accepted
+        print(f'{"PASS" if ok else "FAIL"} terminal-prior-{name} old_encode={old_counts["encoding"]} '
+              f'encode={counts["encoding"]} accepted={counts["prior-accepted"]} status={candidate[0]} parity={int(same)}'
+              + ('' if same else f' old={original!r} got={candidate!r}'), flush=True)
+        bad += not ok
     return bad
 
 
@@ -206,6 +272,7 @@ def main():
                   + ('' if ok else f' stderr={stderr!r}'), flush=True)
             bad += not ok
         bad += terminal_rows(work, den, git_command, g)
+        bad += prior_read_rows(work, den, g)
         bad += write_failure_rows(work, den, g)
     return int(bad > 0)
 

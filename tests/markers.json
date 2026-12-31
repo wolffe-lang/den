@@ -13,6 +13,30 @@
   ],
   "worktree/add.lu": [
    ["stage_placed", "eprint(\"INDEX-COPY current\")"]
+  ],
+  "worktree/commands.lu": [
+   ["move_command", "if args.len == 2 && args[0] == \"--probe-read-prior\" {"],
+   ["move_command", "let value = index.read(ctx.repo, 1000000000)?"],
+   ["move_command", "var prior = copy value.entries[0], path = copy value.entries[0].path"],
+   ["move_command", "if args[1] == \"bad-mode\" { prior.stat[6] = 0 }"],
+   ["move_command", "if args[1] == \"bad-name\" { prior.path = [0 as byte] }"],
+   ["move_command", "if args[1] == \"long-v2\" {"],
+   ["move_command", "path = List[byte]()"],
+   ["move_command", "for _ in 0..4096 { (mut path).push(120 as byte) }"],
+   ["move_command", "prior.path = copy path"],
+   ["move_command", "}"],
+   ["move_command", "let file = read_file(ctx, path, [copy prior])?"],
+   ["move_command", "print(\"read {file.data.len} index-version {value.version}\")"],
+   ["move_command", "return 0"],
+   ["move_command", "}"]
+  ],
+  "worktree/scan.lu": [
+   ["read_into", "if (env_get(\"DEN_TEST_LEGACY_PRIOR\") else \"\") == \"1\" {"],
+   ["read_into", "let _ = index.serialize(checked)?"],
+   ["read_into", "} else {"],
+   ["read_into", "let _ = index.serialize(checked)?"],
+   ["read_into", "}"],
+   ["read_into", "if (env_get(\"DEN_TEST_LEGACY_PRIOR\") else \"\") != \"\" { eprint(\"INDEX-COPY prior-accepted\") }"]
   ]
  },
  "fsck-index-changed.py mark": {
