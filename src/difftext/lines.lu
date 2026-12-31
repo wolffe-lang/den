@@ -12,19 +12,7 @@ pub struct Edit { old_start: int, old_count: int, new_start: int, new_count: int
 /// with any number of lines: the table is in proportion to the body.
 pub fn lines(data: List[byte]) -> List[Line] ! DeltaErrors {
     if data.len > 1000000000 { return limit }
-    var result = List[Line]()
-    var start = 0, pos = 0
-    var hash: int = 0
-    while pos < data.len {
-        hash = hash * 33 + data[pos] as int & 0xffffffff
-        pos += 1
-        if data[pos - 1] == 10 as byte || pos == data.len {
-            (mut result).push(Line { start: start, end: pos, hash: hash })
-            start = pos
-            hash = 0
-        }
-    }
-    result
+    spans(data)
 }
 
 fn equal_line(a: List[byte], x: Line, b: List[byte], y: Line) -> bool {
@@ -241,9 +229,17 @@ fn erase(mut changes: List[Edit], at: int) {
 /// choose their latest equivalent location. This is measured separately from
 /// the default indent heuristic and does not claim that heuristic's policy.
 pub fn compact(before: List[byte], after: List[byte]) -> List[Edit] ! DeltaErrors {
-    let left = lines(before)?
-    let right = lines(after)?
-    var changes = edits(before, after)?
+    compact_with(before, lines(before)?, after, lines(after)?)?
+}
+
+// compact over the tables a caller holds.
+fn compact_with(
+    before: List[byte],
+    left: List[Line],
+    after: List[byte],
+    right: List[Line],
+) -> List[Edit] ! DeltaErrors {
+    var changes = edits_with(before, left, after, right)?
     var at = 0
     while at < changes.len {
         var change = copy changes[at]
@@ -332,9 +328,17 @@ fn change_score(
 
 /// Measured readability ranking of equivalent boundaries, never content changes.
 pub fn aligned(before: List[byte], after: List[byte]) -> List[Edit] ! DeltaErrors {
-    let left = lines(before)?
-    let right = lines(after)?
-    var changes = compact(before, after)?
+    aligned_with(before, lines(before)?, after, lines(after)?)?
+}
+
+// aligned over the tables a caller holds.
+fn aligned_with(
+    before: List[byte],
+    left: List[Line],
+    after: List[byte],
+    right: List[Line],
+) -> List[Edit] ! DeltaErrors {
+    var changes = compact_with(before, left, after, right)?
     for at in 0..changes.len {
         var candidate = copy changes[at]
         var blank_only = true
