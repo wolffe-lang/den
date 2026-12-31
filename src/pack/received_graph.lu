@@ -2,12 +2,15 @@
 // wiregit so pack need not depend on the higher-level object parsers.
 use oid
 
+// start and end count links, not bytes. The links lie in pieces of one window
+// each: a single list would leave every buffer it outgrew behind it.
 struct ReceivedGraph {
     enabled: bool,
     project: fn(str, List[byte]) -> List[byte],
     start: List[int],
     end: List[int],
-    edges: List[byte],
+    edges: List[List[byte]],
+    links: int,
     positions: List[int],
     bodies: List[List[byte]],
 }
@@ -23,7 +26,8 @@ fn no_graph() -> ReceivedGraph {
         project: ignore_links,
         start: List[int](),
         end: List[int](),
-        edges: List[byte](),
+        edges: List[List[byte]](),
+        links: 0,
         positions: List[int](),
         bodies: List[List[byte]](),
     }
@@ -37,10 +41,23 @@ fn capture_links(mut graph: ReceivedGraph, slot: int, kind: str, data: List[byte
     // Malformed or unrepresentable links are not an indexing error. Only
     // when reached, reread that object to return its original diagnostic.
     if links.len % 21 != 0 { return }
-    graph.start[slot] = graph.edges.len
-    for b in links { (mut graph.edges).push(b) }
-    graph.end[slot] = graph.edges.len
+    graph.start[slot] = graph.links
+    for at in 0..links.len {
+        if at % 21 == 0 {
+            if graph.links % links_a_piece() == 0 {
+                // The copy lives with the graph, not in the entry's region.
+                let piece = List[byte]()
+                (mut graph.edges).push(copy piece)
+                (mut graph.edges[graph.edges.len - 1]).reserve(21 * links_a_piece())
+            }
+            graph.links += 1
+        }
+        (mut graph.edges[graph.edges.len - 1]).push(links[at])
+    }
+    graph.end[slot] = graph.links
 }
+
+fn links_a_piece() -> int { receive_window() / 21 }
 
 /// Number of projected links, or -1 for the ordinary checked read.
 pub fn pending_links(ix: Indexed, rank: int) -> int {
@@ -48,18 +65,20 @@ pub fn pending_links(ix: Indexed, rank: int) -> int {
     let slot = ix.order[rank]
     let start = ix.table.graph.start[slot]
     if start < 0 { return -1 }
-    (ix.table.graph.end[slot] - start) / 21
+    ix.table.graph.end[slot] - start
 }
 
 /// One edge in parser order: rank, expected type, and a name only when
 /// resolution must continue in the previous object store. Compare full IDs.
 pub fn pending_link(ix: Indexed, rank: int, number: int) -> (int, int, str) ! PackErrors {
     if number < 0 || number >= pending_links(ix, rank) { return Unsupported("pack received link") }
-    let pos = ix.table.graph.start[ix.order[rank]] + 21 * number
-    let wanted = ix.table.graph.edges[pos] as int
-    let child = received_lookup(ix, ix.table.graph.edges, pos + 1)
+    let link = ix.table.graph.start[ix.order[rank]] + number
+    let piece = link / links_a_piece()
+    let pos = 21 * (link % links_a_piece())
+    let wanted = ix.table.graph.edges[piece][pos] as int
+    let child = received_lookup(ix, ix.table.graph.edges[piece], pos + 1)
     if child >= 0 { return (child, wanted, "") }
-    let id = oid.from_bytes("sha1", ix.table.graph.edges[pos + 1..pos + 21]) else |_| {
+    let id = oid.from_bytes("sha1", ix.table.graph.edges[piece][pos + 1..pos + 21]) else |_| {
         return Unsupported("pack object identity")
     }
     let name = oid.hex(id) else |_| { return Unsupported("pack object identity") }
