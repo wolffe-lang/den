@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### A diff no longer holds every file it shows
+
+- `diff`, `diff --stat`, `show` and `log -p` stopped when the changed files held more
+  than 128 MiB (den#241), and held all of them up to there. They read one change at a
+  time now, and `diff` writes it before it reads the next.
+- An object that cannot be read ends a `diff` after the changes before it, as Git's
+  does; it printed nothing before.
+
 ### Patches and merges with any number of changed lines
 
 - `diff`, `show`, `log -p`, `blame`, `merge` and `pull` stopped at a file in which

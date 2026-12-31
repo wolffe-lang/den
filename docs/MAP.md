@@ -329,8 +329,12 @@ verify-pack, fsck, installation and housekeeping keep it (`load_index`). An
 one name, and `slot_named` searches the raw names.
 `diff.collect` compares ids before it reads a body: endpoints are `Pending`
 (a body to read from the object store by id, from the worktree, or a
-gitlink's text), pairs with equal mode and id are dropped, and bodies are read
-only for what remains (`bodies`, the 128 MiB aggregate bound over those).
+gitlink's text), pairs with equal mode and id are dropped, and what remains keeps
+only where its bodies are (`src/diff/later.lu`). `render_later` reads one change's
+bodies as it shows it, writes what that gives and lets them go; a stat reads them
+for its counts the same way. A search for renames holds the bodies it compares,
+those without a counterpart or an equal id. Text that attributes ask about is
+checked before the first output.
 The worktree side is `worktree.tracked`: a regular file or symbolic link whose
 lstat is stat-clean against its entry (status's `stat_clean`: the times by
 whole seconds, as Git compares them, and the racy rule through the index
@@ -1654,8 +1658,7 @@ COLUMNS and terminal size without publishing state; plain `defaults` is pure.
 Endpoints must be sorted by
 unsigned path for `changes`; each Change side is an owned zero/one file list.
 `collect` handles worktree/index, cached HEAD or a named endpoint, two loose/packed
-commits/trees and two blobs. Aggregate body input is limited to 128 MiB per
-endpoint. `diff.resolve` now delegates to the shared evaluator. The command
+commits/trees and two blobs; importers get every body. `diff.resolve` now delegates to the shared evaluator. The command
 expands standalone dotted endpoints through `revset.endpoints`; importing
 `collect` clients supply two normalized endpoint spellings, not a commit set.
 
