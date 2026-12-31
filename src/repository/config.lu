@@ -264,8 +264,21 @@ pub fn parse_config_named(input: str, file: str) -> List[ConfigEntry] ! ConfigRe
     }
 }
 
+// The file's bytes and the parser's scratch go with the region; the assignments
+// stay. A file that fails is read again outside it, for its error.
 fn config_file(path: str, optional: bool, mut entries: List[ConfigEntry]) -> () ! ConfigReadErrors {
-    let bytes = read_bytes(path, whole_file()) else |e| match e {
+    var failed = false
+    let parsed = copy region {
+        config_entries(path) else |_| {
+            failed = true
+            List[ConfigEntry]()
+        }
+    }
+    if !failed {
+        for entry in parsed { (mut entries).push(copy entry) }
+        return
+    }
+    let again = config_entries(path) else |e| match e {
         not_found => { return },
         denied => {
             if optional { return }
@@ -277,16 +290,21 @@ fn config_file(path: str, optional: bool, mut entries: List[ConfigEntry]) -> () 
         unsupported => { return unsupported },
         limit => { return limit },
         Unsupported(feature) => { return Unsupported(feature) },
+        ConfigDiagnostic(message) => { return ConfigDiagnostic(message) },
     }
+    for entry in again { (mut entries).push(copy entry) }
+}
+
+fn config_entries(path: str) -> List[ConfigEntry] ! ConfigReadErrors {
+    let bytes = read_bytes(path, whole_file())?
     let text = str_from_utf8(bytes) else |_| { return invalid }
-    let parsed = parse_config_at(text) else |e| match e {
+    parse_config_at(text) else |e| match e {
         ConfigLine(line) => {
             return ConfigDiagnostic("fatal: bad config line {line} in file {path}")
         },
         limit => { return limit },
         Unsupported(feature) => { return Unsupported(feature) },
     }
-    for entry in parsed { (mut entries).push(copy entry) }
 }
 
 /// Existing scalar API: later assignments replace earlier ones, implicit=true.
