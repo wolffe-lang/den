@@ -8,16 +8,10 @@ use worktree
 
 struct Decoration { name: str, id: oid.Oid, kind: str }
 
-fn tag_target(
-    repo: repository.Repo,
-    original: oid.Oid,
-    mut charged: int,
-) -> List[oid.Oid] ! worktree.WorkErrors {
+fn tag_target(repo: repository.Repo, original: oid.Oid) -> List[oid.Oid] ! worktree.WorkErrors {
     var id = copy original
     for _ in 0..64 {
         let value = object.read_object(repo, id, 16777216)?
-        charged += value.data.len
-        if charged > 134217728 { return limit }
         if value.kind == "commit" { return [copy id] }
         if value.kind != "tag" { return List[oid.Oid]() }
         let headers = object.parse_tag(value.data, "sha1")?
@@ -34,7 +28,7 @@ fn tag_target(
 }
 
 fn decorations(repo: repository.Repo) -> List[Decoration] ! worktree.WorkErrors {
-    var out = List[Decoration](), charged = 0
+    var out = List[Decoration]()
     let origin = revision.provenance(repo)?
     if !origin.unborn {
         (mut out).push(Decoration {
@@ -58,13 +52,27 @@ fn decorations(repo: repository.Repo) -> List[Decoration] ! worktree.WorkErrors 
         } else {
             continue
         }
-        let targets = if kind == "tag" {
-            tag_target(repo, record.id, mut charged)?
-        } else {
-            [copy record.id]
+        if kind != "tag" {
+            (mut out).push(Decoration { name: record.name, id: record.id, kind: kind })
+            continue
         }
-        if targets.len > 0 {
-            (mut out).push(Decoration { name: record.name, id: copy targets[0], kind: kind })
+        // Each tag's objects are read into a region of their own. A failed read is
+        // made again outside it, so that its message outlives the region.
+        var target = List[byte](), failed = false
+        region reads {
+            let found = tag_target(repo, record.id) else |_| {
+                failed = true
+                List[oid.Oid]()
+            }
+            for id in found { for b in id.bytes { (mut target).push(b) } }
+        }
+        if failed { let _ = tag_target(repo, record.id)? }
+        if target.len > 0 {
+            (mut out).push(Decoration {
+                name: record.name,
+                id: oid.from_bytes("sha1", target)?,
+                kind: kind,
+            })
         }
     }
     out
@@ -83,32 +91,46 @@ fn decorated_name(name: str, full: bool) -> str {
     name
 }
 
+fn append_painted(mut out: List[byte], text: str, code: str, color: bool) {
+    if color { add(mut out, "\u{1b}[{code}m".bytes()) }
+    add(mut out, text.bytes())
+    if color { add(mut out, "\u{1b}[m".bytes()) }
+}
+
+// One buffer that grows in place: a string made anew for every name took the
+// square of a commit's names (434 MiB for 5,000 tags of one commit).
 fn decoration_text(
     values: List[Decoration],
     id: oid.Oid,
     full: bool,
     color: bool,
 ) -> str ! worktree.WorkErrors {
-    var out = "", count = 0
+    var out = List[byte](), count = 0
+    append_painted(mut out, " (", "33", color)
     for value in values {
         if !oid.equal(value.id, id) { continue }
-        if count > 0 { out += painted(", ", "33", color) }
+        if count > 0 { append_painted(mut out, ", ", "33", color) }
         let name = decorated_name(value.name, full)
-        out += match value.kind {
-            "head" =>
-                painted("HEAD", "1;36", color) +
-                    painted(" -> ", "33", color) +
-                    painted(name, "1;32", color),
-            "detached" => painted("HEAD", "1;36", color),
-            "tag" => painted("tag: ", "1;33", color) + painted(name, "1;33", color),
-            "remote" => painted(name, "1;31", color),
-            "branch" => painted(name, "1;32", color),
-            _ => painted(name, "1;35", color),
+        match value.kind {
+            "head" => {
+                append_painted(mut out, "HEAD", "1;36", color)
+                append_painted(mut out, " -> ", "33", color)
+                append_painted(mut out, name, "1;32", color)
+            },
+            "detached" => { append_painted(mut out, "HEAD", "1;36", color) },
+            "tag" => {
+                append_painted(mut out, "tag: ", "1;33", color)
+                append_painted(mut out, name, "1;33", color)
+            },
+            "remote" => { append_painted(mut out, name, "1;31", color) },
+            "branch" => { append_painted(mut out, name, "1;32", color) },
+            _ => { append_painted(mut out, name, "1;35", color) },
         }
         count += 1
     }
     if count == 0 { return "" }
-    painted(" (", "33", color) + out + painted(")", "33", color)
+    append_painted(mut out, ")", "33", color)
+    str_from_utf8(out)?
 }
 
 fn history_header(
