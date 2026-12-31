@@ -152,15 +152,11 @@ fn prepare_commit_index(
     // writes every tree, where each write reopened the repository.
     var reader = object.reader_batch(ctx.repo)
     defer object.release(mut reader)
-    for entry in tx.value.entries {
-        if entry.extended & 0x2000 != 0 { continue }
-        // A gitlink names a commit in its submodule, never this store (den#77).
-        if entry.stat[6] == 0o160000 { continue }
-        if !object.contains(mut reader, entry.id)? {
-            // Git's words, the line twice as Git prints it, and its exit 1.
-            let line = index.invalid_object_line(entry)?
-            return Failure("{line}\n{line}\nerror: Error building trees")
-        }
+    let absent = index.first_absent(tx.value.entries, mut reader)?
+    if absent >= 0 {
+        // Git's words, the line twice as Git prints it, and its exit 1.
+        let line = index.invalid_object_line(tx.value.entries[absent])?
+        return Failure("{line}\n{line}\nerror: Error building trees")
     }
     if recorded {
         // Ids from a record cannot write a tree that has gone: build them all.

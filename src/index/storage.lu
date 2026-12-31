@@ -484,14 +484,12 @@ pub fn write_tree_held(
     let entries = copy tx.value.entries
     var reader = object.reader_batch(repo)
     defer object.release(mut reader)
-    for entry in entries {
-        if entry.extended & 0x2000 != 0 { continue }
-        if entry.stat[6] != 0o160000 && !object.contains(mut reader, entry.id)? {
-            return WrittenTree {
-                root: copy entry.id,
-                missing: invalid_object_line(entry)?,
-                changed: false,
-            }
+    let absent = first_absent(entries, mut reader)?
+    if absent >= 0 {
+        return WrittenTree {
+            root: copy entries[absent].id,
+            missing: invalid_object_line(entries[absent])?,
+            changed: false,
         }
     }
     // Stored trees named by no valid TREE record of the index as read are
@@ -505,6 +503,46 @@ pub fn write_tree_held(
     let changed = !has_record(tx.value, assembled.cache)
     if changed { tx.value = with_cache(tx.value, assembled.cache) }
     WrittenTree { root: copy assembled.root, missing: "", changed: changed }
+}
+
+/// The first entry whose object is not stored, or -1. An intent to add names no
+/// object yet, and a gitlink one in its submodule, never this store (den#77). The
+/// names are asked for by their first twelve bits, not in the index's order: a pack
+/// index is sorted by name, so each page of it is read once and left behind.
+pub fn first_absent(entries: List[Entry], mut reader: object.Reader) -> int ! IndexErrors {
+    var absent = -1, failed = -1
+    region asking {
+        var ends = List[int]()
+        (mut ends).reserve(4097)
+        for _ in 0..4097 { (mut ends).push(0) }
+        for entry in entries { ends[leading_bits(entry.id) + 1] += 1 }
+        for i in 1..4097 { ends[i] += ends[i - 1] }
+        var order = List[int]()
+        (mut order).reserve(entries.len)
+        for _ in 0..entries.len { (mut order).push(0) }
+        for at in 0..entries.len {
+            let lead = leading_bits(entries[at].id)
+            order[ends[lead]] = at
+            ends[lead] += 1
+        }
+        for at in order {
+            if entries[at].extended & 0x2000 != 0 || entries[at].stat[6] == 0o160000 { continue }
+            let stored = object.contains(mut reader, entries[at].id) else |_| {
+                failed = at
+                true
+            }
+            if failed >= 0 { break }
+            if !stored && (absent < 0 || at < absent) { absent = at }
+        }
+    }
+    // A failed question is asked again here, where its error's message can leave.
+    if failed >= 0 && !object.contains(mut reader, entries[failed].id)? { return failed }
+    absent
+}
+
+fn leading_bits(id: oid.Oid) -> int {
+    if id.bytes.len < 2 { return 0 }
+    id.bytes[0] as int * 16 + (id.bytes[1] as int >> 4)
 }
 
 /// Write the trees of assembled that stored (object.stored_secured) answers false
