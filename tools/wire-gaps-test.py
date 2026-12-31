@@ -740,6 +740,9 @@ def family_fetch(h):
         row('url-quiet-branch', '-q', url, 'topic')
         row('url-quiet-dst', '-q', url, 'topic:refs/scratch/u')
         row('url-missing', url, 'nope')
+        if transport == 'ssh':
+            # git-fetch(1) records a URL without the user it names.
+            row('url-user', url.replace('ssh://', 'ssh://who@'), 'topic')
         row('url-non-fast-forward', url, 'refs/heads/topic:refs/scratch/topic', prepare=seed_behind)
         row('url-forced', url, '+refs/heads/topic:refs/scratch/topic', prepare=seed_behind)
 
