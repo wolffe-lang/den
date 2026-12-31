@@ -51,8 +51,9 @@ def _mark_terminal_failures(tree):
     assert text.count(sync) == text.count(install) == 1, 'terminal lock protocol changed'
     text = text.replace(sync, '    let fault = env_get("DEN_TEST_TERMINAL_FAILURE") else ""\n'
                         '    if fault == "sync" { return io }\n' + sync)
-    path.write_text(text.replace(install, '    if fault == "rename" || fault == "directory-sync" {\n'
-                                 '        return install_injected(mut tx, fault)?\n    }\n' + install))
+    path.write_text(text.replace(install, '    let late = env_get("DEN_TEST_TERMINAL_FAILURE") else ""\n'
+                                 '    if late == "rename" || late == "directory-sync" {\n'
+                                 '        return install_injected(mut tx, late)?\n    }\n' + install))
 
 
 def _mark_prior_read(tree):

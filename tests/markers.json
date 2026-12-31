@@ -13,8 +13,9 @@
   ],
   "index/terminal.lu": [
    ["terminal_encode", "eprint(\"ADD-ENCODE index\")"],
-   ["commit_edited_terminal", "if fault == \"rename\" || fault == \"directory-sync\" {"],
-   ["commit_edited_terminal", "return install_injected(mut tx, fault)?"],
+   ["commit_edited_terminal", "let late = env_get(\"DEN_TEST_TERMINAL_FAILURE\") else \"\""],
+   ["commit_edited_terminal", "if late == \"rename\" || late == \"directory-sync\" {"],
+   ["commit_edited_terminal", "return install_injected(mut tx, late)?"],
    ["commit_edited_terminal", "}"],
    ["prepare_edited", "let fault = env_get(\"DEN_TEST_TERMINAL_FAILURE\") else \"\""],
    ["prepare_edited", "if fault == \"sync\" { return io }"]
