@@ -95,8 +95,8 @@ pub fn decode(src: List[byte], expected: oid.Oid, max_output: int) -> Object ! O
     result
 }
 
-/// Level 1 loose representation; all input and output are binary owned lists.
+/// Level 1 loose representation, searched lightly (zlib.quick); all input and output are binary owned lists.
 pub fn encode(kind: str, data: List[byte], max_encoded: int) -> List[byte] ! ObjectErrors {
     let raw = frame(kind, data)?
-    zlib.deflate(raw, 1, max_encoded)?
+    zlib.deflate_quick(raw, max_encoded)?
 }

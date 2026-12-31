@@ -65,13 +65,20 @@ fn chain(src: List[byte], pos: int, mut heads: List[int], mut links: List[int]) 
     before
 }
 
-// The longest of the first 32 matches from candidate on, the nearest on a tie.
-fn longest(src: List[byte], pos: int, end: int, first: int, links: List[int]) -> Token {
+// The longest of the first few matches from candidate on, the nearest on a tie.
+fn longest(
+    src: List[byte],
+    pos: int,
+    end: int,
+    first: int,
+    links: List[int],
+    effort: Effort,
+) -> Token {
     let bound = if end - pos < 258 then end - pos else 258
     var candidate = first, trials = 0, length = 0, distance = 0
     // What a longer match must have at its new end: most candidates fail there.
     var wanted = src[pos]
-    while candidate >= 0 && candidate < pos && pos - candidate <= 32768 && trials < 32 {
+    while candidate >= 0 && candidate < pos && pos - candidate <= 32768 && trials < effort.trials {
         if src[candidate + length] == wanted && src[candidate] == src[pos] {
             var same = 1
             while same < bound && src[candidate + same] == src[pos + same] { same += 1 }
@@ -90,10 +97,23 @@ fn longest(src: List[byte], pos: int, end: int, first: int, links: List[int]) ->
     Token { value: length, distance: distance }
 }
 
+/// How hard an encoder looks for matches: at how many earlier places, whether a
+/// match gives way to a longer one a byte later, and up to what length a match's
+/// own places are remembered for the matches after it.
+pub struct Effort { trials: int, lazy: bool, remember: int }
+
+/// What packs are made with: near zlib's level 5 in size.
+pub fn thorough() -> Effort { Effort { trials: 32, lazy: true, remember: 258 } }
+
+/// What a loose object is made with, as near zlib's level 1 as its size is: it is
+/// written once, often for one commit, and made anew when it is packed.
+pub fn quick() -> Effort { Effort { trials: 4, lazy: false, remember: 16 } }
+
 fn tokens(
     src: List[byte],
     start: int,
     end: int,
+    effort: Effort,
     mut heads: List[int],
     mut links: List[int],
 ) -> List[Token] {
@@ -107,11 +127,11 @@ fn tokens(
         ahead = Token { value: 0, distance: 0 }
         if src.len - pos >= 3 {
             let first = chain(src, pos, mut heads, mut links)
-            if !looked && end - pos >= 3 { found = longest(src, pos, end, first, links) }
+            if !looked && end - pos >= 3 { found = longest(src, pos, end, first, links, effort) }
         }
         looked = false
-        if found.value >= 3 && found.value < 258 && end - pos > 3 {
-            let next = longest(src, pos + 1, end, heads[hash3(src, pos + 1)], links)
+        if effort.lazy && found.value >= 3 && found.value < 258 && end - pos > 3 {
+            let next = longest(src, pos + 1, end, heads[hash3(src, pos + 1)], links, effort)
             if next.value > found.value + 1 {
                 found.value = 0
                 ahead = next
@@ -123,7 +143,9 @@ fn tokens(
             pos += 1
         } else {
             (mut result).push(found)
-            for i in 1..found.value { insert(src, pos + i, mut heads, mut links) }
+            if found.value <= effort.remember {
+                for i in 1..found.value { insert(src, pos + i, mut heads, mut links) }
+            }
             pos += found.value
         }
     }
@@ -245,11 +267,12 @@ fn matched(
     end: int,
     final_block: int,
     bases: List[int],
+    effort: Effort,
     mut heads: List[int],
     mut links: List[int],
 ) -> () ! {limit} {
     region block {
-        let ts = tokens(src, start, end, mut heads, mut links)
+        let ts = tokens(src, start, end, effort, mut heads, mut links)
         let stored_cost = 3 + (8 - (w.used + 3) % 8) % 8 + 32 + (end - start) * 8
         let fixed = fixed_cost(ts, bases)
         let plan = dynamic_plan(ts, bases)
@@ -268,6 +291,7 @@ fn encode(
     level: int,
     max_output: int,
     wrapped: bool,
+    effort: Effort,
     mut heads: List[int],
     mut links: List[int],
 ) -> List[byte] ! {invalid, unsupported_level, limit} {
@@ -285,7 +309,7 @@ fn encode(
             if level == 0 {
                 stored(mut w, src, start, end, final_block)?
             } else {
-                matched(mut w, src, start, end, final_block, bases, mut heads, mut links)?
+                matched(mut w, src, start, end, final_block, bases, effort, mut heads, mut links)?
             }
             start = end
             if final_block == 1 { break }
@@ -303,7 +327,7 @@ fn encode(
 /// Other levels return unsupported_level; max_output is inclusive.
 pub fn deflate_raw(src: List[byte], level: int, max_output: int) -> List[byte] ! DeflateErrors {
     var t = fresh(level)
-    encode(src, level, max_output, false, mut t.heads, mut t.links)?
+    encode(src, level, max_output, false, thorough(), mut t.heads, mut t.links)?
 }
 
 fn fresh(level: int) -> Tables {
@@ -315,7 +339,13 @@ fn fresh(level: int) -> Tables {
 /// Returned bytes own storage; negative cap is invalid, overflow is limit.
 pub fn deflate(src: List[byte], level: int, max_output: int) -> List[byte] ! DeflateErrors {
     var t = fresh(level)
-    encode(src, level, max_output, true, mut t.heads, mut t.links)?
+    encode(src, level, max_output, true, thorough(), mut t.heads, mut t.links)?
+}
+
+/// deflate at level 1 with the lighter search of a loose object (quick).
+pub fn deflate_quick(src: List[byte], max_output: int) -> List[byte] ! DeflateErrors {
+    var t = tables()
+    encode(src, 1, max_output, true, quick(), mut t.heads, mut t.links)?
 }
 
 /// deflate, with match tables the caller keeps (see Tables); the bytes are
@@ -327,7 +357,7 @@ pub fn deflate_with(
     max_output: int,
 ) -> List[byte] ! DeflateErrors {
     if t.heads.len != 32768 || t.links.len != 32768 { return invalid }
-    let out = encode(src, level, max_output, true, mut t.heads, mut t.links) else |e| {
+    let out = encode(src, level, max_output, true, thorough(), mut t.heads, mut t.links) else |e| {
         reset_heads(src, mut t.heads)
         match e {
             invalid => { return invalid },
@@ -343,12 +373,12 @@ pub fn deflate_with(
 /// and never hold them all: out.data is what the steps have made since the
 /// caller last reset it, start where the next block of the input begins, done
 /// that the checksum has been made too.
-pub struct Deflating { out: Writer, bases: List[int], start: int, done: bool }
+pub struct Deflating { out: Writer, bases: List[int], start: int, done: bool, effort: Effort }
 
 /// The stream of count bytes before its first step, its bytes to follow those of
 /// head. No block is larger than stored, 5 bytes more than its input; a caller
 /// that resets out.data before it holds 96 KiB never makes it grow.
-pub fn deflating(head: List[byte], count: int) -> Deflating {
+pub fn deflating(head: List[byte], count: int, effort: Effort) -> Deflating {
     var data = List[byte]()
     let whole = head.len + count + count / 4096 + 16
     (mut data).reserve(if whole < 131072 then whole else 131072)
@@ -360,17 +390,18 @@ pub fn deflating(head: List[byte], count: int) -> Deflating {
         bases: length_base(),
         start: 0,
         done: false,
+        effort: effort,
     }
 }
 
 /// Make the next block of at most 32 KiB of src. All steps together make
-/// deflate_with's stream at level 1, bit for bit; src is the same at each, and t
+/// deflate_with's stream at level 1, bit for bit, when the effort is thorough; src is the same at each, and t
 /// is as it was before the first once done is set.
 pub fn deflate_step(mut t: Tables, src: List[byte], mut d: Deflating) -> () ! DeflateErrors {
     if d.done || t.heads.len != 32768 || t.links.len != 32768 { return invalid }
     let end = if src.len - d.start < 32768 then src.len else d.start + 32768
     let final_block = if end == src.len then 1 else 0
-    matched(mut d.out, src, d.start, end, final_block, d.bases, mut t.heads, mut t.links)?
+    matched(mut d.out, src, d.start, end, final_block, d.bases, d.effort, mut t.heads, mut t.links)?
     d.start = end
     if final_block == 0 { return }
     finish_byte(mut d.out)?

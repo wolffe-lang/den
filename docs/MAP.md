@@ -890,12 +890,17 @@ the RFC's one-bit single data symbol and empty distance alphabet. Empty
 distance codes cannot be used for matches. All source bounds are checked.
 
 Level 0 uses stored blocks. -1/1 uses a 32-KiB window, hash chains capped at
-32 candidates, one-byte lazy lookahead, and exact bit-cost selection among
+32 candidates, one-byte lazy lookahead (`thorough`, what packs are made with),
+and exact bit-cost selection among
 stored/fixed/dynamic output per 32-KiB block. Prefix lengths come from repeated
 lightest-node joins; positive weights are rounded up and halved if a depth
 exceeds the format bound, so construction terminates without recursion.
 Measured release lazy/greedy output is identical on the 10.2-MB repeated-text
 and 6.0-MB phrase datasets; lazy takes 0.1215 s versus 0.1017 s on phrases.
+A loose object is written once and made anew when it is packed, so its search is
+lighter (`quick`): 4 candidates, no lookahead, and the places inside a match
+remembered up to a length of 16. Its size stays within 1.05 of zlib level 1's
+(`tools/loose-search-test.py`).
 On the 8,000-byte lookahead witness, lazy emits 6,207 bytes versus greedy's
 6,610. The matching unit test exercises that decision explicitly; these
 measurements justify the policy, not a claim that lazy always improves output.

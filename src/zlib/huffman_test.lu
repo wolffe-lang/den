@@ -18,7 +18,7 @@ fn main() -> int ! {invalid} {
     var links = List[int]()
     for _ in 0..32768 { (mut heads).push(-1); (mut links).push(-1) }
     let input = "abcXbcdefYabcdef"
-    let chosen = tokens(input.bytes(), 0, input.len, mut heads, mut links)
+    let chosen = tokens(input.bytes(), 0, input.len, thorough(), mut heads, mut links)
     assert(chosen.len == 12)
     assert(chosen[10].value == 97 && chosen[10].distance == 0)
     assert(chosen[11].value == 5 && chosen[11].distance == 7)
