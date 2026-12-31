@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""Configuration, messages and reflogs past the sizes den once stopped at, against the pinned Git.
+
+    tools/env python3 -I tools/file-size-test.py --tier native|release [--binary DEN]
+
+Each command runs in a copy of one repository by Git and by den. Exit status and
+output are the same, and so are the files and objects left behind.
+
+  config-*   a configuration of 1.1 MB, in 11,000 values and in one
+  message-*  a message of 17 MB given to commit, amend, tag and merge
+  log-*      100,002 records in the reflogs of HEAD and of the stash
+  memory-*   den's peak resident memory follows the size of the file
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+ZERO = '0' * 40
+
+
+class Rows:
+    def __init__(self, den, out):
+        self.den, self.git, self.out, self.rows = str(den), os.environ['DEN_GIT'], out, []
+        shutil.rmtree(out, ignore_errors=True)
+        out.mkdir(parents=True)
+        self.parent = out / 'minimal-parent'
+        subprocess.run(['cc', '-O2', str(ROOT / 'tools/minimal-parent.c'), '-o', str(self.parent)], check=True)
+        self.seed = self.repo('seed')
+
+    def run(self, tool, args, repo, data=None):
+        report = self.out / 'report'
+        p = subprocess.run([str(self.parent), str(report), tool, *map(str, args)], cwd=repo, input=data or b'',
+                           capture_output=True, timeout=900)
+        status, peak = report.read_text().split()[:2]
+        return int(status), p.stdout, p.stderr, int(peak)
+
+    def good(self, repo, *args, data=None):
+        status, out, err, _ = self.run(self.git, args, repo, data)
+        assert status == 0, (args, err)
+        return out
+
+    def repo(self, name):
+        repo = self.out / name
+        repo.mkdir()
+        self.good(repo, 'init', '-q')
+        (repo / 'a').write_text('a\n')
+        self.good(repo, 'add', 'a')
+        self.good(repo, 'commit', '-qm', 'one')
+        self.good(repo, 'branch', 'side')
+        (repo / 'b').write_text('b\n')
+        self.good(repo, 'add', 'b')
+        self.good(repo, 'commit', '-qm', 'two')
+        return repo
+
+    def note(self, name, ok, **detail):
+        self.rows.append(dict(name=name, ok=ok, **detail))
+        print('PASS' if ok else 'FAIL', name, '' if ok else json.dumps(detail)[:600], flush=True)
+
+    def state(self, repo):
+        config = hashlib.sha256((repo / '.git/config').read_bytes()).hexdigest()
+        return [config, self.good(repo, 'for-each-ref', '--format=%(refname) %(objectname)').decode()[:400],
+                self.good(repo, 'rev-parse', 'HEAD').decode(), self.good(repo, 'status', '--porcelain').decode()]
+
+    def same(self, name, args, change=None, data=None, below=None):
+        seen = []
+        for tool in (self.git, self.den):
+            repo = self.out / 'copy'
+            shutil.rmtree(repo, ignore_errors=True)
+            shutil.copytree(self.seed, repo)
+            if change:
+                change(repo)
+            status, out, err, peak = self.run(tool, args, repo, data)
+            seen.append([status, hashlib.sha256(out).hexdigest(), self.state(repo), err.decode()[:300], peak])
+        ok = seen[0][:3] == seen[1][:3] and (below is None or seen[1][4] < below)
+        self.note(name, ok, git=seen[0], den=seen[1])
+
+    def all(self):
+        def values(repo):
+            with (repo / '.git/config').open('a') as f:
+                f.write('[x]\n' + ''.join(f'\tk{i} = {"v" * 90}\n' for i in range(11000)) + '[user]\n\tname = Last\n')
+
+        def one(repo):
+            with (repo / '.git/config').open('a') as f:
+                f.write('[x]\n\ty = ' + 'v' * 1100000 + '\n')
+        self.same('config-status', ['status'], values)
+        self.same('config-get', ['config', '--get', 'x.k10999'], values)
+        self.same('config-set', ['config', 'x.k5', 'other'], values)
+        self.same('config-add', ['config', '--add', 'y.z', 'new'], values)
+        self.same('config-unset', ['config', '--unset', 'x.k5'], values)
+        self.same('config-one-value', ['config', '--get', 'x.y'], one)
+        self.same('config-set-one-value', ['config', 'x.y', 'w' * 200000], one)
+        self.same('config-remote', ['remote', 'add', 'origin', 'https://example.invalid/r'], values)
+        self.same('memory-config', ['config', '--get', 'x.k5'], values, below=49152)
+        text = ('subject\n\n' + 'a line of the body of this message\n' * 500000).encode()
+        assert len(text) > 16777216
+
+        def file(repo):
+            (repo / '.git/m').write_bytes(text)
+        self.same('message-file', ['commit', '-q', '--allow-empty', '-F', '.git/m'], file)
+        self.same('message-stdin', ['commit', '-q', '--allow-empty', '-F', '-'], data=text)
+        self.same('message-tag', ['tag', '-a', '-F', '.git/m', 'v1'], file)
+        self.same('message-merge', ['merge', '-q', '--no-ff', '-F', '.git/m', 'other'],
+                  lambda r: (file(r), self.good(r, 'checkout', '-q', '-b', 'other'), self.good(r, 'commit', '-q', '--allow-empty', '-m', 'o'),
+                             self.good(r, 'checkout', '-q', 'main')))
+        self.same('message-amend', ['commit', '-q', '--amend', '--no-edit', '--allow-empty'],
+                  lambda r: (file(r), self.good(r, 'commit', '-q', '--allow-empty', '-F', '.git/m')))
+        self.same('memory-message', ['commit', '-q', '--allow-empty', '-F', '.git/m'], file, below=196608)
+        head, first = (self.good(self.seed, 'rev-parse', n).decode().strip() for n in ('HEAD', 'side'))
+        who = 'Fixture <fixture@example.invalid> 1700000000 +0000'
+
+        def logs(repo):
+            lines = [f'{ZERO} {first} {who}\tfirst\n'] + [f'{first} {head} {who}\tnote {i}\n' for i in range(100001)]
+            for name in ('HEAD', 'refs/heads/main', 'refs/stash'):
+                (repo / '.git/logs' / name).parent.mkdir(parents=True, exist_ok=True)
+                (repo / '.git/logs' / name).write_text(''.join(lines))
+            (repo / '.git/refs/stash').write_text(head + '\n')
+        for label, name in (('low', 'HEAD@{3}'), ('past', 'HEAD@{10001}'), ('oldest', 'HEAD@{100001}'), ('branch', 'main@{50000}')):
+            self.same(f'log-{label}', ['rev-parse', name], logs)
+        self.same('log-stash-list', ['stash', 'list'], logs)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--tier', default='native')
+    ap.add_argument('--binary')
+    a = ap.parse_args()
+    out = ROOT / f'target/file-size-{a.tier}'
+    rows = Rows(Path(a.binary or ROOT / f'target/{a.tier}/den').resolve(), out)
+    rows.all()
+    failed = [r['name'] for r in rows.rows if not r['ok']]
+    (ROOT / f'target/file-size-{a.tier}.json').write_text(json.dumps(rows.rows, indent=2) + '\n')
+    shutil.rmtree(out, ignore_errors=True)
+    print(f'file-size ({a.tier}): {len(rows.rows)} rows, {len(failed)} failures {failed}')
+    return int(bool(failed))
+
+
+if __name__ == '__main__':
+    sys.exit(main())
