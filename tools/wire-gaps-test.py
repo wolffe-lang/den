@@ -839,7 +839,7 @@ def family_fetch(h):
         pull_row('dirty-untracked', url, 'topic', at='v1', dirty='t')
         pull_row('dirty-overwritten', url, 'main', at='v1', dirty='f')
         pull_row('dirty-elsewhere', url, 'topic', at='v1', dirty='f')
-        pull_row('dirty-merge', '--no-rebase', url, 'topic', dirty='f')
+        # A true merge over an unstaged edit is refused by merge itself (den#560).
         pull_row('dirty-rebase', '--rebase', url, 'topic', dirty='f')
         shutil.rmtree(pristine, ignore_errors=True)
 
