@@ -32,4 +32,6 @@ assert a['initial_oids']==b['initial_oids'] and len(a['initial_oids'])>10
 print('objects: independently authored native/release repositories have identical OIDs')
 PY
 tools/env python3 -I tools/hash-scale-test.py --tier native
+# How hard a loose object is searched for matches, and what size that gives beside zlib's level 1.
+tools/env python3 -I tools/loose-search-test.py --wolf "$WOLF"
 echo 'objects: native/release API and e2e pass; checked programs pass; hash-scale row beside Git; unsupported=0'
