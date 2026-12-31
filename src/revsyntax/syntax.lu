@@ -30,14 +30,18 @@ fn empty_atom() -> Atom {
     }
 }
 
-fn decimal(text: str) -> int ! ParseErrors {
+// A reflog's records are counted, not walked: any place in one may be named.
+fn reflog_most() -> int { 2147483647 }
+
+// A number up to most.
+fn decimal(text: str, most: int) -> int ! ParseErrors {
     if text == "" { return invalid }
     var value = 0
     for b in text.bytes() {
         if b < 48 as byte || b > 57 as byte { return invalid }
-        if value > 10000 / 10 { return limit }
+        if value > most / 10 { return limit }
         value = value * 10 + b as int - 48
-        if value > 10000 { return limit }
+        if value > most { return limit }
     }
     value
 }
@@ -62,11 +66,11 @@ fn atom(text: str, has_path: bool, path: List[byte]) -> Atom ! ParseErrors {
         out.selector = text[at + 2..end]
         if out.selector == "" { return invalid }
         if out.selector.starts_with("-") {
-            if out.base != "" || decimal(out.selector[1..])? == 0 { return invalid }
+            if out.base != "" || decimal(out.selector[1..], reflog_most())? == 0 { return invalid }
         } else if out.selector.lower() == "upstream" ||
             out.selector.lower() == "u" ||
             out.selector.lower() == "push" {} else {
-            let _ = decimal(out.selector) else |e| match e {
+            let _ = decimal(out.selector, reflog_most()) else |e| match e {
                 limit => { return limit },
                 _ => { return Unsupported("revision date selector") },
             }
@@ -106,7 +110,7 @@ fn atom(text: str, has_path: bool, path: List[byte]) -> Atom ! ParseErrors {
             while at < text.len &&
                 text.bytes()[at] >= 48 as byte &&
                 text.bytes()[at] <= 57 as byte { at += 1 }
-            let count = if at == start then 1 else decimal(text[start..at])?
+            let count = if at == start then 1 else decimal(text[start..at], 10000)?
             (mut out.steps).push(Step { kind: if b == 94 as byte then "^" else "~", count: count })
         }
     }
