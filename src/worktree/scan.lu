@@ -425,8 +425,11 @@ pub fn head_flat(
 }
 
 /// One worktree walk: the files it found in path order, the directories it
-/// listed, its index lookups and its sort of the files into path order.
+/// listed, its index lookups and its sort of the files into path order. clean is
+/// empty but for add: there it says of each index position whether its file was
+/// found as its entry describes it, and such a file is not among files.
 pub struct Walk {
+    clean: List[bool],
     files: List[FileState],
     directories: List[List[byte]],
     lookups: Lookups,
@@ -518,7 +521,7 @@ pub fn stat_matches(entry: index.Entry, record: List[int], mode: int) -> bool {
 }
 
 /// The walk of add. A file whose stat data its entry describes is taken as the
-/// entry's blob; any other is left unread, for add to read when its turn comes
+/// entry's blob and only marked (Walk.clean); any other is left unread, for add to read when its turn comes
 /// (FileState.dirt), so no body is held and none is read twice.
 fn walk(
     ctx: Context,
@@ -711,14 +714,21 @@ pub fn walk_submodules_observed(
         },
     ]
     var files = List[FileState]()
-    // A worktree mostly holds what its index lists: one buffer for the files.
-    (mut files).reserve(value.entries.len)
+    // A worktree mostly holds what its index lists: one buffer for the files, or
+    // for add, which keeps only those that differ, one word for each entry.
+    var clean_at = List[bool]()
+    if leave_unread {
+        (mut clean_at).reserve(value.entries.len)
+        for _ in 0..value.entries.len { (mut clean_at).push(false) }
+    } else {
+        (mut files).reserve(value.entries.len)
+    }
     // Each file's sort key, from the index position its lookup found: twice
     // the position of a tracked path, plus one; twice the position an
     // untracked path would take. The keys order the files as their paths do,
     // but for untracked paths at one position (key_order).
     var keys = List[int]()
-    (mut keys).reserve(value.entries.len)
+    if !leave_unread { (mut keys).reserve(value.entries.len) }
     var directories = List[List[byte]]()
     // The visits' index lookups, counted (Snapshot.walk_lookups).
     var lookups = no_lookups()
@@ -1078,7 +1088,8 @@ pub fn walk_submodules_observed(
                 // Refresh ignores a stat-clean observation. Count the path
                 // against the same limit, but don't sort or copy its record.
                 // Keep attribute files for supported_attributes after the walk.
-                if refresh_only && clean && !is_attributes_path(path)? {
+                if (refresh_only || leave_unread) && clean && !is_attributes_path(path)? {
+                    if leave_unread { clean_at[staged] = true }
                     if files.len + omitted >= 1000000 {
                         return Fatal("limit: more than 1000000 paths in the work tree scan")
                     }
@@ -1262,7 +1273,13 @@ pub fn walk_submodules_observed(
             dirt: 0,
         }
     }
-    Walk { files: sorted, directories: directories, lookups: lookups, sorted: sorted_counts }
+    Walk {
+        clean: clean_at,
+        files: sorted,
+        directories: directories,
+        lookups: lookups,
+        sorted: sorted_counts,
+    }
 }
 
 // The report after stash apply still does a full walk, including read errors,
@@ -1905,6 +1922,7 @@ fn scan_for_commit_proven(
             }
         }
         Walk {
+            clean: List[bool](),
             files: files,
             directories: List[List[byte]](),
             lookups: no_lookups(),
