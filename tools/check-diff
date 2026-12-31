@@ -32,6 +32,7 @@ for tier in native release; do
         tools/env python3 -I tools/diff-racy-test.py --tier "$tier"
         tools/env python3 -I tools/diff-hunks-test.py --tier "$tier" --output "target/diff-hunks-$tier.json"
         tools/env python3 -I tools/diff-lines-test.py --tier "$tier"
+        tools/env python3 -I tools/diff-bodies-test.py --tier "$tier"
     fi
 done
 if [ "${1-}" != --units-only ]; then
