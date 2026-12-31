@@ -142,6 +142,133 @@ fn text_named(text: PackedText, k: int, name: str) -> bool {
     text.data[start + want.len] == 10 as byte
 }
 
+// Write path's records without name's to fd, a window at a time, and answer
+// whether that was possible: not when the names do not ascend or an id has
+// capitals, which the caller sees to. Every record is checked as packed_text
+// checks it.
+fn stream_without(fd: int, path: str, name: str) -> bool ! RefErrors {
+    let source = fs_open(path)?
+    defer fs_close(source) else |_| {}
+    let info = fs_fstat_record(source) else |_| { return io }
+    let size = info[1], want = name.bytes()
+    var pos = 0, span = piece(), peels = 0, leading = true, started = false
+    // Whether a record came before, has its peeled line, and is the one left out.
+    var records = false, peeled = false, dropped = false
+    // 0 going on, 1 not here, 2 malformed, 3 not text, 4 a failed read, 5 a failed write.
+    var stop = 0
+    var last = List[byte](), key = List[byte]()
+    for _ in 0..20 { (mut key).push(0 as byte) }
+    while pos < size && stop == 0 {
+        region window {
+            let count = if size - pos < span then size - pos else span
+            let data = fs_read_at(source, pos, count) else |_| {
+                stop = 4
+                break
+            }
+            // data[from..at] is to be written; from is -1 when nothing waits.
+            var at = 0, from = -1, previous = -1, previous_end = 0
+            while at < data.len {
+                let end = bytes_find(data, 10 as byte, at) else -1
+                if end < at { break }
+                for x in at..end {
+                    if data[x] as int >= 128 {
+                        let _ = str_from_utf8(data[at..end]) else |_| {
+                            stop = 3
+                            ""
+                        }
+                        break
+                    }
+                }
+                if stop != 0 { break }
+                let kind = packed_line_at(data, at, end, records, peeled, mut key)
+                if kind < 0 { stop = 2; break }
+                if kind == 0 {
+                    if leading && lies_at(data, at, end, "# pack-refs with:") {
+                        let line = str_from_utf8(data[at..end]) else ""
+                        let found = header_traits(line)
+                        if found > 0 { peels = found }
+                    } else {
+                        leading = false
+                    }
+                    if from >= 0 {
+                        fs_write_chunk(fd, data[from..at]) else |_| { stop = 5 }
+                        from = -1
+                    }
+                    if stop != 0 { break }
+                    at = end + 1
+                    continue
+                }
+                leading = false
+                if !started {
+                    started = true
+                    let traits = if peels == 0 {
+                        ""
+                    } else if peels == 1 {
+                        "peeled"
+                    } else {
+                        "peeled fully-peeled"
+                    }
+                    fs_write_chunk(fd, packed_header(traits).bytes()) else |_| { stop = 5 }
+                    if stop != 0 { break }
+                }
+                let digits = if kind == 1 then at + 1 else at
+                for x in digits..digits + 40 {
+                    if data[x] as int >= 65 && data[x] as int <= 70 { stop = 1 }
+                }
+                if kind == 1 {
+                    peeled = true
+                } else {
+                    let order = if previous < 0 {
+                        span_order(last, 0, last.len, data, at + 41, end)
+                    } else {
+                        span_order(data, previous, previous_end, data, at + 41, end)
+                    }
+                    if records && order == 0 { stop = 2 }
+                    if records && order > 0 { stop = 1 }
+                    records = true
+                    peeled = false
+                    previous = at + 41
+                    previous_end = end
+                    dropped = span_order(data, at + 41, end, want, 0, want.len) == 0
+                }
+                if stop != 0 { break }
+                if dropped && from >= 0 {
+                    fs_write_chunk(fd, data[from..at]) else |_| { stop = 5 }
+                    from = -1
+                }
+                if stop != 0 { break }
+                if !dropped && from < 0 { from = at }
+                at = end + 1
+            }
+            if stop == 0 && from >= 0 {
+                fs_write_chunk(fd, data[from..at]) else |_| { stop = 5 }
+            }
+            if previous >= 0 {
+                (mut last).reset()
+                for x in previous..previous_end { (mut last).push(data[x]) }
+            }
+            // A line longer than the window: the last without its LF, or a wider look.
+            if at == 0 && stop == 0 { if count == size - pos { stop = 2 } else { span *= 2 } }
+            pos += at
+        }
+    }
+    if stop == 1 { return false }
+    if stop == 2 { return invalid_oid }
+    if stop == 3 { return Unsupported("non-UTF-8 ref name") }
+    if stop > 3 { return io }
+    true
+}
+
+// a[a0..a1] against b[b0..b1] in unsigned byte order.
+fn span_order(a: List[byte], a0: int, a1: int, b: List[byte], b0: int, b1: int) -> int {
+    var i = 0
+    while a0 + i < a1 && b0 + i < b1 {
+        if a[a0 + i] != b[b0 + i] { return a[a0 + i] as int - b[b0 + i] as int }
+        i += 1
+    }
+    a1 - a0 - (b1 - b0)
+}
+
 // Leave name out of packed-refs. The lock is taken whether or not there is a
 // file, or the name is in it.
 fn remove_packed(repo: repository.Repo, name: str) -> () ! RefErrors {
@@ -155,7 +282,20 @@ fn remove_packed(repo: repository.Repo, name: str) -> () ! RefErrors {
         if fd >= 0 { fs_close(fd) else |_| {} }
         if active { fs.remove(lock_path) else |_| {} }
     }
-    if !fs.exists(path) { return }
+    // Most refs that are deleted are loose, and packed-refs is left alone.
+    if packed_id(repo, name)?.len == 0 { return }
+    if stream_without(fd, path, name)? {
+        fsync.descriptor(fd, "ordered")?
+        fs_close(fd)?
+        fd = -1
+        fs_rename(lock_path, path)?
+        active = false
+        fsync.dir(repo.gitdir, "ordered")?
+        return
+    }
+    // The file has to be put in order first. What is in the lock file already is
+    // no longer than what replaces it.
+    let _ = fs_seek(fd, 0, 0) else |_| { return io }
     let text = packed_text(path)?
     var gone = -1
     for k in 0..text.starts.len {
