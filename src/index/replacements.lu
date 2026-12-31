@@ -176,3 +176,41 @@ pub fn finish_replacements(mut changes: Replacements, mut value: Index) -> () ! 
     validate_entries(out)?
     value.entries = out
 }
+
+/// Terminal mv has only stage-zero insertions. Keep the original slots, with
+/// any in-place updates already applied, and order only removals and additions
+/// for the writer. The compact slot marks never contain copied entries.
+pub fn finish_move_terminal(mut changes: Replacements, mut value: Index) -> TerminalEdits ! IndexErrors {
+    if changes.marks.len != value.entries.len { return invalid_index }
+    var removed = List[List[byte]](), touched = changes.added.len > 0 || changes.dropped.len > 0
+    for i in 0..changes.marks.len {
+        let mark = changes.marks[i]
+        if mark == 2 as byte { (mut removed).push(copy value.entries[i].path) }
+        if mark != 0 as byte { touched = true }
+        if mark > 2 as byte { return invalid_index }
+    }
+    let plan = staging_edits(changes.added, removed)?
+    if !touched { return plan }
+    var ordered = List[Entry]()
+    (mut ordered).reserve(plan.entries.len)
+    for edit in plan.edits {
+        if edit.staged >= 0 { (mut ordered).push(copy plan.entries[edit.staged]) }
+    }
+    changes.added = ordered
+    var failed = 0, at = -1, parses = 0
+    region rewrite {
+        let checked = check_extensions(value.extensions, mut parses)
+        failed = checked.failed
+        at = checked.at
+        if failed == 0 {
+            for i in 0..value.extensions.len {
+                if value.extensions[i].signature == "TREE" {
+                    let data = edited_tree(checked.nodes, changes, value)
+                    value.extensions[i].data = copy data
+                }
+            }
+        }
+    }
+    raise_checked(value.extensions, failed, at)?
+    plan
+}

@@ -31,6 +31,10 @@ def mark(destination):
     text = path.read_text()
     assert text.count(line) == 1, 'nothing to mark'
     path.write_text(text.replace(line, '    eprint("INDEX-WORK {value.entries.len}")\n' + line))
+    path, line = tree / 'index/terminal.lu', '    append(mut out.bytes, "DIRC".bytes())\n'
+    text = path.read_text()
+    assert text.count(line) == 1, 'terminal index writer marker changed'
+    path.write_text(text.replace(line, '    eprint("INDEX-WORK {count}")\n' + line))
     return tree
 
 

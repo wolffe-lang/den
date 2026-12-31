@@ -30,6 +30,7 @@ def mark(destination):
         path.write_text(text[:at] + f'    eprint("{event}")\n' + text[at:])
 
     enter('index/index.lu', 'fn serialize_counted(', 'ADD-ENCODE index')
+    enter('index/terminal.lu', 'fn terminal_encode(', 'ADD-ENCODE index')
     enter('index/index.lu', 'fn parse_counted(', 'INDEX-COPY parse')
     enter('index/index.lu', 'fn serialize_for_write(', 'INDEX-COPY buffered')
     enter('index/staging.lu', 'fn stage_all(', 'INDEX-COPY dense')
@@ -40,6 +41,18 @@ def mark(destination):
     assert text.count(copied) <= 1, 'add current copy marker is ambiguous'
     path.write_text(text.replace(copied, copied + '    eprint("INDEX-COPY current")\n'))
     _mark_prior_read(tree)
+    _mark_terminal_failures(tree)
+
+
+def _mark_terminal_failures(tree):
+    path = tree / 'index/terminal.lu'
+    text = path.read_text()
+    sync, install = '    fsync.descriptor(tx.fd, "ordered")?\n', '    install(mut tx)?\n'
+    assert text.count(sync) == text.count(install) == 1, 'terminal lock protocol changed'
+    text = text.replace(sync, '    let fault = env_get("DEN_TEST_TERMINAL_FAILURE") else ""\n'
+                        '    if fault == "sync" { return io }\n' + sync)
+    path.write_text(text.replace(install, '    if fault == "rename" || fault == "directory-sync" {\n'
+                                 '        return install_injected(mut tx, fault)?\n    }\n' + install))
 
 
 def _mark_prior_read(tree):
@@ -133,7 +146,9 @@ def terminal_rows(work, den, git_command, g):
     bad = 0
     for version in (2, 3, 4):
         repo = work / f'terminal-v{version}'
-        index, original = seed(repo, g, version=version)
+        # v4 must share prefixes within and across more than one output window.
+        index, original = seed(repo, g, paths=1200 if version == 4 else 0, version=version)
+        assert version != 4 or len(original) > 65536
         for name, paths in [('add', ('new',)), ('mv', ('tracked', 'moved'))]:
             index.write_bytes(original)
             words = (name, '--', *paths)
@@ -218,6 +233,64 @@ def write_failure_rows(work, den, g):
     return bad
 
 
+def terminal_sync_rows(work, den, git_command, g):
+    bad = 0
+    for name, paths in [('add', ('new',)), ('mv', ('tracked', 'moved'))]:
+        for fault in ('sync', 'rename', 'directory-sync'):
+            repo = work / f'terminal-{name}-{fault}'
+            index, original = seed(repo, g)
+            words = (name, '--', *paths)
+            if fault == 'directory-sync':
+                oracle = run(git_command(*words), repo)
+                assert oracle.returncode == 0, oracle.stderr
+                expected = g(repo, 'ls-files', '--stage', '-z')
+                if name == 'mv':
+                    (repo / 'moved').rename(repo / 'tracked')
+                index.write_bytes(original)
+            result, counts = marked_result(den, repo, *words, env=dict(os.environ, DEN_TEST_TERMINAL_FAILURE=fault))
+            current = index.read_bytes()
+            kept = current == original
+            valid = hashlib.sha1(current[:-20]).digest() == current[-20:]
+            cleaned = not index.with_suffix('.lock').exists()
+            moved = name != 'mv' or (not (repo / 'tracked').exists() and (repo / 'moved').read_bytes() == b'base\n')
+            if fault == 'directory-sync':
+                same = not kept and g(repo, 'ls-files', '--stage', '-z') == expected
+            else:
+                same = kept
+            ok = result == (128, b'', b'fatal: io\n') and counts['encoding'] == 1 and valid and same and moved and cleaned
+            print(f'{"PASS" if ok else "FAIL"} terminal-{name}-{fault}-error'
+                  f' index_unchanged={int(kept)} checksum={int(valid)} lock_clean={int(cleaned)}'
+                  + ('' if ok else f' result={result!r}'), flush=True)
+            bad += not ok
+    return bad
+
+
+def terminal_undo_row(work, den, git_command, g):
+    repo = work / 'terminal-conflict'
+    index, _ = seed(repo, g)
+    oid = g(repo, 'rev-parse', ':tracked').strip()
+    records = b'0 ' + b'0' * 40 + b'\ttracked\n'
+    for stage in (b'1', b'2', b'3'):
+        records += b'100644 ' + oid + b' ' + stage + b'\ttracked\n'
+    update = run(git_command('update-index', '--index-info'), repo, input=records)
+    assert update.returncode == 0, update.stderr
+    original = index.read_bytes()
+    (repo / 'tracked').write_bytes(b'resolved\n')
+    words = ('add', '--', 'tracked')
+    expected = run(git_command(*words), repo)
+    assert expected.returncode == 0, expected.stderr
+    staged = g(repo, 'ls-files', '--stage', '-z')
+    undo = g(repo, 'ls-files', '--resolve-undo', '-z')
+    assert undo, 'pinned Git left no resolve-undo record'
+    index.write_bytes(original)
+    result, counts = marked_result(den, repo, *words)
+    same = result == (expected.returncode, expected.stdout, expected.stderr)
+    same = same and g(repo, 'ls-files', '--stage', '-z') == staged and g(repo, 'ls-files', '--resolve-undo', '-z') == undo
+    ok = same and counts == Counter(parse=1, encoding=1)
+    print(f'{"PASS" if ok else "FAIL"} terminal-add-resolve-undo parity={int(same)}', flush=True)
+    return int(not ok)
+
+
 def main():
     args = argparse.ArgumentParser()
     args.add_argument('--wolf', required=True)
@@ -274,6 +347,8 @@ def main():
         bad += terminal_rows(work, den, git_command, g)
         bad += prior_read_rows(work, den, g)
         bad += write_failure_rows(work, den, g)
+        bad += terminal_sync_rows(work, den, git_command, g)
+        bad += terminal_undo_row(work, den, git_command, g)
     return int(bad > 0)
 
 

@@ -53,8 +53,12 @@ def overlay(root):
                    '                        timing_read_seen = true\n                    }\n' + anchor)
     p.write_text(text + MARK)
     p = root / 'src/worktree/commands.lu'
-    text = call(p.read_text(), r'let changed = stage_paths_(?:with_warnings|observed)', 'add-stage')
-    text = around(text, '    if !options.dry_run && changed.len > 0 { commit_index(ctx, mut tx)? }', 'add-index')
+    text = call(p.read_text(), r'let plan = plan_stage_paths', 'add-stage')
+    text = around(text, '    if !options.dry_run && plan.changed.len > 0 {\n'
+                  '        let edits = index.stage_edited_terminal(mut tx.value, plan.staged, plan.removed)?\n'
+                  '        settle_young(ctx, mut tx)\n'
+                  '        index.commit_edited_terminal(mut tx, edits)?\n'
+                  '    }', 'add-index')
     p.write_text(text)
     p = root / 'src/stash/command.lu'
     text = replace(p.read_text(), 'use std.fs\n', 'use std.fs\nuse std.time\n')

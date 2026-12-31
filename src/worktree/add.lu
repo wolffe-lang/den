@@ -268,19 +268,29 @@ pub fn stage_paths_observed(
     mut warnings: List[str],
     mut observer: observe.Observer,
 ) -> List[List[byte]] ! WorkErrors {
+    let plan = plan_stage_paths(ctx, value, specs, options, mut warnings, mut observer)?
+    if plan.staged.len > 0 || plan.removed.len > 0 { value = index.stage_all(value, plan.staged, plan.removed)? }
+    plan.changed
+}
+
+struct StagePlan { changed: List[List[byte]], staged: List[index.Entry], removed: List[List[byte]] }
+
+// Keep the input table borrowed all the way through working-tree discovery and
+// object staging. Only changed paths and their proposed entries leave the plan.
+fn plan_stage_paths(
+    ctx: Context,
+    value: index.Index,
+    specs: List[List[byte]],
+    options: AddOptions,
+    mut warnings: List[str],
+    mut observer: observe.Observer,
+) -> StagePlan ! WorkErrors {
     validate_specs(specs)?
     index.check(value)?
     if any_slashed(specs) {
-        return stage_placed(
-            ctx,
-            mut value,
-            placed(ctx, value, specs)?,
-            options,
-            mut warnings,
-            mut observer,
-        )?
+        return stage_placed(ctx, value, placed(ctx, value, specs)?, options, mut warnings, mut observer)?
     }
-    stage_placed(ctx, mut value, specs, options, mut warnings, mut observer)?
+    stage_placed(ctx, value, specs, options, mut warnings, mut observer)?
 }
 
 /// specs for add: a submodule, and a directory that is there, are asked for by
@@ -302,12 +312,12 @@ fn placed(
 
 fn stage_placed(
     ctx: Context,
-    mut value: index.Index,
+    current: index.Index,
     paths: List[List[byte]],
     options: AddOptions,
     mut warnings: List[str],
     mut observer: observe.Observer,
-) -> List[List[byte]] ! WorkErrors {
+) -> StagePlan ! WorkErrors {
     // What each path is on disk: -1 nothing, else lstat's kind.
     var kinds = List[int]()
     (mut kinds).reserve(paths.len)
@@ -329,7 +339,7 @@ fn stage_placed(
     // A path inside a submodule belongs to the submodule's own index (den#77
     // work rows).
     for path in paths {
-        for entry in value.entries {
+        for entry in current.entries {
             if entry.stat[6] == 0o160000 &&
                 path.len > entry.path.len + 1 &&
                 under(path, entry.path) {
@@ -338,9 +348,8 @@ fn stage_placed(
         }
     }
     if options.chmod < -1 || options.chmod > 1 { return invalid }
-    if paths.len == 0 && !options.all && !options.update { return List[List[byte]]() }
+    if paths.len == 0 && !options.all && !options.update { return StagePlan { changed: [], staged: [], removed: [] } }
     ensure_filters(ctx)?
-    let current = copy value
     var sparse = List[List[byte]]()
     if paths.len > 0 {
         for entry in current.entries {
@@ -582,6 +591,5 @@ fn stage_placed(
             (mut removed).push(copy path)
         }
     }
-    if staged.len > 0 || removed.len > 0 { value = index.stage_all(value, staged, removed)? }
-    changed
+    StagePlan { changed: changed, staged: staged, removed: removed }
 }

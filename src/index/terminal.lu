@@ -1,0 +1,170 @@
+use fsync
+use hash
+use oid
+
+/// Validated edits, ordered by path. An edit drops every old stage of its
+/// path and optionally inserts one entry. Entries holds only edited paths.
+pub struct TerminalEdits { edits: List[Edit], entries: List[Entry] }
+
+struct TerminalCursor { old: int, edit: int }
+
+// Positive slots name the original index; negative slots name replacements.
+// Zero ends the walk. Never build a second table of surviving entries.
+fn terminal_next(value: Index, plan: TerminalEdits, mut cursor: TerminalCursor) -> int {
+    loop {
+        if cursor.edit == plan.edits.len {
+            if cursor.old == value.entries.len { return 0 }
+            cursor.old += 1
+            return cursor.old
+        }
+        if cursor.old < value.entries.len &&
+            byte_compare(value.entries[cursor.old].path, plan.edits[cursor.edit].path) < 0 {
+            cursor.old += 1
+            return cursor.old
+        }
+        while cursor.old < value.entries.len &&
+            byte_compare(value.entries[cursor.old].path, plan.edits[cursor.edit].path) == 0 {
+            cursor.old += 1
+        }
+        let staged = plan.edits[cursor.edit].staged
+        cursor.edit += 1
+        if staged >= 0 { return -1 - staged }
+    }
+}
+
+fn terminal_header(value: Index, plan: TerminalEdits) -> (int, int) ! IndexErrors {
+    check_version(value.version)?
+    var version = if value.version == 4 then 4 else 2, count = 0
+    var cursor = TerminalCursor { old: 0, edit: 0 }
+    loop {
+        let i = terminal_next(value, plan, mut cursor)
+        if i == 0 { break }
+        count += 1
+        if count > 4294967295 { return limit }
+        let ext = if i > 0 then value.entries[i - 1].extended else plan.entries[-1 - i].extended
+        if ext != 0 && version == 2 { version = 3 }
+    }
+    for extension in value.extensions { if extension.data.len > 4294967295 { return limit } }
+    (version, count)
+}
+
+// Fixed output windows, not a bound on any path, extension, or edit list.
+struct TerminalOutput { fd: int, bytes: List[byte], digest: hash.Digest }
+
+fn terminal_flush(mut out: TerminalOutput) -> () ! IndexErrors {
+    if out.bytes.len == 0 { return }
+    hash.update1(mut out.digest, out.bytes)
+    fs_write_chunk(out.fd, out.bytes)?
+    (mut out.bytes).clear()
+}
+
+fn terminal_copy(mut out: TerminalOutput, data: List[byte], start: int) -> () ! IndexErrors {
+    var at = start
+    while at < data.len {
+        if out.bytes.len == 65536 { terminal_flush(mut out)? }
+        let free = 65536 - out.bytes.len
+        let end = if data.len - at <= free then data.len else at + free
+        for i in at..end { (mut out.bytes).push(data[i]) }
+        at = end
+    }
+}
+
+// What doubt_young does for the ordinary writer, without mutating an entry.
+fn terminal_doubt(entry: Entry, young: List[Entry], mut at: int) -> bool {
+    while at < young.len && byte_compare(young[at].path, entry.path) < 0 { at += 1 }
+    if at == young.len || byte_compare(young[at].path, entry.path) != 0 ||
+        !oid.equal(young[at].id, entry.id) { return false }
+    for i in 0..10 { if young[at].stat[i] != entry.stat[i] { return false } }
+    true
+}
+
+fn terminal_entry(
+    mut out: TerminalOutput,
+    entry: Entry,
+    version: int,
+    previous: List[byte],
+    doubt: bool,
+) -> () ! IndexErrors {
+    // Room for the fixed block and a v4 strip count. Paths can cross windows.
+    if out.bytes.len > 65536 - 96 { terminal_flush(mut out)? }
+    for i in 0..10 { put_be(mut out.bytes, if i == 9 && doubt then 0 else entry.stat[i], 4) }
+    append(mut out.bytes, entry.id.bytes)
+    var flags = entry.flags & 0xb000 | name_flags(entry.path)
+    let extended = entry.extended != 0
+    if extended { flags = flags | 0x4000 }
+    put_be(mut out.bytes, flags, 2)
+    if extended { put_be(mut out.bytes, entry.extended, 2) }
+    var prefix = 0
+    if version == 4 {
+        while prefix < previous.len && prefix < entry.path.len && previous[prefix] == entry.path[prefix] {
+            prefix += 1
+        }
+        put_strip(mut out.bytes, previous.len - prefix)
+    }
+    terminal_copy(mut out, entry.path, prefix)?
+    let fixed = if extended then 64 else 62
+    let zeroes = if version == 4 then 1 else 8 - (fixed + entry.path.len) % 8
+    if out.bytes.len + zeroes > 65536 { terminal_flush(mut out)? }
+    for _ in 0..zeroes { (mut out.bytes).push(0 as byte) }
+}
+
+fn terminal_emit(
+    mut out: TerminalOutput,
+    entry: Entry,
+    version: int,
+    previous: int,
+    value: Index,
+    plan: TerminalEdits,
+    doubt: bool,
+) -> () ! IndexErrors {
+    if version != 4 || previous == 0 {
+        terminal_entry(mut out, entry, version, List[byte](), doubt)?
+    } else if previous > 0 {
+        terminal_entry(mut out, entry, version, value.entries[previous - 1].path, doubt)?
+    } else {
+        terminal_entry(mut out, entry, version, plan.entries[-1 - previous].path, doubt)?
+    }
+}
+
+fn terminal_encode(fd: int, value: Index, plan: TerminalEdits, young: List[Entry]) -> () ! IndexErrors {
+    let (version, count) = terminal_header(value, plan)?
+    var out = TerminalOutput { fd: fd, bytes: [], digest: hash.new1() }
+    (mut out.bytes).reserve(65536)
+    append(mut out.bytes, "DIRC".bytes())
+    put_be(mut out.bytes, version, 4)
+    put_be(mut out.bytes, count, 4)
+    var cursor = TerminalCursor { old: 0, edit: 0 }, previous = 0, at = 0
+    loop {
+        let i = terminal_next(value, plan, mut cursor)
+        if i == 0 { break }
+        if i > 0 {
+            let doubt = terminal_doubt(value.entries[i - 1], young, mut at)
+            terminal_emit(mut out, value.entries[i - 1], version, previous, value, plan, doubt)?
+        } else {
+            let doubt = terminal_doubt(plan.entries[-1 - i], young, mut at)
+            terminal_emit(mut out, plan.entries[-1 - i], version, previous, value, plan, doubt)?
+        }
+        previous = i
+    }
+    for extension in value.extensions {
+        if out.bytes.len > 65536 - 8 { terminal_flush(mut out)? }
+        append(mut out.bytes, extension.signature.bytes())
+        put_be(mut out.bytes, extension.data.len, 4)
+        terminal_copy(mut out, extension.data, 0)?
+    }
+    terminal_flush(mut out)?
+    let digest = hash.final1(take out.digest)
+    fs_write_chunk(fd, digest)?
+}
+
+/// Write the logical index to this transaction's lock, then use ordinary
+/// publication. No exact-byte receipt: commands that need it cannot opt in.
+pub fn commit_edited_terminal(mut tx: Transaction, plan: TerminalEdits) -> () ! IndexErrors {
+    if !tx.active || tx.fd < 0 { return invalid }
+    defer { if tx.active { abort(mut tx) } }
+    terminal_encode(tx.fd, tx.value, plan, tx.young)?
+    fsync.descriptor(tx.fd, "ordered")?
+    fs_close(tx.fd)?
+    tx.fd = -1
+    install(mut tx)?
+}

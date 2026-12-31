@@ -112,6 +112,35 @@ pub fn stage_all(
     check_version(value.version)?
     validate_entries(value.entries)?
     validate_extensions(value.extensions)?
+    let plan = staging_edits(entries, removed)?
+    var out = List[Entry]()
+    (mut out).reserve(value.entries.len + entries.len)
+    var cursor = TerminalCursor { old: 0, edit: 0 }
+    loop {
+        let at = terminal_next(value, plan, mut cursor)
+        if at == 0 { break }
+        if at > 0 { (mut out).push(copy value.entries[at - 1]) }
+        else { (mut out).push(copy plan.entries[-1 - at]) }
+    }
+    var extensions = copy value.extensions
+    stage_extensions(value.entries, plan.edits, mut extensions)?
+    validate_entries(out)?
+    Index { version: value.version, entries: out, extensions: extensions }
+}
+
+/// Plan the same staging against an index already read and checked under its
+/// lock. Only its extensions change here; entries stay in their original slots.
+pub fn stage_edited_terminal(
+    mut value: Index,
+    entries: List[Entry],
+    removed: List[List[byte]],
+) -> TerminalEdits ! IndexErrors {
+    let plan = staging_edits(entries, removed)?
+    stage_extensions(value.entries, plan.edits, mut value.extensions)?
+    plan
+}
+
+fn staging_edits(entries: List[Entry], removed: List[List[byte]]) -> TerminalEdits ! IndexErrors {
     var paths = List[List[byte]]()
     (mut paths).reserve(entries.len + removed.len)
     for entry in entries {
@@ -131,24 +160,24 @@ pub fn stage_all(
         }
         (mut edits).push(Edit { path: copy paths[k], staged: if k < entries.len then k else -1 })
     }
-    var out = List[Entry]()
-    (mut out).reserve(value.entries.len + entries.len)
-    var records = List[Undo]()
-    var touched = List[List[byte]]()
-    var i = 0, e = 0
-    while i < value.entries.len || e < edits.len {
-        if e == edits.len ||
-            i < value.entries.len && byte_compare(value.entries[i].path, edits[e].path) < 0 {
-            (mut out).push(copy value.entries[i])
-            i += 1
-            continue
-        }
-        let path = copy edits[e].path
-        var slots = [-1, -1, -1]
-        var found = false
-        while i < value.entries.len && byte_compare(value.entries[i].path, path) == 0 {
+    TerminalEdits { edits: edits, entries: copy entries }
+}
+
+fn stage_extensions(
+    old: List[Entry],
+    edits: List[Edit],
+    mut extensions: List[Extension],
+) -> () ! IndexErrors {
+    if edits.len == 0 { return }
+    var records = List[Undo](), touched = List[List[byte]]()
+    var i = first_from(old, edits[0].path)
+    for edit in edits {
+        let path = edit.path
+        while i < old.len && byte_compare(old[i].path, path) < 0 { i += 1 }
+        var slots = [-1, -1, -1], found = false
+        while i < old.len && byte_compare(old[i].path, path) == 0 {
             found = true
-            let n = stage(value.entries[i])
+            let n = stage(old[i])
             if n != 0 { slots[n - 1] = i }
             i += 1
         }
@@ -156,40 +185,35 @@ pub fn stage_all(
             var record = owned_path(path)
             (mut record).push(0 as byte)
             for slot in slots {
-                let mode = if slot < 0 then "0" else object.mode_text(value.entries[slot].stat[6])?
+                let mode = if slot < 0 then "0" else object.mode_text(old[slot].stat[6])?
                 append(mut record, mode.bytes())
                 (mut record).push(0 as byte)
             }
-            for slot in slots { if slot >= 0 { append(mut record, value.entries[slot].id.bytes) } }
+            for slot in slots { if slot >= 0 { append(mut record, old[slot].id.bytes) } }
             (mut records).push(Undo { path: owned_path(path), raw: record })
         }
-        if edits[e].staged >= 0 {
-            (mut out).push(copy entries[edits[e].staged])
-            (mut touched).push(copy path)
-        } else if found {
-            (mut touched).push(copy path)
-        }
-        e += 1
+        if edit.staged >= 0 || found { (mut touched).push(copy path) }
     }
-    var result = Index { version: value.version, entries: out, extensions: copy value.extensions }
-    for x in 0..result.extensions.len {
-        if result.extensions[x].signature != "TREE" || touched.len == 0 { continue }
+    for x in 0..extensions.len {
+        if extensions[x].signature != "TREE" || touched.len == 0 { continue }
         var data = List[byte]()
-        for node in parse_cache(result.extensions[x].data)? {
-            if holds_any(touched, node.path) {
-                append(mut data, cache_record(node.component, -1, node.children, List[byte]()))
-            } else {
-                append(mut data, node.raw)
+        region rewrite {
+            for node in parse_cache(extensions[x].data)? {
+                if holds_any(touched, node.path) {
+                    append(mut data, cache_record(node.component, -1, node.children, List[byte]()))
+                } else {
+                    append(mut data, node.raw)
+                }
             }
         }
-        result.extensions[x].data = data
+        extensions[x].data = data
     }
     if records.len > 0 {
         var at = -1
         var previous = List[Undo]()
-        for x in 0..result.extensions.len {
-            if result.extensions[x].signature == "REUC" {
-                previous = undo_records(result.extensions[x].data)?
+        for x in 0..extensions.len {
+            if extensions[x].signature == "REUC" {
+                previous = undo_records(extensions[x].data)?
                 at = x
             }
         }
@@ -213,11 +237,9 @@ pub fn stage_all(
             }
         }
         if at < 0 {
-            (mut result.extensions).push(Extension { signature: "REUC", data: data })
+            (mut extensions).push(Extension { signature: "REUC", data: data })
         } else {
-            result.extensions[at].data = data
+            extensions[at].data = data
         }
     }
-    validate_entries(result.entries)?
-    result
 }

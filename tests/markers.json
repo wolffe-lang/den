@@ -11,8 +11,13 @@
   "index/staging.lu": [
    ["stage_all", "eprint(\"INDEX-COPY dense\")"]
   ],
-  "worktree/add.lu": [
-   ["stage_placed", "eprint(\"INDEX-COPY current\")"]
+  "index/terminal.lu": [
+   ["terminal_encode", "eprint(\"ADD-ENCODE index\")"],
+   ["commit_edited_terminal", "let fault = env_get(\"DEN_TEST_TERMINAL_FAILURE\") else \"\""],
+   ["commit_edited_terminal", "if fault == \"sync\" { return io }"],
+   ["commit_edited_terminal", "if fault == \"rename\" || fault == \"directory-sync\" {"],
+   ["commit_edited_terminal", "return install_injected(mut tx, fault)?"],
+   ["commit_edited_terminal", "}"]
   ],
   "worktree/commands.lu": [
    ["move_command", "if args.len == 2 && args[0] == \"--probe-read-prior\" {"],
@@ -213,6 +218,9 @@
  "index-work-test.py mark": {
   "index/index.lu": [
    ["serialize_counted", "eprint(\"INDEX-WORK {value.entries.len}\")"]
+  ],
+  "index/terminal.lu": [
+   ["terminal_encode", "eprint(\"INDEX-WORK {count}\")"]
   ]
  },
  "merge-postplan-work-test.py mark": {

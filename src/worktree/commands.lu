@@ -319,17 +319,14 @@ fn add_command(ctx: Context, args: List[str], mut observer: observe.Observer) ->
     defer emit_ignore_warnings(warnings)
     var tx = index.begin(ctx.repo, 1000000000, index_version(ctx)?)?
     defer index.abort(mut tx)
-    let changed = stage_paths_observed(
-        ctx,
-        mut tx.value,
-        paths,
-        options,
-        mut warnings,
-        mut observer,
-    )?
-    if !options.dry_run && changed.len > 0 { commit_index(ctx, mut tx)? }
+    let plan = plan_stage_paths(ctx, tx.value, paths, options, mut warnings, mut observer)?
+    if !options.dry_run && plan.changed.len > 0 {
+        let edits = index.stage_edited_terminal(mut tx.value, plan.staged, plan.removed)?
+        settle_young(ctx, mut tx)
+        index.commit_edited_terminal(mut tx, edits)?
+    }
     if options.verbose || options.dry_run {
-        for path in changed {
+        for path in plan.changed {
             print("{if path_present(ctx, path)? then "add" else "remove"} '{text(path)?}'")
         }
     }
@@ -497,8 +494,10 @@ fn move_command(ctx: Context, args: List[str]) -> int ! WorkErrors {
     defer index.abort(mut tx)
     let plans = moves_checked(ctx, tx.value, sources, destination, force, skip)?
     if !dry_run && plans.len > 0 {
-        move_paths(ctx, mut tx.value, plans)?
-        commit_index(ctx, mut tx)?
+        var changes = rename_paths(ctx, mut tx.value, plans)?
+        let edits = index.finish_move_terminal(mut changes, mut tx.value)?
+        settle_young(ctx, mut tx)
+        index.commit_edited_terminal(mut tx, edits)?
     }
     if verbose || dry_run {
         for plan in plans { print("Renaming {text(plan.source)?} to {text(plan.destination)?}") }

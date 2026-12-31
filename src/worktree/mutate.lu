@@ -1145,6 +1145,11 @@ fn unread_hidden(ctx: Context, entry: index.Entry) -> bool ! WorkErrors {
 /// Caller holds index.lock. On a later filesystem error, completed moves remain
 /// visible (as with ordinary multi-path filesystem commands); index is not saved.
 pub fn move_paths(ctx: Context, mut value: index.Index, plans: List[MovePlan]) -> () ! WorkErrors {
+    var changes = rename_paths(ctx, mut value, plans)?
+    index.finish_replacements(mut changes, mut value)?
+}
+
+fn rename_paths(ctx: Context, mut value: index.Index, plans: List[MovePlan]) -> index.Replacements ! WorkErrors {
     // Every plan moves entries the index began with: no destination is another
     // plan's source (plan_moves). They keep their places until the index is
     // rebuilt, once, after the last rename.
@@ -1186,5 +1191,5 @@ pub fn move_paths(ctx: Context, mut value: index.Index, plans: List[MovePlan]) -
             index.put_replacement(mut changes, mut value, kept[0])?
         }
     }
-    index.finish_replacements(mut changes, mut value)?
+    changes
 }
