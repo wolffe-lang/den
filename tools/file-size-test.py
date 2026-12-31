@@ -103,6 +103,8 @@ class Rows:
         def file(repo):
             (repo / '.git/m').write_bytes(text)
         self.same('message-file', ['commit', '-q', '--allow-empty', '-F', '.git/m'], file)
+        # Past the 64 MiB at which a commit just written was read back.
+        self.same('message-70-mb', ['commit', '-q', '--allow-empty', '-F', '-'], data=text * 4 + b'the end\n')
         self.same('message-stdin', ['commit', '-q', '--allow-empty', '-F', '-'], data=text)
         self.same('message-tag', ['tag', '-a', '-F', '.git/m', 'v1'], file)
         self.same('message-merge', ['merge', '-q', '--no-ff', '-F', '.git/m', 'other'],
