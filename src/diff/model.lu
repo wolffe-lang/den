@@ -28,6 +28,8 @@ pub struct Options {
     renames: bool,
     copies: bool,
     threshold: int,
+    /// diff.renameLimit or -l; 0 is no limit.
+    rename_limit: int,
     exit_code: bool,
     quiet: bool,
     text: bool,
@@ -64,6 +66,7 @@ pub fn defaults() -> Options {
         renames: true,
         copies: false,
         threshold: 50,
+        rename_limit: 1000,
         exit_code: false,
         quiet: false,
         text: false,

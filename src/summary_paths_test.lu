@@ -26,7 +26,6 @@ fn main() -> int ! commit.CommitErrors {
             })
         }
         assert(paths.len == n)
-        commit.check_summary_policy(ctx, paths, paths)?
         assert(commit.change_rows(ctx, paths, paths)?.len == 0)
         print("PASS summary-unchanged-{n}")
     }

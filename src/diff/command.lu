@@ -34,6 +34,12 @@ fn threshold(value: str) -> int ! worktree.WorkErrors {
     n * 100 / denominator
 }
 
+fn limit_option(value: str) -> int ! worktree.WorkErrors {
+    worktree.parse_int(value) else |_| {
+        return Failure("error: switch `l' expects an integer value with an optional k/m/g suffix")
+    }
+}
+
 fn submodule_format(value: str) -> str ! worktree.WorkErrors {
     if value == "short" || value == "log" || value == "diff" { return copy value }
     Fatal("bad --submodule argument: {value}")
@@ -52,13 +58,14 @@ fn parse(ctx: worktree.Context, args: List[str]) -> Options ! worktree.WorkError
     } else {
         worktree.config_bool(ctx, "diff.renames", true)?
     }
+    options.rename_limit = worktree.rename_limit(ctx, "diff.renamelimit", 1000)?
     options.name_width = integer(ctx.repo.config["diff.statnamewidth"] else "0", 100000)?
     options.graph_width = integer(ctx.repo.config["diff.statgraphwidth"] else "0", 100000)?
     // 0 (core.abbrev unset or "auto") leaves the length to the packed count,
     // read only when an index line is printed (render).
     options.abbreviate = worktree.abbrev_configured(ctx.repo)?
     options.submodule = submodule_format(ctx.repo.config["diff.submodule"] else "short")?
-    var paths = false, explicit_patch = false
+    var paths = false, explicit_patch = false, limit_next = false
     for arg in args {
         if paths { (mut options.paths).push(arg); continue }
         if arg == "--" { paths = true; continue }
@@ -164,6 +171,13 @@ fn parse(ctx: worktree.Context, args: List[str]) -> Options ! worktree.WorkError
             options.renames = true
             options.copies = true
             options.threshold = threshold(arg[14..])?
+        } else if limit_next {
+            options.rename_limit = limit_option(arg)?
+            limit_next = false
+        } else if arg == "-l" {
+            limit_next = true
+        } else if arg.starts_with("-l") {
+            options.rename_limit = limit_option(arg[2..])?
         } else if arg == "--exit-code" {
             options.exit_code = true
         } else if arg == "--quiet" {
@@ -198,6 +212,7 @@ fn parse(ctx: worktree.Context, args: List[str]) -> Options ! worktree.WorkError
             (mut options.revisions).push(oid.hex(id)?)
         }
     }
+    if limit_next { return Failure("error: switch `l' requires a value") }
     if options.revisions.len > 2 || options.cached && options.revisions.len > 1 { return invalid }
     options
 }
@@ -230,6 +245,7 @@ fn dispatch(args: List[str]) -> int ! worktree.WorkErrors {
     }
     let collected = collect_known(ctx, options)?
     let _ = render_later(reading(ctx, collected), collected, options, fs.stdout().fd)?
+    warn_renames(collected.needed)
     // Every entry stat-clean and nothing hashed leaves autoRefreshIndex
     // nothing to refresh: the step is skipped, taking neither the lock nor a
     // second reading of the index, as Git takes neither (measured).

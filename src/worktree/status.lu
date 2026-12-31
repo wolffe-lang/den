@@ -1,4 +1,5 @@
 use std.fs
+use delta
 use object
 use oid
 use rename
@@ -123,9 +124,26 @@ fn rename_candidate(path: List[byte], mode: int, id: oid.Oid, retained: bool) ->
 }
 
 fn rename_body(ctx: Context, id: oid.Oid) -> List[byte] ! WorkErrors {
-    let stored = object.read_object(ctx.repo, id, 16777216)?
+    let stored = object.read_object(ctx.repo, id, 1000000000)?
     if stored.kind != "blob" { return invalid_tree }
     copy stored.data
+}
+
+// What a search for renames keeps of a body; the body goes with the region.
+fn body_marks(ctx: Context, id: oid.Oid) -> delta.Marks ! WorkErrors {
+    var failed = false
+    let marks = copy region {
+        let data = rename_body(ctx, id) else |_| {
+            failed = true
+            List[byte]()
+        }
+        delta.marks(data)?
+    }
+    if failed {
+        let _ = rename_body(ctx, id)?
+        return io
+    }
+    marks
 }
 
 // The paths given limit the rows before renames are paired, as in Git: a file
@@ -164,34 +182,23 @@ fn renames(snapshot: Snapshot, options: StatusOptions) -> List[StatusRow] ! Work
     }
     var settings = rename.defaults()
     settings.copies = options.copies
-    let exact = rename.exact(before, after, settings)?
-    var source_used = List[bool](), destination_used = List[bool]()
-    for _ in before { (mut source_used).push(false) }
-    for _ in after { (mut destination_used).push(false) }
-    for p in exact { source_used[p.source] = true; destination_used[p.destination] = true }
-    var inexact = false
-    for src in 0..before.len {
-        if before[src].mode & 0o170000 != 0o100000 || source_used[src] && !options.copies {
-            continue
+    settings.limit = rename_limit(
+        snapshot.context,
+        "status.renamelimit",
+        rename_limit(snapshot.context, "diff.renamelimit", 1000)?,
+    )?
+    if before.len == 0 || after.len == 0 { settings.enabled = false }
+    var search = rename.begin(before, after, settings)?
+    while search.wants_before.len + search.wants_after.len > 0 {
+        for i in copy search.wants_before {
+            rename.give_marks(mut search, false, i, body_marks(snapshot.context, before[i].id)?)
         }
-        for dst in 0..after.len {
-            if !destination_used[dst] && after[dst].mode & 0o170000 == 0o100000 { inexact = true }
+        for i in copy search.wants_after {
+            rename.give_marks(mut search, true, i, body_marks(snapshot.context, after[i].id)?)
         }
+        rename.advance(mut search, before, after, settings)?
     }
-    var pairs = copy exact
-    if inexact {
-        for src in 0..before.len {
-            if before[src].mode & 0o170000 == 0o100000 && (!source_used[src] || options.copies) {
-                before[src].data = rename_body(snapshot.context, before[src].id)?
-            }
-        }
-        for dst in 0..after.len {
-            if !destination_used[dst] && after[dst].mode & 0o170000 == 0o100000 {
-                after[dst].data = rename_body(snapshot.context, after[dst].id)?
-            }
-        }
-        pairs = rename.pair(before, after, settings)?
-    }
+    let pairs = search.pairs
     var dropped = List[bool]()
     for _ in rows { (mut dropped).push(false) }
     for p in pairs {

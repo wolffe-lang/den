@@ -29,6 +29,16 @@ fn main() -> int ! rename.RenameErrors {
     options.enabled = false
     assert(rename.pair(old, fresh, options)?.len == 0)
     options = rename.defaults()
+    // Two sources and two destinations with other names are four pairs: a limit of
+    // one leaves them, a limit of two compares them, and names alone still pair.
+    let moved = [candidate("new/y", "a\nb\nX\n")?, candidate("new/b", "a\nb\nX\n")?]
+    options.limit = 1
+    let given_up = rename.begin(old, moved, options)?
+    assert(given_up.needed == 2 && given_up.pairs.len == 0 && given_up.wants_before.len == 0)
+    assert(rename.pair(old, fresh, options)?.len == 2)
+    options.limit = 2
+    assert(rename.pair(old, moved, options)?.len == 2)
+    options = rename.defaults()
     print("vc04 gate: reject a rename at 49 percent")
     let at49 = rename.pair(
         [candidate("old", "s".repeat(48) + "\n" + "b".repeat(50) + "\n")?],

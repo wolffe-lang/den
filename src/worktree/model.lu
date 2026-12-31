@@ -259,6 +259,17 @@ pub fn config_bool(ctx: Context, key: str, fallback: bool) -> bool ! WorkErrors 
     return Unsupported("boolean configuration {key}={value}")
 }
 
+/// A rename limit from the configuration, fallback when the key is absent.
+pub fn rename_limit(ctx: Context, key: str, fallback: int) -> int ! WorkErrors {
+    let value = ctx.repo.config[key] else |_| { return fallback }
+    integer_value(value) else |_| {
+        return Fatal("bad numeric config value '{value}' for '{key}': invalid unit")
+    }
+}
+
+/// integer_value for the commands' own number options.
+pub fn parse_int(text: str) -> int ! {invalid} { integer_value(text)? }
+
 /// GIT_OPTIONAL_LOCKS as Git reads it, a boolean that is true when unset:
 /// false, no, off and the empty value, in any case, are false, as is an
 /// integer that is zero; true, yes, on and a nonzero integer are true. Any

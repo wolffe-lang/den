@@ -122,11 +122,31 @@ fn candidates(files: List[File], retained: bool) -> List[rename.Candidate] {
     out
 }
 
+fn rename_options(options: Options) -> rename.Options {
+    rename.Options {
+        enabled: options.renames,
+        copies: options.copies,
+        threshold: options.threshold,
+        limit: options.rename_limit,
+    }
+}
+
 /// Compare sorted endpoint lists and use the shared pairer for A/D candidates.
 pub fn changes(
     before: List[File],
     after: List[File],
     options: Options,
+) -> List[Change] ! worktree.WorkErrors {
+    changes_paired(before, after, options, List[List[rename.Pair]]())?
+}
+
+// changes with the renames already found (known holds one list; its sources are the
+// deleted paths and then, for copies, the modified ones), for files without bodies.
+fn changes_paired(
+    before: List[File],
+    after: List[File],
+    options: Options,
+    known: List[List[rename.Pair]],
 ) -> List[Change] ! worktree.WorkErrors {
     var out = List[Change](), deleted = List[File](), added = List[File](), modified = List[File]()
     var a = 0, b = 0
@@ -183,14 +203,15 @@ pub fn changes(
         if options.copies {
             for candidate in candidates(modified, true) { (mut sources).push(copy candidate) }
         }
-        let targets = candidates(added, false)
-        pairs = rename.pair(sources, targets, rename.Options {
-            enabled: options.renames,
-            copies: options.copies,
-            threshold: options.threshold,
-        })?
+        pairs = if known.len > 0 {
+            copy known[0]
+        } else {
+            rename.pair(sources, candidates(added, false), rename_options(options))?
+        }
     }
-    var taken_old = List[int](), taken_new = List[int]()
+    var taken_old = List[bool](), taken_new = List[bool]()
+    for _ in deleted { (mut taken_old).push(false) }
+    for _ in added { (mut taken_new).push(false) }
     for pair in pairs {
         let source = copy sources[pair.source]
         let old = File {
@@ -205,18 +226,14 @@ pub fn changes(
             status: if pair.is_copy then "C" else "R",
             percent: pair.percent,
         })
-        if pair.source < deleted.len { (mut taken_old).push(pair.source) }
-        (mut taken_new).push(pair.destination)
+        if pair.source < deleted.len { taken_old[pair.source] = true }
+        taken_new[pair.destination] = true
     }
     for i in 0..deleted.len {
-        var used = false
-        for taken in taken_old { if taken == i { used = true } }
-        if !used { (mut out).push(Change { before: [copy deleted[i]], after: [], status: "D", percent: 0 }) }
+        if !taken_old[i] { (mut out).push(Change { before: [copy deleted[i]], after: [], status: "D", percent: 0 }) }
     }
     for i in 0..added.len {
-        var used = false
-        for taken in taken_new { if taken == i { used = true } }
-        if !used { (mut out).push(Change { before: [], after: [copy added[i]], status: "A", percent: 0 }) }
+        if !taken_new[i] { (mut out).push(Change { before: [], after: [copy added[i]], status: "A", percent: 0 }) }
     }
     // Path order: a stable sort of positions, its keys in a region of their
     // own, then each change moved once into place. An insertion sort that
@@ -292,7 +309,8 @@ struct Pending { file: File, source: int, at: int }
 struct Hashed { entry: index.Entry, state: worktree.FileState }
 
 /// collect's answer with the hashes the worktree side made. later says where each
-/// change's bodies are (later.lu); empty when the changes hold them.
+/// change's bodies are (later.lu); empty when the changes hold them. needed is the
+/// rename limit that a search given up for too many files would have wanted, or 0.
 /// policies are the changes' diff drivers as rendering needs them, resolved
 /// while collect's own index is alive, so rendering neither parses the index
 /// again nor holds it (empty when the display needs no attributes).
@@ -305,6 +323,7 @@ struct Hashed { entry: index.Entry, state: worktree.FileState }
 struct Collected {
     changes: List[Change],
     later: List[Later],
+    needed: int,
     hashed: List[Hashed],
     policies: List[str],
     stat_clean: bool,
@@ -889,6 +908,7 @@ fn collect_known(ctx: worktree.Context, options: Options) -> Collected ! worktre
                 return Collected {
                     changes: List[Change](),
                     later: List[Later](),
+                    needed: 0,
                     hashed: hashed,
                     policies: List[str](),
                     stat_clean: false,
@@ -902,6 +922,7 @@ fn collect_known(ctx: worktree.Context, options: Options) -> Collected ! worktre
                 return Collected {
                     changes: changes,
                     later: List[Later](),
+                    needed: 0,
                     hashed: hashed,
                     policies: policies,
                     stat_clean: false,
@@ -913,6 +934,7 @@ fn collect_known(ctx: worktree.Context, options: Options) -> Collected ! worktre
             return Collected {
                 changes: changes,
                 later: List[Later](),
+                needed: 0,
                 hashed: hashed,
                 policies: policies,
                 stat_clean: false,
@@ -1006,20 +1028,21 @@ fn known_bodies(
     // The worktree side was also checked as it was hashed (pending_worktree).
     endpoint_attributes(ctx, old, value)?
     endpoint_attributes(ctx, new, value)?
-    var failed = false
+    var failed = false, needed = 0
     var result = copy region {
-        bare_changes(ctx, value, old, new, options) else |_| {
+        bare_changes(ctx, value, old, new, options, mut needed) else |_| {
             failed = true
             List[Change]()
         }
     }
-    if failed { result = bare_changes(ctx, value, old, new, options)? }
+    if failed { result = bare_changes(ctx, value, old, new, options, mut needed)? }
     stat_only_names(ctx, options, mut result)?
     let later = places(result, old, new)
     let policies = known_policies(ctx, result, options, value)?
     Collected {
         changes: result,
         later: later,
+        needed: needed,
         hashed: copy hashed,
         policies: policies,
         stat_clean: stat_clean,
@@ -1030,6 +1053,7 @@ fn known_bodies(
 /// collect and render with one index read, for history's per-commit output.
 pub fn collect_render(ctx: worktree.Context, options: Options) -> List[byte] ! worktree.WorkErrors {
     let collected = collect_known(ctx, options)?
+    warn_renames(collected.needed)
     render_later(reading(ctx, collected), collected, options, -1)?
 }
 

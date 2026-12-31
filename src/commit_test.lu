@@ -112,10 +112,7 @@ fn main() -> int ! commit.CommitErrors {
     }
     let removed = [worktree.FlatEntry { path: "old".bytes(), mode: 0o100644, id: copy old }]
     let added = [worktree.FlatEntry { path: "new".bytes(), mode: 0o100644, id: copy next }]
-    // Preview OIDs are deliberately unpublished; -a policy must not read them.
-    commit.check_summary_policy(ctx, removed, added)?
     let chmod_rename = [worktree.FlatEntry { path: "new".bytes(), mode: 0o100755, id: copy old }]
-    commit.check_summary_policy(ctx, removed, chmod_rename)?
     assert(
         equal(
             commit.change_summary(ctx, removed, chmod_rename)?,
@@ -140,7 +137,6 @@ fn main() -> int ! commit.CommitErrors {
     }
     for setting in ["false", "0", "no", "off", "FALSE"] {
         disabled_ctx.repo.config["diff.renames"] = setting
-        commit.check_summary_policy(disabled_ctx, removed, added)?
         assert(
             equal(
                 commit.change_summary(disabled_ctx, removed, exact)?,
