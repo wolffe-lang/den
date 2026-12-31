@@ -181,11 +181,11 @@ fn patch_one(
         add(mut out, " differ\n".bytes())
         return
     }
-    // The script's own budget is named as the stat's bound is: a patch's
-    // line diff stops past 2,000 differing lines, where Git's continues.
+    // Each side was read within an object read's bound, which is the only one a
+    // line diff has.
     let body = change_hunks(change, options) else |e| match e {
         limit => {
-            return Fatal("limit: a file whose line diff passes 2000 differing lines in a patch")
+            return Fatal("limit: a file larger than 1000000000 bytes in a diff")
         },
         invalid => { return invalid },
     }
