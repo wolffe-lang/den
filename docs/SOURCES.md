@@ -253,8 +253,10 @@ examples are black-box measurements, not prose-derived goldens.
   especially CMF/FLG, dictionary flag, Adler-32 and rejection requirements.
   Section 5's checksum security note. No implementation linked there read.
 - RFC 1951, https://www.rfc-editor.org/rfc/rfc1951 : sections 3.1/3.1.1,
-  3.2.1 introduction, 3.2.3–3.2.7: bit packing, block types, stored lengths,
-  literal/length and distance codes, fixed and dynamic trees.
+  3.2.1–3.2.7: bit packing, canonical Huffman code assignment (section 3.2.2,
+  used for the two-level lookup table inflater), block types, stored lengths,
+  literal/length and distance codes, fixed and dynamic trees. No codec
+  implementation source (zlib, miniz, libdeflate, zlib-ng or other) was read.
 - FIPS 180-4 sections 4–6 are the normative provenance of the org-own SHA
   implementation. This lane inherited its standard-answer vectors from
   boreutils' checksum tests; it did not independently read the FIPS PDF.

@@ -358,7 +358,7 @@
   ],
   "zlib/inflate.lu": [
    ["inflate", "eprint(\"WORK loose\")"],
-   ["inflate_resume", "if st.phase == 0 { eprint(\"WORK inflate\") }"],
+   ["inflate_resume_inner", "if st.phase == 0 { eprint(\"WORK inflate\") }"],
    ["adler32", "if src.len >= 4096 { eprint(\"WORK scalar-adler\") }"]
   ]
  },
