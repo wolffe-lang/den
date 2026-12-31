@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Configuration, messages and reflogs of any size
+
+- den stopped at a configuration file of 1 MiB, a commit, tag or merge message of
+  16 MiB, and a reflog of 16 MiB or 100,000 records, and `HEAD@{n}` at 10,000
+  (den#241). None of these bounds is left. Commits and tags are read up to the
+  1,000,000,000 bytes of any other object, but by `log` and `show`, which still stop
+  at a commit of 16 MiB.
+
 ### serving a few new commits no longer walks the whole history
 
 - For every fetch, den listed all that the client has, back to its first commit,
