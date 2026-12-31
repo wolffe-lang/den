@@ -12,6 +12,7 @@ The peer is a fixed protocol-v2 transcript over loopback; no installed service,
 clock threshold, account or external network. Input formats: gitformat-pack(5),
 gitprotocol-v2(5), gitprotocol-http(5). Use --count on Linux with strace and
 Valgrind Callgrind, against an unstripped binary; no inference from wall time.
+--memory works anywhere: a clone's peak may grow with the objects received, by what is kept of each.
 """
 import argparse
 from collections import Counter
@@ -22,6 +23,7 @@ from pathlib import Path
 import re
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import zlib
@@ -176,6 +178,32 @@ def clone(binary, root, payload, names, prefix=(), error=None):
     assert idx[-40:-20] == payload[-20:] and sha1(idx[:-20]).digest() == idx[-20:]
 
 
+# A program's peak starts at that of the process it was started from, so a small
+# one starts it, and starts one that needs nothing to see how much that is.
+PEAK = """import os, sys
+def run(argv):
+    child = os.posix_spawn(argv[0], argv, os.environ)
+    _, status, used = os.wait4(child, 0)
+    return os.waitstatus_to_exitcode(status), used.ru_maxrss * (1 if sys.platform == 'darwin' else 1024)
+_, floor = run(['/bin/sh', '-c', ':'])
+code, peak = run(sys.argv[2:])
+open(sys.argv[1], 'w').write('%d %d' % (peak, floor))
+sys.exit(code)
+"""
+
+
+def peak_growth(binary, out):
+    """Bytes of peak memory for each object more, between two histories."""
+    peaks = []
+    for n in (40000, 80000):
+        entries, names = fixture(n)
+        clone(binary, out/f'peak-{n}', pack(entries), names, [sys.executable, '-I', '-S', '-c', PEAK, out/'peak'])
+        peak, floor = map(int, (out/'peak').read_text().split())
+        assert peak > floor, ('the starter is larger than the clone', n, peak, floor)
+        peaks.append(peak)
+    return (peaks[1] - peaks[0]) // 40000, peaks
+
+
 # One stream enters the inflater once, by whichever of these its reader calls and
 # the compiler leaves standing: a call from one of them to another is not a second.
 INFLATE = re.compile(r'_+Wzlib\.inflate_(resume|into_buf)(_with|_inner)?\$')
@@ -227,6 +255,7 @@ def main():
     ap.add_argument('den', type=Path)
     ap.add_argument('--count', action='store_true', help='Linux strace and Callgrind work gate')
     ap.add_argument('--release', action='store_true', help='the binary is a release build: hold its instructions too')
+    ap.add_argument('--memory', action='store_true', help='hold the peak memory each object adds')
     args = ap.parse_args()
     binary = args.den.resolve(strict=True)
     errors = []
@@ -317,6 +346,12 @@ def main():
                     print('PASS' if ok else 'FAIL', row, f'observed={each} budget=50000 objects={len(entries)}', flush=True)
                     if not ok:
                         errors.append(row)
+        if args.memory:
+            each, peaks = peak_growth(binary, out)
+            ok = each <= 420
+            print('PASS' if ok else 'FAIL', f'received-memory-an-object observed={each} budget=420 peaks={peaks[0]},{peaks[1]}', flush=True)
+            if not ok:
+                errors.append('memory')
     for name in errors:
         if name.startswith('published-'):
             print('FAIL received-' + name, 'published before closure')
