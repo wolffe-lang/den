@@ -70,6 +70,7 @@ pub struct FileState {
     stat: List[int],
     kind: int,
     /// A gitlink's submodule worktree (den#77): 1 modified content, 2 untracked.
+    /// A file add's walk left unread: 4, and 8 where a text rule may apply to it.
     dirt: int,
 }
 

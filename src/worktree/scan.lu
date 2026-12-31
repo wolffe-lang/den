@@ -517,6 +517,9 @@ pub fn stat_matches(entry: index.Entry, record: List[int], mode: int) -> bool {
     true
 }
 
+/// The walk of add. A file whose stat data its entry describes is taken as the
+/// entry's blob; any other is left unread, for add to read when its turn comes
+/// (FileState.dirt), so no body is held and none is read twice.
 fn walk(
     ctx: Context,
     value: index.Index,
@@ -527,8 +530,8 @@ fn walk(
 ) -> Walk ! WorkErrors {
     var found_warnings = List[str]()
     defer keep_warnings(mut warnings, found_warnings)
-    var ignores = ignore.cache()
-    walk_submodules(
+    var ignores = ignore.cache(), work = refresh_work(), observer = observe.disabled()
+    walk_submodules_observed(
         ctx,
         value,
         include_untracked,
@@ -538,8 +541,14 @@ fn walk(
         "",
         skip_ignored,
         false,
+        index_time(ctx),
+        false,
+        false,
+        true,
+        mut work,
         mut ignores,
         mut found_warnings,
+        mut observer,
     )?
 }
 
@@ -629,6 +638,7 @@ fn walk_submodules(
         if status || transition then index_time(ctx) else List[int](),
         false,
         false,
+        false,
         mut work,
         mut ignores,
         mut warnings,
@@ -664,6 +674,7 @@ pub fn walk_submodules_observed(
     written: List[int],
     refresh_only: bool,
     discard_body: bool,
+    leave_unread: bool,
     mut work: RefreshWork,
     mut ignores: ignore.Cache,
     mut warnings: List[str],
@@ -1104,6 +1115,11 @@ pub fn walk_submodules_observed(
                 } else if clean {
                     // A stat-clean entry is its blob, unread whatever its
                     // attributes say, as Git takes it: its id is given above.
+                } else if leave_unread {
+                    if identity_check && kind == 0 {
+                        check_path_identity(ctx, file.path, value, mut identity_caches)?
+                    }
+                    file.dirt = if text_check || identity_check then 12 else 4
                 } else {
                     if identity_check && kind == 0 {
                         check_path_identity(ctx, file.path, value, mut identity_caches)?
@@ -1910,6 +1926,7 @@ fn scan_for_commit_proven(
             written,
             refresh_only,
             discard_body,
+            false,
             mut work,
             mut ignores,
             mut warnings,
@@ -2382,6 +2399,7 @@ fn status_walked(
         false,
         false,
         index_time(ctx),
+        false,
         false,
         false,
         mut work,

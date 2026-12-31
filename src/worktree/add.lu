@@ -65,13 +65,7 @@ fn entry_for(
     options: AddOptions,
 ) -> index.Entry ! WorkErrors {
     if prior.len > 1 { return unmerged }
-    var mode = file.mode
-    if options.chmod >= 0 {
-        if mode != 0o100644 && mode != 0o100755 {
-            return Unsupported("--chmod on a non-regular entry")
-        }
-        mode = if options.chmod == 1 then 0o100755 else 0o100644
-    }
+    let mode = chosen_mode(file.mode, options)?
     let flags = if prior.len == 1 then prior[0].flags else 0
     var extended = if prior.len == 1 then prior[0].extended & 0x4000 else 0
     if options.intent { extended = extended | 0x2000 }
@@ -95,7 +89,117 @@ fn entry_for(
     entry
 }
 
-// Borrow the walk's bytes for a normal write. Intent records the empty blob,
+// The mode an entry gets: the file's own, or the one --chmod asks for.
+fn chosen_mode(mode: int, options: AddOptions) -> int ! WorkErrors {
+    if options.chmod < 0 { return mode }
+    if mode != 0o100644 && mode != 0o100755 {
+        return Unsupported("--chmod on a non-regular entry")
+    }
+    if options.chmod == 1 then 0o100755 else 0o100644
+}
+
+// A file the walk left unread, read now: its bytes into data, its id and stat in
+// the answer. An intent to add reads nothing. The caller's region ends with the
+// file, and a message made in it would end too: one leaves through raised (1
+// Unsupported, 2 Pathspec, 4 Failure, 5 a file that cannot be read, 6 Fatal) and message.
+fn staged_file(
+    ctx: Context,
+    seen: FileState,
+    prior: List[index.Entry],
+    intent: bool,
+    mut data: List[byte],
+    mut raised: int,
+    mut message: str,
+) -> FileState ! WorkErrors {
+    if intent { return copy seen }
+    let file = read_into(ctx, seen.path, prior, mut data) else |e| match e {
+        denied => {
+            raised = 5
+            message = copy "Permission denied"
+            return copy seen
+        },
+        not_found => {
+            raised = 5
+            message = copy "No such file or directory"
+            return copy seen
+        },
+        Unsupported(text) => {
+            raised = 1
+            message = copy text
+            return copy seen
+        },
+        Pathspec(text) => {
+            raised = 2
+            message = copy text
+            return copy seen
+        },
+        Failure(text) => {
+            raised = 4
+            message = copy text
+            return copy seen
+        },
+        Fatal(text) => {
+            raised = 6
+            message = copy text
+            return copy seen
+        },
+        invalid_index => { return invalid_index },
+        unmerged => { return unmerged },
+        invalid_tree => { return invalid_tree },
+        duplicate_name => { return duplicate_name },
+        invalid => { return invalid },
+        invalid_oid => { return invalid_oid },
+        unsupported_format => { return unsupported_format },
+        bad_header => { return bad_header },
+        bad_size => { return bad_size },
+        bad_oid => { return bad_oid },
+        truncated => { return truncated },
+        dictionary => { return dictionary },
+        checksum => { return checksum },
+        limit => { return limit },
+        trailing => { return trailing },
+        unsupported_level => { return unsupported_level },
+        io => { return io },
+        exists => { return exists },
+        unsupported => { return unsupported },
+        ambiguous => { return ambiguous },
+        cross_device => { return cross_device },
+        invalid_header => { return invalid_header },
+        utf8 => { return utf8 },
+    }
+    // A text rule may apply, and den converts nothing: a body with CR-LF is refused by name.
+    if seen.dirt & 8 != 0 && (file.mode == 0o100644 || file.mode == 0o100755) {
+        check_text_content(ctx, file.path, data) else |e| match e {
+            Unsupported(text) => {
+                raised = 1
+                message = copy text
+                return copy seen
+            },
+            Fatal(text) => {
+                raised = 6
+                message = copy text
+                return copy seen
+            },
+            Failure(text) => {
+                raised = 4
+                message = copy text
+                return copy seen
+            },
+            _ => { return invalid },
+        }
+    }
+    file
+}
+
+/// Print what add did, or would do, to each path of changed, as Git's --verbose
+/// and --dry-run do.
+pub fn print_changed(ctx: Context, changed: List[List[byte]]) -> () ! WorkErrors {
+    for path in changed {
+        print("{if path_present(ctx, path)? then "add" else "remove"} '{text(path)?}'")
+    }
+}
+
+// Borrow the file's bytes for a normal write. Intent records the empty blob,
 // a placeholder no tree is built from (object.write_placeholder). A blob this
 // command has secured already, or one a file's own entry names (staged again
 // with the same bytes), writes through object.write_named.
@@ -147,18 +251,6 @@ fn keep_warnings(mut into: List[str], found: List[str]) {
         for previous in into { if previous == warning { seen = true; break } }
         if !seen { (mut into).push(copy warning) }
     }
-}
-
-// A tracked regular file or symlink whose lstat equals its stage-zero entry
-// and is not racily clean (scan's stat_clean): Git's add leaves it alone.
-// add's racy test is coarser than status's: the pinned Git stages an entry
-// again when its mtime falls in the index file's own second or later, even
-// a fraction of a second before the index was written.
-fn unchanged(entry: index.Entry, file: FileState, written: List[int]) -> bool {
-    if index.stage(entry) != 0 || entry.stat.len != 10 || entry.stat[6] == 0o160000 { return false }
-    if file.kind != 0 && file.kind != 3 { return false }
-    if written[0] < 0 || entry.stat[2] >= written[0] { return false }
-    stat_clean(entry, file.stat, file.mode, written)
 }
 
 /// Write the index of a command that changed it: index.commit, after a look at
@@ -379,8 +471,7 @@ fn stage_placed(
         }
         return Failure(message)
     }
-    // The walk now releases each read's scratch itself. Keep the owned
-    // result instead of copying every body out of another region.
+    // The walk reads no body: each is read, hashed and written in its own turn below.
     var walked = walk(ctx, current, !options.update, paths, !options.force, mut warnings)?
     supported_attributes(ctx, walked.files)?
     var comparisons = 0
@@ -486,10 +577,9 @@ fn stage_placed(
     // den#91: each path's object is written in its own region, so its deflate
     // tables, framing and copies die with it, and the index is changed once,
     // after the loop (index.stage_all), never copied whole per path.
-    var error_payload = "", raised = 0
+    var error_payload = "", raised = 0, refused = List[byte]()
     var staged = List[index.Entry]()
     var removed = List[List[byte]]()
-    let written = index_time(ctx)
     var writes = begin_object_writes(observer)
     defer observe.clear(mut observer)
     // Blobs this command has written or secured: another file with the same
@@ -504,77 +594,87 @@ fn stage_placed(
             (mut changed).push(copy path)
             continue
         }
-        let key = oid.hex(walked.files[disk].id) else |_| { return invalid_oid }
         if options.intent && at >= 0 { continue }
-        var staging = true, wrote_object = false
+        let gitlink = walked.files[disk].mode == 0o160000
+        // The walk took a tracked file whose stat data its entry describes as the
+        // entry's blob. Git leaves such an entry alone: not staged again, so its
+        // cache-tree ancestors stay valid. A stat-dirty one is staged again even
+        // with the same contents, and invalidates them (den#91 rows).
+        let clean = !gitlink && walked.files[disk].dirt & 4 == 0
+        if clean && options.chmod < 0 { continue }
+        var staging = true, key = ""
         region one {
-            // Git leaves a stat-clean entry alone: not staged again, so its
-            // cache-tree ancestors stay valid. A stat-dirty one is staged again
-            // even with the same contents, and invalidates them (den#91 rows).
-            if at >= 0 &&
-                options.chmod < 0 &&
-                unchanged(current.entries[at], walked.files[disk], written) {
-                staging = false
-            } else {
-                var prior = List[index.Entry]()
-                if at >= 0 && index.stage(current.entries[at]) == 0 {
-                    (mut prior).push(copy current.entries[at])
-                }
-                if walked.files[disk].mode == 0o160000 {
-                    // A gitlink stages its submodule's HEAD and writes no object; an
-                    // unchanged one keeps its entry, stat and all (submodule work rows).
-                    if prior.len == 1 &&
-                        prior[0].stat[6] == 0o160000 &&
-                        oid.equal(prior[0].id, walked.files[disk].id) {
-                        staging = false
-                    } else {
-                        let entry = entry_for(walked.files[disk], prior, options)?
-                        if !options.dry_run { (mut staged).push(copy entry) }
-                    }
+            var prior = List[index.Entry]()
+            if at >= 0 && index.stage(current.entries[at]) == 0 {
+                (mut prior).push(copy current.entries[at])
+            }
+            if gitlink {
+                // A gitlink stages its submodule's HEAD and writes no object; an
+                // unchanged one keeps its entry, stat and all (submodule work rows).
+                if prior.len == 1 &&
+                    prior[0].stat[6] == 0o160000 &&
+                    oid.equal(prior[0].id, walked.files[disk].id) {
+                    staging = false
                 } else {
                     let entry = entry_for(walked.files[disk], prior, options)?
-                    let named = prior.len == 1 && oid.equal(prior[0].id, walked.files[disk].id) ||
-                        (secured[key] else false)
-                    if !options.dry_run {
-                        let _ = write_blob(
-                            ctx,
-                            walked.files[disk].data,
-                            options.intent,
-                            named,
-                        ) else |e| match e {
-                            invalid => { return invalid },
-                            invalid_oid => { return invalid_oid },
-                            unsupported_format => { return unsupported_format },
-                            bad_header => { return bad_header },
-                            bad_size => { return bad_size },
-                            bad_oid => { return bad_oid },
-                            truncated => { return truncated },
-                            dictionary => { return dictionary },
-                            checksum => { return checksum },
-                            limit => { return limit },
-                            trailing => { return trailing },
-                            unsupported_level => { return unsupported_level },
-                            // Discovery already succeeded. A missing path here
-                            // belongs to the object store, not the worktree root.
-                            not_found | io => { raised = 3; break },
-                            denied => { return denied },
-                            exists => { return exists },
-                            unsupported => { return unsupported },
-                            Unsupported(message) => {
-                                error_payload = copy message
-                                raised = 1
-                                break
-                            },
-                            ambiguous => { return ambiguous },
-                            cross_device => { return cross_device },
-                        }
-                        wrote_object = true
-                        (mut staged).push(copy entry)
+                    if !options.dry_run { (mut staged).push(copy entry) }
+                }
+            } else if clean {
+                // Only --chmod brings an unchanged file here: its mode changes, its blob does not.
+                var entry = copy current.entries[at]
+                entry.stat[6] = chosen_mode(entry.stat[6], options)?
+                entry.extended = entry.extended & 0x4000
+                if !options.dry_run { (mut staged).push(copy entry) }
+            } else {
+                var data = List[byte]()
+                let file = staged_file(
+                    ctx,
+                    walked.files[disk],
+                    prior,
+                    options.intent,
+                    mut data,
+                    mut raised,
+                    mut error_payload,
+                )?
+                if raised != 0 { refused = copy path; break }
+                let entry = entry_for(file, prior, options)?
+                if !options.dry_run {
+                    let name = oid.hex(file.id) else |_| { return invalid_oid }
+                    let named = prior.len == 1 && oid.equal(prior[0].id, file.id) ||
+                        (secured[name] else false)
+                    let _ = write_blob(ctx, data, options.intent, named) else |e| match e {
+                        invalid => { return invalid },
+                        invalid_oid => { return invalid_oid },
+                        unsupported_format => { return unsupported_format },
+                        bad_header => { return bad_header },
+                        bad_size => { return bad_size },
+                        bad_oid => { return bad_oid },
+                        truncated => { return truncated },
+                        dictionary => { return dictionary },
+                        checksum => { return checksum },
+                        limit => { return limit },
+                        trailing => { return trailing },
+                        unsupported_level => { return unsupported_level },
+                        // The file was read already. A missing path here
+                        // belongs to the object store, not the worktree root.
+                        not_found | io => { raised = 3; break },
+                        denied => { return denied },
+                        exists => { return exists },
+                        unsupported => { return unsupported },
+                        Unsupported(message) => {
+                            error_payload = copy message
+                            raised = 1
+                            break
+                        },
+                        ambiguous => { return ambiguous },
+                        cross_device => { return cross_device },
                     }
+                    key = copy name
+                    (mut staged).push(copy entry)
                 }
             }
         }
-        if wrote_object {
+        if key != "" {
             count_object_write(mut observer, mut writes)
             if !options.intent { secured[key] = true }
         }
@@ -583,6 +683,22 @@ fn stage_placed(
     observe.clear(mut observer)
     if raised == 3 { return Fatal("unable to write loose object") }
     if raised == 1 { return Unsupported(error_payload) }
+    if raised == 2 { return Pathspec(error_payload) }
+    if raised == 4 { return Failure(error_payload) }
+    if raised == 6 { return Fatal(error_payload) }
+    if raised == 5 {
+        // As Git: what came before this file stays in the store, and nothing in the index.
+        if options.verbose || options.dry_run { print_changed(ctx, changed)? }
+        (mut warnings).push("error: open(\"{text(refused)?}\"): {error_payload}")
+        (mut warnings).push("error: unable to index file '{text(refused)?}'")
+        return Fatal(
+            if index_at(current.entries, refused) >= 0 {
+                "updating files failed"
+            } else {
+                "adding files failed"
+            },
+        )
+    }
     // What a new path takes the place of leaves the index with it.
     var taken = List[List[byte]]()
     for entry in staged {
