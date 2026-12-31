@@ -1762,6 +1762,9 @@ is read whole and put in order first. `src/refs/stream.lu` enumerates and
 `src/refs/rewrite.lu` writes the file again without a name; both check every
 record, as `fsck` does, and refuse a damaged file. A transaction compares its own
 names with the rest, and writes packed-refs in pieces.
+A deletion asks first whether packed-refs has the name, and then writes the new file
+while it reads the old one, a window at a time. Only a file out of order, or with
+capitals in its ids, is held whole.
 
 `update(repo, name, expected, after, identity, message, force_log)` is a direct
 ref CAS: empty `expected` requires absence, empty `after` deletes. The caller

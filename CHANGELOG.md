@@ -23,6 +23,8 @@
 - One name is now found in a sorted packed-refs by reading a few windows of it, not
   the whole file. Damage elsewhere in the file is then not noticed, as in Git;
   listing refs, deleting one and `den fsck` still refuse the file.
+- Deleting a packed ref holds a few windows of packed-refs, not the file. Deleting a
+  ref that is only loose leaves packed-refs unread but for the lookup, as Git does.
 - `log --decorate` on a commit with 5,000 tags no longer takes 434 MiB.
 
 ### serving a few new commits no longer walks the whole history
