@@ -57,7 +57,7 @@ fn peel_checkout_commit(repo: repository.Repo, id: oid.Oid) -> oid.Oid ! WorkErr
     for _ in 0..64 {
         for previous in seen { if oid.equal(previous, current) { return invalid_header } }
         (mut seen).push(copy current)
-        let stored = object.read_object(repo, current, 16777216)?
+        let stored = object.read_object(repo, current, 1000000000)?
         if expected_kind != "" && stored.kind != expected_kind { return invalid_header }
         if stored.kind == "commit" { return current }
         if stored.kind != "tag" { return invalid_header }

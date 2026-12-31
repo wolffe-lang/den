@@ -609,7 +609,7 @@ fn dispatch(args: List[str]) -> int ! Errors {
         "write-tree" => {
             if args.len != 1 { return Unsupported("write-tree options") }
             let repo = repository.discover(".")?
-            var tx = index.begin(repo, 16777216, 0)?
+            var tx = index.begin(repo, 1000000000, 0)?
             defer index.abort(mut tx)
             var work = object.PresenceWork { checks: 0, loose: 0, reads: 0, reserved: 0 }
             let written = index.write_tree_held(repo, mut tx, mut work)?

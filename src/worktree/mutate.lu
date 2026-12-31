@@ -290,7 +290,9 @@ fn drop_gitmodules_sections(
     let file = "{ctx.root}/.gitmodules"
     if !fs.is_file(file) { return }
     let parsed = modules(ctx)?
-    let raw = str_from_utf8(repository.read_bytes(file, 1048576)?) else |_| { return invalid }
+    let raw = str_from_utf8(repository.read_bytes(file, repository.whole_file())?) else |_| {
+        return invalid
+    }
     var names = List[str]()
     for path in paths {
         let at = gitmodules.by_path(parsed, path)

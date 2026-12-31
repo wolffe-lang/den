@@ -185,7 +185,7 @@ fn ambiguity(repo: repository.Repo, prefix: str, mut warnings: List[str]) -> () 
                 }
                 if field.key == "tag" { title = str_from_utf8(field.value)? }
             }
-            if stored.kind == "commit" { title = str_from_utf8(object.subject(parsed.message)?)? }
+            if stored.kind == "commit" { title = str_from_utf8(object.subject(parsed.message))? }
             suffix = " {date} - {title}"
             rank = if stored.kind == "commit" then 0 else 1
         } else if stored.kind == "tree" {
@@ -260,10 +260,11 @@ fn base(
 
 fn previous(repo: repository.Repo, selector: str) -> str ! RevisionErrors {
     let wanted = selector[1..].to_int() else { return invalid }
-    if wanted <= 0 || wanted > 10000 { return invalid }
-    let data = str_from_utf8(repository.read_bytes("{repo.gitdir}/logs/HEAD", 16777216)?)?
+    if wanted <= 0 { return invalid }
+    let data = str_from_utf8(
+        repository.read_bytes("{repo.gitdir}/logs/HEAD", repository.whole_file())?,
+    )?
     let lines = data.split("\n")
-    if lines.len > 100001 { return limit }
     var count = 0
     for i in 0..lines.len {
         let line = lines[lines.len - i - 1]
@@ -305,13 +306,14 @@ fn reflog(
     let name = if value.base == "" then provenance(repo)?.reference else value.base
     let reference = atom_ref(repo, name, mut warnings)?
     let logname = if value.base == "HEAD" then "HEAD" else reference.reference
-    let data = str_from_utf8(repository.read_bytes("{repo.gitdir}/logs/{logname}", 16777216)?)?
+    let data = str_from_utf8(
+        repository.read_bytes("{repo.gitdir}/logs/{logname}", repository.whole_file())?,
+    )?
     let lines = data.split("\n")
-    if lines.len > 100001 { return limit }
     var records = List[str]()
     for line in lines { if line != "" { (mut records).push(line) } }
     let count = selector.to_int() else { return invalid }
-    if count < 0 || count > 10000 { return invalid }
+    if count < 0 { return invalid }
     if count >= records.len { return Fatal("log for '{name}' only has {records.len} entries") }
     let line = records[records.len - count - 1]
     if line.len < 82 || line.bytes()[40] != 32 as byte || line.bytes()[81] != 32 as byte {
@@ -352,7 +354,7 @@ fn upstream_of(repo: repository.Repo, name: str) -> Resolved ! RevisionErrors {
 }
 
 fn charged(repo: repository.Repo, id: oid.Oid, mut used: int) -> object.Object ! RevisionErrors {
-    let stored = object.read_object(repo, id, 16777216)?
+    let stored = object.read_object(repo, id, 1000000000)?
     used += stored.data.len
     if used > 134217728 { return Unsupported("revision object payload limit") }
     stored

@@ -123,7 +123,7 @@ fn rename_candidate(path: List[byte], mode: int, id: oid.Oid, retained: bool) ->
 }
 
 fn rename_body(ctx: Context, id: oid.Oid) -> List[byte] ! WorkErrors {
-    let stored = object.read_object(ctx.repo, id, 16777216)?
+    let stored = object.read_object(ctx.repo, id, 1000000000)?
     if stored.kind != "blob" { return invalid_tree }
     copy stored.data
 }

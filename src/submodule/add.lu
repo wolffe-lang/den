@@ -158,7 +158,7 @@ fn add_checkout(sub: worktree.Context, branch: str, shown: str) -> int ! worktre
         return 128
     }
     let tree = worktree.flatten_tree(sub.repo, target[0])?
-    var tx = index.begin(sub.repo, 16777216, worktree.index_version(sub)?)?
+    var tx = index.begin(sub.repo, 1000000000, worktree.index_version(sub)?)?
     defer index.abort(mut tx)
     worktree.transition(sub, mut tx.value, tree, "hard")?
     worktree.commit_index(sub, mut tx)?
@@ -184,7 +184,7 @@ fn add_modules_text(file: str) -> str ! worktree.WorkErrors {
         _ => { return io },
     }
     if info.kind != 0 { return Unsupported("submodule add with nonregular .gitmodules") }
-    str_from_utf8(repository.read_bytes(file, 1048576)?) else |_| { return invalid }
+    str_from_utf8(repository.read_bytes(file, repository.whole_file())?) else |_| { return invalid }
 }
 
 fn add_unlocked(path: str) -> () ! worktree.WorkErrors {
@@ -321,14 +321,14 @@ fn add(ctx: worktree.Context, args: List[str], quiet: bool) -> int ! worktree.Wo
     let recorded = worktree.head(sub)?
     let target = copy recorded.commits[0]
     repository.publish_config(ctx.repo, config_before, config_after)?
-    var tx = index.begin(ctx.repo, 16777216, worktree.index_version(ctx)?)?
+    var tx = index.begin(ctx.repo, 1000000000, worktree.index_version(ctx)?)?
     defer index.abort(mut tx)
     let entry = index.entry_from_directory(fs_lstat(full)?, path.bytes(), target, 0, 0)?
     tx.value = worktree.stage_entry(tx.value, entry)?
     worktree.commit_index(ctx, mut tx)?
     repository.publish_config_path(file, before, after)?
     let root_ctx = worktree.discover(ctx.root)?
-    var metadata = index.begin(ctx.repo, 16777216, worktree.index_version(ctx)?)?
+    var metadata = index.begin(ctx.repo, 1000000000, worktree.index_version(ctx)?)?
     defer index.abort(mut metadata)
     var stage = worktree.add_options()
     stage.force = true

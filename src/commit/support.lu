@@ -14,7 +14,7 @@ fn output(bytes: List[byte]) -> () ! CommitErrors {
 
 fn message_input(path: str) -> List[byte] ! CommitErrors {
     if path != "-" {
-        return repository.read_bytes(path, 16777216) else |e| match e {
+        return repository.read_bytes(path, repository.whole_file()) else |e| match e {
             not_found => {
                 return Fatal("could not read log file '{path}': No such file or directory")
             },
@@ -24,33 +24,20 @@ fn message_input(path: str) -> List[byte] ! CommitErrors {
             exists => { return exists },
             unsupported => { return unsupported },
             limit => { return limit },
-            Unsupported(reason) => {
-                // A commit message keeps its 16 MiB bound, named with its
-                // file (den#145).
-                if reason.starts_with("limit: ") {
-                    return Fatal("limit: the message file '{path}' is larger than 16777216 bytes")
-                }
-                return Unsupported(reason)
-            },
+            Unsupported(reason) => { return Unsupported(reason) },
         }
     }
     var file = fs.stdin()
-    var out = List[byte](), exceeded = false
+    var out = List[byte]()
     loop {
         region chunk {
             let data = fs.read_chunk(mut file, 65536) else |e| match e {
                 eof => { break },
                 io => { return io },
             }
-            if data.len > 16777216 - out.len {
-                exceeded = true
-                break
-            }
             add_bytes(mut out, data)
         }
     }
-    // Named outside the region the read ran in.
-    if exceeded { return Fatal("limit: a message on standard input larger than 16777216 bytes") }
     out
 }
 
@@ -77,7 +64,7 @@ fn owned_flat(entries: List[worktree.FlatEntry]) -> List[worktree.FlatEntry] {
 }
 
 fn read_commit(repo: repository.Repo, id: oid.Oid) -> object.Headers ! CommitErrors {
-    let stored = object.read_object(repo, id, 16777216)?
+    let stored = object.read_object(repo, id, 1000000000)?
     if stored.kind != "commit" { return invalid_header }
     // Materialize nested borrowed views before handing them to owned builders.
     let bytes = owned(stored.data)
@@ -353,14 +340,13 @@ pub fn repaired_message(data: List[byte]) -> List[byte] {
 /// ASCII whitespace on each line, preserve its leading/internal bytes, and
 /// join adjacent nonblank lines with one SP. No decoding or repair occurs.
 pub fn subject(message: List[byte]) -> List[byte] ! CommitErrors {
-    object.subject(message)?
+    object.subject(message)
 }
 
 /// Normalize only the first physical line for a reflog, trimming/collapsing
 /// ASCII whitespace. A leading LF produces an empty subject, not line two.
 /// The command supplies its cleaned message before any UTF-8 repair.
 pub fn reflog_subject(message: List[byte]) -> List[byte] ! CommitErrors {
-    if message.len > 16777216 { return limit }
     var out = List[byte]()
     var space = false
     for b in message {

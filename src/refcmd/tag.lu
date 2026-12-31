@@ -116,7 +116,7 @@ fn tag(args: List[str]) -> int ! commit.CommitErrors {
         Unsupported(feature) => { return Unsupported(feature) },
         _ => { return Fatal("Failed to resolve '{target}' as a valid ref.") },
     }
-    let obj = object.read_object(ctx.repo, id, 16777216)?
+    let obj = object.read_object(ctx.repo, id, 1000000000)?
     let short = abbrev(ctx.repo, id)?
     var description = "{obj.kind} object"
     if obj.kind == "tag" { description = "other tag object" }
@@ -139,7 +139,7 @@ fn tag(args: List[str]) -> int ! commit.CommitErrors {
         if file == "-" { return Unsupported("tag stdin message") }
         var input = List[byte]()
         if file != "" {
-            input = repository.read_bytes(file, 16777216)?
+            input = repository.read_bytes(file, repository.whole_file())?
         } else {
             for i in 0..messages.len {
                 if i > 0 { (mut input).push(10 as byte); (mut input).push(10 as byte) }
