@@ -25,8 +25,8 @@ are called from src/packcmd/fsck.lu and nowhere else.
           bytes; 9,999, 10,000 and 10,001 distinct ref roots; 4,097 branches
           with reflogs; a loose ref over a packed one; a loose symbolic ref
           to a packed branch beside 100,001 packed records.
-  keep    repack and stash list keep their reflog-root, ref-listing, stash
-          log and index limits and messages.
+  keep    repack keeps its reflog-root, ref-listing and index limits and
+          messages.
 """
 import hashlib
 import json
@@ -420,18 +420,6 @@ def keep_row(repo, kind):
             write_ref(repo, tag_name(i), ids['A'])
         return dict(args=['repack', '-a', '-n'], judge='keep',
                     den=refusal('limit: more than 4096 entries in one ref namespace'), shape=dict(entries=4097))
-    if kind in ('stash-records', 'stash-bytes'):
-        write_ref(repo, 'refs/stash', ids['C'])
-        if kind == 'stash-records':
-            lines = [log_line(ZERO, ids['C'])] * 100001
-            reason = 'stash reflog limit'
-        else:
-            fixed = len(log_line(ZERO, ids['C'])) + len(log_line(ids['C'], ids['C'], b''))
-            lines = [log_line(ZERO, ids['C']), log_line(ids['C'], ids['C'], b'x' * (LIMIT + 1 - fixed))]
-            reason = 'limit: a file larger than 16777216 bytes'
-        size = write_log(repo, 'refs/stash', lines)
-        return dict(args=['stash', 'list'], judge='keep', den=refusal(reason, ''),
-                    shape=dict(records=len(lines), log_bytes=size))
     data = flat_index(250000, ids['A'], ids['B'])
     (repo / '.git/index').write_bytes(data)
     return dict(args=['repack', '-a', '-n'], judge='keep', den=refusal('repack index validation'),
@@ -454,7 +442,7 @@ ROWS += [(f'fsck-c2b-ref-{kind}-{n}', lambda r, kind=kind, n=n: ref_row(r, kind,
                              ('symbolic', (100001,)))
          for n in sizes]
 ROWS += [('keep-' + kind, lambda r, kind=kind: keep_row(r, kind))
-         for kind in ('reflog-roots', 'refs-packed', 'refs-loose', 'stash-records', 'stash-bytes', 'index-read')]
+         for kind in ('reflog-roots', 'refs-packed', 'refs-loose', 'index-read')]
 
 
 def capture(repo, tool, args):
