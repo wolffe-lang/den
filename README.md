@@ -1223,10 +1223,9 @@ which a failed clone empties again and keeps; anything else at that path refuses
 with Git's diagnostic. A clone of an empty repository prints Git's warning.
 Clone's operand errors (none, or more than two) are named refusals. Normal
 checkout uses the existing verified worktree/index transaction; bare clone
-preserves the selected HEAD and branch/tag refs. Fetch by URL accepts one fully
-qualified source/destination refspec, with `+` or `--force` for deliberate
-rewrites. Fetch of a configured remote takes explicit refspecs as git-fetch(1)
-does: full or short sources, one-star globs, negative refspecs, `tag NAME`, a
+preserves the selected HEAD and branch/tag refs. Fetch takes a URL or a
+configured remote, and then refspecs as git-fetch(1) does (none from a URL is its
+`HEAD`): full or short sources, one-star globs, negative refspecs, `tag NAME`, a
 short destination under `refs/heads/`, none at all (FETCH_HEAD only), Git's
 fast-forward and tag-clobber rejections, the opportunistic remote-tracking
 update and followed tags; `--prune` with explicit refspecs is a named refusal.
