@@ -16,6 +16,7 @@ for tier in native release; do
         "$WOLF" build $flag --deny-warnings "probes/$client-client/main.lu" -o "target/$tier/$client-client"
     done
     tools/env python3 -I tools/rename-pairing-test.py --tier "$tier" --consumers
+    tools/env python3 -I tools/rename-limit-test.py --tier "$tier"
 done
 "$WOLF" conform-run src/rename_test.lu --checked --json > target/rename-checked.json
 cat target/rename-checked.json
