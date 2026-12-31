@@ -44,6 +44,21 @@
    ["read_into", "if (env_get(\"DEN_TEST_LEGACY_PRIOR\") else \"\") != \"\" { eprint(\"INDEX-COPY prior-accepted\") }"]
   ]
  },
+ "add-work-test.py mark": {
+  "object/raw.lu": [
+   ["identify", "eprint(\"ADD-WORK hash\")"]
+  ],
+  "repository/repository.lu": [
+   ["open", "eprint(\"ADD-WORK open\")"]
+  ],
+  "worktree/scan.lu": [
+   ["read_into", "eprint(\"ADD-WORK read\")"],
+   ["hash_file", "eprint(\"ADD-WORK read\")"]
+  ],
+  "zlib/deflate.lu": [
+   ["tables", "eprint(\"ADD-WORK tables\")"]
+  ]
+ },
  "fsck-index-changed.py mark": {
   "index/stream.lu": [
    ["fsck_index", "if got == 0 && (env_get(\"DEN_TEST_INDEX_GROW\") else \"\") == \"yes\" {"],

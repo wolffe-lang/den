@@ -7,6 +7,8 @@ cd "$DEN_ROOT"
 python3 -I tools/status-fault-samples-test.py
 mkdir -p target
 tools/env python3 -I tools/add-encoding-test.py --wolf "$WOLF"
+# What add reads, hashes and holds for one more file, beside the pinned Git; and what it leaves when a file is refused.
+tools/env python3 -I tools/add-work-test.py --wolf "$WOLF"
 tools/env python3 -I tools/status-phase-retention-test.py --wolf "$WOLF"
 for tier in native release; do
     flag=
