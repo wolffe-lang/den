@@ -10,6 +10,8 @@
 - `fetch REMOTE` and `fetch` follow refspecs other than the branch wildcard, and
   fetch `HEAD` from a remote that has none.
 - `merge FETCH_HEAD` merges what was fetched, with Git's message.
+- `pull URL [BRANCH]` fetches that way and merges or rebases onto what was
+  fetched, under the same fast-forward and rebase settings as any pull.
 
 ### serving a few new commits no longer walks the whole history
 
