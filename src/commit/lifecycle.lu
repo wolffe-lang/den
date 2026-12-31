@@ -207,13 +207,14 @@ fn prepare_commit_index(
         }
         for pos in racy { tx.value.entries[pos].stat[9] = 0 }
     }
-    if fail == "index-write" {
-        index.prepare_injected(mut tx, "write")?
+    let step = if fail == "index-write" {
+        "write"
     } else if fail == "index-sync" {
-        index.prepare_injected(mut tx, "sync")?
+        "sync"
     } else {
-        index.prepare(mut tx)?
+        ""
     }
+    index.prepare_terminal(mut tx, step)?
     // Ordinary commit publishes before message/committability checks. -a holds
     // its prepared lock and preserves the original index on message/ref errors.
     if install_now { index.install(mut tx)? }

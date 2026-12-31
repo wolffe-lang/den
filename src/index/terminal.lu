@@ -178,3 +178,20 @@ pub fn commit_edited_terminal(mut tx: Transaction, plan: TerminalEdits) -> () ! 
     tx.fd = -1
     install(mut tx)?
 }
+
+/// prepare for a command that asks for no receipt (held_after) of what it writes:
+/// the same bytes, given to index.lock a window at a time from the value itself.
+/// fail names a step a test makes fail, as in prepare_injected.
+pub fn prepare_terminal(mut tx: Transaction, fail: str) -> () ! IndexErrors {
+    if !tx.active || tx.fd < 0 { return invalid }
+    var ready = false
+    defer { if !ready { abort(mut tx) } }
+    check(tx.value)?
+    if fail == "write" { return io }
+    terminal_encode(tx.fd, tx.value, TerminalEdits { edits: [], entries: [] }, tx.young)?
+    if fail == "sync" { return io }
+    fsync.descriptor(tx.fd, "ordered")?
+    fs_close(tx.fd)?
+    tx.fd = -1
+    ready = true
+}

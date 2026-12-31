@@ -1991,7 +1991,12 @@ fn scan_for_commit_proven(
     Snapshot {
         context: copy ctx,
         head: current_head,
-        index: copy value,
+        // A refresh gives its caller, which holds the index, the changed files alone.
+        index: if refresh_only {
+            index.Index { version: 2, entries: [], extensions: [] }
+        } else {
+            copy value
+        },
         head_entries: entries,
         assumed: false,
         files: walked.files,

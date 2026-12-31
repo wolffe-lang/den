@@ -390,11 +390,17 @@ fn dispatch(
             } else {
                 baseline = owned_flat(snapshot.head_entries)
             }
-            preview = flat_index(tx.value)?
+            // A quiet commit describes no change: it only asks for a merged index.
+            if value.quiet { check_merged(tx.value)? } else { preview = flat_index(tx.value)? }
         }
         if !value.quiet && parents.len < 2 { check_summary_policy(ctx, baseline, preview)? }
     }
     refreshed_files += snapshot.files.len
+    // The index as it was read is needed again only beside a file that changed
+    // unseen, and to say that there is nothing to commit.
+    if selective && racy_observed(tx.value, snapshot.files) {
+        snapshot.index = owned_index(tx.value)
+    }
     let racy = refresh_observed(mut tx.value, snapshot.files, written.len > 0)?
     // The ordinary scan and -a's have read each file as young as the index, and
     // racy holds those that changed. A replay's scan takes its own way.
@@ -482,7 +488,7 @@ fn dispatch(
             )
         }
     } else if !merging && !value.allow_empty && oid.equal(trees.root, old_tree) {
-        if direct_diff { snapshot.index = owned_index(tx.value) }
+        if direct_diff || selective { snapshot.index = owned_index(tx.value) }
         return nothing(snapshot, written, mut warnings)?
     }
     let (chosen_author, chosen_repaired) = commit_author(ctx, value, previous)?

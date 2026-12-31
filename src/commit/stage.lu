@@ -152,6 +152,28 @@ fn observe_inputs(
     }
 }
 
+// flat_index's refusal of an index with a conflict in it, without its table.
+fn check_merged(value: index.Index) -> () ! CommitErrors {
+    for entry in value.entries { if index.stage(entry) != 0 { return unmerged } }
+}
+
+// Whether refresh_observed finds a file changed whose stat data does not show it.
+fn racy_observed(value: index.Index, files: List[worktree.FileState]) -> bool {
+    var pos = 0
+    for file in files {
+        while pos < value.entries.len && compare_path(value.entries[pos].path, file.path) < 0 {
+            pos += 1
+        }
+        if pos == value.entries.len { return false }
+        if compare_path(value.entries[pos].path, file.path) == 0 &&
+            !oid.equal(file.id, value.entries[pos].id) &&
+            worktree.stat_matches(value.entries[pos], file.stat, file.mode) {
+            return true
+        }
+    }
+    false
+}
+
 // Staging can write objects. Execute exactly once and lift only the checked
 // replacement index, progress state and possible diagnostic out of scratch.
 fn stage_checked(
