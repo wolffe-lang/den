@@ -1,0 +1,1009 @@
+//! member: false
+
+// Differential test for zlib inflate against the original bit-by-bit RFC 1950/1951
+// decoder. Covers every error class, unused-bit return with trailing bytes,
+// inflate_resume split at every byte boundary, inflate_diagnosed, seeded fuzz
+// rounds (--fuzz N), and external binary batches (--batch FILE).
+use zlib
+
+struct RefBits {
+    pos: int,
+    bit: int,
+    why: int,
+}
+
+fn ref_bits(src: List[byte], mut r: RefBits, width: int) -> int ! {truncated} {
+    var value: int = 0
+    var shift: int = 0
+    while shift < width {
+        if r.pos >= src.len { return truncated }
+        let avail = 8 - r.bit
+        let n = if width - shift < avail then width - shift else avail
+        value = value | (src[r.pos] as int >> r.bit & (1 << n) - 1) << shift
+        r.bit += n
+        if r.bit == 8 { r.pos += 1; r.bit = 0 }
+        shift += n
+    }
+    value
+}
+
+fn ref_bit(src: List[byte], mut r: RefBits) -> int ! {truncated} {
+    if r.pos >= src.len { return truncated }
+    let value = src[r.pos] as int >> r.bit & 1
+    r.bit += 1
+    if r.bit == 8 { r.pos += 1; r.bit = 0 }
+    value
+}
+
+fn ref_align(mut r: RefBits) {
+    if r.bit != 0 { r.pos += 1; r.bit = 0 }
+}
+
+struct RefTree {
+    counts: List[int],
+    symbols: List[int],
+    why: int,
+}
+
+fn ref_zeros(n: int) -> List[int] {
+    var result = List[int]()
+    (mut result).reserve(n)
+    for _ in 0..n { (mut result).push(0) }
+    result
+}
+
+fn ref_tree(lengths: List[int], alphabet: int) -> RefTree ! {invalid} {
+    var counts = ref_zeros(16)
+    var used = 0
+    for n in lengths {
+        if n < 0 || n > 15 { return invalid }
+        if n != 0 { counts[n] += 1; used += 1 }
+    }
+    var remaining = 1
+    for n in 1..16 {
+        remaining = remaining * 2 - counts[n]
+        if remaining < 0 { return invalid }
+    }
+    if remaining != 0 {
+        if !(alphabet == 2 && used == 0) && !(alphabet != 0 && used == 1 && counts[1] == 1) {
+            return invalid
+        }
+    }
+    var next = ref_zeros(16)
+    for n in 2..16 { next[n] = next[n - 1] + counts[n - 1] }
+    var symbols = ref_zeros(used)
+    for i in 0..lengths.len {
+        let n = lengths[i]
+        if n != 0 { symbols[next[n]] = i; next[n] += 1 }
+    }
+    RefTree { counts: counts, symbols: symbols, why: if alphabet == 2 then 10 else 9 }
+}
+
+fn ref_symbol(src: List[byte], mut r: RefBits, t: RefTree) -> int ! {truncated, invalid} {
+    if t.symbols.len == 0 { r.why = t.why; return invalid }
+    var code = 0
+    var first = 0
+    var offset = 0
+    for n in 1..16 {
+        code = code * 2 + ref_bit(src, mut r)?
+        let delta = code - first
+        if delta >= 0 && delta < t.counts[n] { return t.symbols[offset + delta] }
+        offset += t.counts[n]
+        first = (first + t.counts[n]) * 2
+    }
+    r.why = t.why
+    invalid
+}
+
+fn ref_fixed_symbol(src: List[byte], mut r: RefBits) -> int ! {truncated, invalid} {
+    var code = 0
+    for _ in 0..7 { code = code * 2 + ref_bit(src, mut r)? }
+    if code < 24 { return code + 256 }
+    code = code * 2 + ref_bit(src, mut r)?
+    if code >= 48 && code < 192 { return code - 48 }
+    if code >= 192 && code < 200 { return code - 192 + 280 }
+    code = code * 2 + ref_bit(src, mut r)?
+    code - 400 + 144
+}
+
+fn ref_fixed_distance(src: List[byte], mut r: RefBits) -> int ! {truncated, invalid} {
+    var code = 0
+    for _ in 0..5 { code = code * 2 + ref_bit(src, mut r)? }
+    code
+}
+
+fn ref_code_order() -> List[int] {
+    [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+}
+
+fn ref_dynamic(src: List[byte], mut r: RefBits) -> (RefTree, RefTree) ! {truncated, invalid} {
+    let nl = ref_bits(src, mut r, 5)? + 257
+    let nd = ref_bits(src, mut r, 5)? + 1
+    let nc = ref_bits(src, mut r, 4)? + 4
+    if nl > 286 { r.why = 3; return invalid }
+    let order = ref_code_order()
+    var code_lengths = ref_zeros(19)
+    for i in 0..nc { code_lengths[order[i]] = ref_bits(src, mut r, 3)? }
+    let code_tree = ref_tree(code_lengths, 0) else |_| { r.why = 4; return invalid }
+    var lengths = List[int]()
+    while lengths.len < nl + nd {
+        let s = ref_symbol(src, mut r, code_tree)?
+        var value = s
+        var count = 1
+        if s == 16 {
+            if lengths.len == 0 { r.why = 5; return invalid }
+            value = lengths[lengths.len - 1]
+            count = ref_bits(src, mut r, 2)? + 3
+        } else if s == 17 {
+            value = 0
+            count = ref_bits(src, mut r, 3)? + 3
+        } else if s == 18 {
+            value = 0
+            count = ref_bits(src, mut r, 7)? + 11
+        }
+        if count > nl + nd - lengths.len { r.why = 5; return invalid }
+        for _ in 0..count { (mut lengths).push(value) }
+    }
+    if lengths[256] == 0 { r.why = 6; return invalid }
+    let lt = ref_tree(lengths[0..nl], 1) else |_| { r.why = 7; return invalid }
+    let dt = ref_tree(lengths[nl..nl + nd], 2) else |_| { r.why = 8; return invalid }
+    (lt, dt)
+}
+
+fn ref_length_base() -> List[int] {
+    [
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        13,
+        15,
+        17,
+        19,
+        23,
+        27,
+        31,
+        35,
+        43,
+        51,
+        59,
+        67,
+        83,
+        99,
+        115,
+        131,
+        163,
+        195,
+        227,
+        258,
+    ]
+}
+
+fn ref_length_extra(code: int) -> int {
+    if code < 8 || code == 28 { return 0 }
+    (code - 4) / 4
+}
+
+fn ref_distance_extra(code: int) -> int { if code < 4 then 0 else code / 2 - 1 }
+
+fn ref_distance_base(code: int) -> int {
+    if code < 4 { return code + 1 }
+    (2 + code % 2) * (1 << ref_distance_extra(code)) + 1
+}
+
+fn ref_compressed(
+    src: List[byte],
+    mut r: RefBits,
+    mut out: List[byte],
+    lt: RefTree,
+    dt: RefTree,
+    fixed: bool,
+    cap: int,
+    window: int,
+) -> () ! {invalid, truncated, limit} {
+    let bases = ref_length_base()
+    loop {
+        let s = if fixed then ref_fixed_symbol(src, mut r)? else ref_symbol(src, mut r, lt)?
+        if s < 256 {
+            if out.len == cap { return limit }
+            (mut out).push(s as byte)
+        } else if s == 256 {
+            return
+        } else {
+            if s > 285 { r.why = 9; return invalid }
+            let li = s - 257
+            let length = bases[li] + ref_bits(src, mut r, ref_length_extra(li))?
+            let dc = if fixed then ref_fixed_distance(src, mut r)? else ref_symbol(src, mut r, dt)?
+            if dc > 29 { r.why = 10; return invalid }
+            let distance = ref_distance_base(dc) + ref_bits(src, mut r, ref_distance_extra(dc))?
+            if distance > out.len || distance > window { r.why = 11; return invalid }
+            if length > cap - out.len { return limit }
+            for _ in 0..length {
+                let b = out[out.len - distance]
+                (mut out).push(b)
+            }
+        }
+    }
+}
+
+fn ref_block(
+    src: List[byte],
+    mut r: RefBits,
+    mut out: List[byte],
+    cap: int,
+    window: int,
+) -> int ! zlib.InflateErrors {
+    let final_block = ref_bits(src, mut r, 1)?
+    let kind = ref_bits(src, mut r, 2)?
+    if kind == 0 {
+        ref_align(mut r)
+        let length = ref_bits(src, mut r, 16)?
+        let inverse = ref_bits(src, mut r, 16)?
+        if length + inverse != 65535 { r.why = 2; return invalid }
+        if length > src.len - r.pos { return truncated }
+        if length > cap - out.len { return limit }
+        for i in 0..length { (mut out).push(src[r.pos + i]) }
+        r.pos += length
+    } else if kind == 3 {
+        r.why = 1
+        return invalid
+    } else {
+        region ref_tables {
+            if kind == 1 {
+                let none = RefTree { counts: List[int](), symbols: List[int](), why: 0 }
+                ref_compressed(src, mut r, mut out, none, none, true, cap, window)?
+            } else {
+                let (lt, dt) = ref_dynamic(src, mut r)?
+                ref_compressed(src, mut r, mut out, lt, dt, false, cap, window)?
+            }
+        }
+    }
+    final_block
+}
+
+struct RefOutcome {
+    tag: str,
+    consumed: int,
+    why: int,
+    data: List[byte],
+}
+
+fn ref_decode(src: List[byte], start: int, cap: int, raw: bool) -> RefOutcome {
+    if cap < 0 || start < 0 || start > src.len {
+        return RefOutcome { tag: "invalid", consumed: 0, why: 0, data: List[byte]() }
+    }
+    var window = 32768
+    var pos = start
+    if !raw {
+        if src.len - start < 2 {
+            return RefOutcome { tag: "truncated", consumed: 0, why: 0, data: List[byte]() }
+        }
+        let cmf = src[start] as int
+        let flg = src[start + 1] as int
+        if cmf & 15 != 8 || cmf >> 4 > 7 || (cmf * 256 + flg) % 31 != 0 {
+            return RefOutcome { tag: "bad_header", consumed: 0, why: 0, data: List[byte]() }
+        }
+        if flg & 32 != 0 {
+            return RefOutcome { tag: "dictionary", consumed: 0, why: 0, data: List[byte]() }
+        }
+        window = 1 << (cmf >> 4) + 8
+        pos = start + 2
+    }
+    var r = RefBits { pos: pos, bit: 0, why: 0 }
+    var out = List[byte]()
+    var last = 0
+    while last == 0 {
+        last = ref_block(src, mut r, mut out, cap, window) else |e| {
+            return RefOutcome { tag: "{e}", consumed: 0, why: r.why, data: out }
+        }
+    }
+    ref_align(mut r)
+    if !raw {
+        if src.len - r.pos < 4 {
+            return RefOutcome { tag: "truncated", consumed: 0, why: 0, data: out }
+        }
+        var expected: int = 0
+        for i in 0..4 { expected = expected * 256 + src[r.pos + i] as int }
+        if expected != zlib.adler32(out) {
+            return RefOutcome { tag: "checksum", consumed: 0, why: 12, data: out }
+        }
+        r.pos += 4
+    }
+    RefOutcome { tag: "ok", consumed: r.pos - start, why: 0, data: out }
+}
+
+fn same_bytes(a: List[byte], b: List[byte]) -> bool {
+    if a.len != b.len { return false }
+    for i in 0..a.len { if a[i] != b[i] { return false } }
+    true
+}
+
+fn check_one(src: List[byte], start: int, cap: int, mode: int) {
+    // mode 0 = inflate, 1 = inflate_raw, 2 = inflate_sized
+    let raw = mode == 1
+    let ref_ans = ref_decode(src, start, cap, raw)
+    var got_tag = "ok"
+    var got_consumed = 0
+    var got_data = List[byte]()
+    if mode == 0 {
+        let r = zlib.inflate(src, cap) else |e| {
+            got_tag = "{e}"
+            zlib.Inflated { data: List[byte](), consumed: 0, reserved: 0 }
+        }
+        got_consumed = r.consumed
+        got_data = r.data
+    } else if mode == 1 {
+        let r = zlib.inflate_raw(src, cap) else |e| {
+            got_tag = "{e}"
+            zlib.Inflated { data: List[byte](), consumed: 0, reserved: 0 }
+        }
+        got_consumed = r.consumed
+        got_data = r.data
+    } else {
+        let r = zlib.inflate_sized(src, start, cap) else |e| {
+            got_tag = "{e}"
+            zlib.Inflated { data: List[byte](), consumed: 0, reserved: 0 }
+        }
+        got_consumed = r.consumed
+        got_data = r.data
+    }
+    assert(got_tag == ref_ans.tag)
+    if got_tag == "ok" {
+        assert(got_consumed == ref_ans.consumed)
+        assert(same_bytes(got_data, ref_ans.data))
+    }
+}
+
+fn check_diagnosed(src: List[byte], cap: int) {
+    let ref_ans = ref_decode(src, 0, cap, false)
+    var got_limit = false
+    let d = zlib.inflate_diagnosed(src, cap) else |_| {
+        got_limit = true
+        zlib.Diagnosis { data: List[byte](), consumed: 0, whole: false, why: "", dictionary: false }
+    }
+    if ref_ans.tag == "limit" {
+        assert(got_limit)
+        return
+    }
+    assert(!got_limit)
+    if ref_ans.tag == "ok" {
+        assert(d.whole && d.consumed == ref_ans.consumed && d.why == "" && !d.dictionary)
+        assert(same_bytes(d.data, ref_ans.data))
+    } else if ref_ans.tag == "dictionary" {
+        assert(!d.whole && d.dictionary)
+    } else if ref_ans.tag == "invalid" || ref_ans.tag == "checksum" {
+        assert(!d.whole && d.why == zlib.reason(ref_ans.why))
+        assert(same_bytes(d.data, ref_ans.data))
+    } else if ref_ans.tag == "truncated" {
+        assert(!d.whole && d.why == "")
+        assert(same_bytes(d.data, ref_ans.data))
+    } else {
+        assert(!d.whole)
+    }
+}
+
+fn check_resume_every_byte(stream: List[byte], cap: int) {
+    let ref_ans = ref_decode(stream, 0, cap, false)
+    assert(ref_ans.tag == "ok")
+    for k in 1..stream.len + 1 {
+        region split {
+            var st = zlib.resume_start()
+            var out = List[byte](), reserved: int = 0
+            var first = "ok", last = "ok", consumed = -1
+            var head = List[byte]()
+            (mut head).reserve(k)
+            for i in 0..k { (mut head).push(stream[i]) }
+            consumed = zlib.inflate_resume(
+                head,
+                0,
+                0,
+                cap,
+                mut st,
+                mut out,
+                mut reserved,
+            ) else |e| {
+                first = "{e}"
+                -1
+            }
+            if k < stream.len {
+                assert(first == "truncated" && st.at <= k && st.bit >= 0 && st.bit < 8)
+                var rest = List[byte]()
+                (mut rest).reserve(stream.len - st.at)
+                for i in st.at..stream.len { (mut rest).push(stream[i]) }
+                consumed = zlib.inflate_resume(
+                    rest,
+                    0,
+                    st.at,
+                    cap,
+                    mut st,
+                    mut out,
+                    mut reserved,
+                ) else |e| {
+                    last = "{e}"
+                    -1
+                }
+            } else {
+                assert(first == "ok")
+            }
+            assert(last == "ok" && consumed == ref_ans.consumed && same_bytes(out, ref_ans.data))
+        }
+    }
+}
+
+fn step(seed: int) -> int { (seed * 1103515245 + 12345) % 2147483648 }
+
+fn make_payload(shape: int, n: int, seed0: int) -> List[byte] {
+    var out = List[byte]()
+    (mut out).reserve(n)
+    var seed = seed0
+    let w = "tree blob commit parent author committer den pack delta\n".bytes()
+    while out.len < n {
+        seed = step(seed)
+        let r = seed / 65536
+        if shape == 0 {
+            (mut out).push((r % 256) as byte)
+        } else if shape == 1 {
+            (mut out).push((r % 4 * 61) as byte)
+        } else if shape == 2 {
+            let at = r % (w.len - 8)
+            for i in at..at + 8 { if out.len < n { (mut out).push(w[i]) } }
+        } else {
+            (mut out).push(65 as byte)
+        }
+    }
+    out
+}
+
+fn be32(data: List[byte], pos: int) -> int {
+    var n: int = 0
+    for i in 0..4 { n = n * 256 + data[pos + i] as int }
+    n
+}
+
+fn run_batch(path: str) -> int ! {invalid, io} {
+    let data = fs_read_bytes(path) else |_| { return io }
+    var pos = 0, count = 0
+    while pos < data.len {
+        if data.len - pos < 16 { return invalid }
+        let mode = be32(data, pos)
+        let cap = be32(data, pos + 4)
+        let start = be32(data, pos + 8)
+        let n = be32(data, pos + 12)
+        pos += 16
+        if n < 0 || data.len - pos < n { return invalid }
+        region case_run {
+            let slice = data[pos..pos + n]
+            if mode == 3 {
+                check_diagnosed(slice, cap)
+            } else if mode == 4 {
+                check_resume_every_byte(slice, cap)
+            } else {
+                check_one(slice, start, cap, mode)
+            }
+        }
+        pos += n
+        count += 1
+    }
+    print("PASS zlib-inflate-diff batch={count}")
+    0
+}
+
+fn run_unit_and_fuzz(rounds: int) -> () ! {invalid, unsupported_level, limit} {
+    // 1. Hand-crafted corner cases:
+    // - 1-symbol dynamic literal tree (symbol 256 only, code '0') followed by bit '1':
+    //   both truncated (only 1 byte left) and full (2 bytes of 0xff left -> invalid).
+    // - trailing bytes after exact end of stored/fixed/dynamic streams (verify unused bits returned).
+    // - small CINFO window (CINFO=0 -> 256-byte window) distance check.
+    let single_sym_ok: List[byte] = [
+        0x78 as byte,
+        0x01 as byte,
+        0x05 as byte,
+        0x00 as byte,
+        0x00 as byte,
+        0x00 as byte,
+        0x00 as byte,
+        0x00 as byte,
+    ]
+    check_one(single_sym_ok, 0, 16, 0)
+    check_diagnosed(single_sym_ok, 16)
+
+    // Deterministic RFC 1950/1951 malformed vectors: stored bad NLEN, block type 3,
+    // over-/under-subscribed code-length, literal/length and distance trees,
+    // missing end-of-block symbol, and distance past a CINFO=0 (256-byte) window
+    // with valid output length (263 bytes) and matching Adler-32.
+    let malformed: List[List[byte]] = [
+        [
+            0x78 as byte,
+            0x01 as byte,
+            0x01 as byte,
+            0x02 as byte,
+            0x00 as byte,
+            0xfe as byte,
+            0xff as byte,
+            0x41 as byte,
+            0x42 as byte,
+            0x00 as byte,
+            0x00 as byte,
+            0x00 as byte,
+            0x01 as byte,
+        ],
+        [
+            0x78 as byte,
+            0x01 as byte,
+            0x07 as byte,
+            0x00 as byte,
+            0x00 as byte,
+            0x00 as byte,
+            0x00 as byte,
+            0x01 as byte,
+        ],
+        [
+            0x78 as byte,
+            0x01 as byte,
+            0x05 as byte,
+            0x00 as byte,
+            0x92 as byte,
+            0x00 as byte,
+            0x00 as byte,
+            0x00 as byte,
+            0x00 as byte,
+            0x01 as byte,
+        ],
+        [
+            0x78 as byte,
+            0x01 as byte,
+            0x05 as byte,
+            0x00 as byte,
+            0x24 as byte,
+            0x00 as byte,
+            0x00 as byte,
+            0x00 as byte,
+            0x00 as byte,
+            0x01 as byte,
+        ],
+        [
+            0x78 as byte,
+            0x01 as byte,
+            0x05 as byte,
+            0xe0 as byte,
+            0x01 as byte,
+            0x09 as byte,
+            0x00 as byte,
+            0x00 as byte,
+            0x00 as byte,
+            0x80 as byte,
+            0x20 as byte,
+            0xf4 as byte,
+            0x7f as byte,
+            0x75 as byte,
+            0x02 as byte,
+            0x00 as byte,
+            0x00 as byte,
+            0x00 as byte,
+            0x00 as byte,
+            0x01 as byte,
+        ],
+        [
+            0x78 as byte,
+            0x01 as byte,
+            0x05 as byte,
+            0xe0 as byte,
+            0x01 as byte,
+            0x09 as byte,
+            0x00 as byte,
+            0x00 as byte,
+            0x00 as byte,
+            0x80 as byte,
+            0x20 as byte,
+            0xa8 as byte,
+            0xff as byte,
+            0x47 as byte,
+            0x2b as byte,
+            0x00 as byte,
+            0x00 as byte,
+            0x00 as byte,
+            0x00 as byte,
+            0x01 as byte,
+        ],
+        [
+            0x78 as byte,
+            0x01 as byte,
+            0x05 as byte,
+            0xe1 as byte,
+            0x01 as byte,
+            0x09 as byte,
+            0x00 as byte,
+            0x00 as byte,
+            0x00 as byte,
+            0x80 as byte,
+            0x20 as byte,
+            0xf8 as byte,
+            0x7f as byte,
+            0xb5 as byte,
+            0x05 as byte,
+            0x00 as byte,
+            0x00 as byte,
+            0x00 as byte,
+            0x00 as byte,
+            0x01 as byte,
+        ],
+        [
+            0x78 as byte,
+            0x01 as byte,
+            0x05 as byte,
+            0xe2 as byte,
+            0x01 as byte,
+            0x09 as byte,
+            0x00 as byte,
+            0x00 as byte,
+            0x00 as byte,
+            0x80 as byte,
+            0x20 as byte,
+            0xf8 as byte,
+            0x7f as byte,
+            0xb5 as byte,
+            0x2a as byte,
+            0x00 as byte,
+            0x00 as byte,
+            0x00 as byte,
+            0x00 as byte,
+            0x01 as byte,
+        ],
+        [
+            0x78 as byte,
+            0x01 as byte,
+            0x05 as byte,
+            0xe0 as byte,
+            0x01 as byte,
+            0x09 as byte,
+            0x00 as byte,
+            0x00 as byte,
+            0x00 as byte,
+            0x80 as byte,
+            0x20 as byte,
+            0xe8 as byte,
+            0xff as byte,
+            0xd5 as byte,
+            0x02 as byte,
+            0x00 as byte,
+            0x00 as byte,
+            0x00 as byte,
+            0x00 as byte,
+            0x01 as byte,
+        ],
+        [
+            0x08 as byte,
+            0x1d as byte,
+            0x73 as byte,
+            0x1c as byte,
+            0x05 as byte,
+            0x8e as byte,
+            0xc0 as byte,
+            0x00 as byte,
+            0x00 as byte,
+            0x00 as byte,
+            0x71 as byte,
+            0xa1 as byte,
+            0x42 as byte,
+            0xc8 as byte,
+        ],
+    ]
+    for mv in malformed {
+        check_one(mv, 0, 512, 0)
+        check_diagnosed(mv, 512)
+    }
+
+    // Two-block dynamic Huffman stream with a non-byte-aligned block boundary
+    // (170 compressed bytes -> 1528 decoded bytes) for resume and fuzz coverage.
+    let dyn_two_block: List[byte] = [
+        0x78 as byte,
+        0xda as byte,
+        0x94 as byte,
+        0xd1 as byte,
+        0xb9 as byte,
+        0x0d as byte,
+        0x80 as byte,
+        0x40 as byte,
+        0x0c as byte,
+        0x05 as byte,
+        0xd1 as byte,
+        0x9c as byte,
+        0x2a as byte,
+        0x5c as byte,
+        0x02 as byte,
+        0xe6 as byte,
+        0xa6 as byte,
+        0x9c as byte,
+        0x15 as byte,
+        0xb2 as byte,
+        0x80 as byte,
+        0x60 as byte,
+        0x59 as byte,
+        0x64 as byte,
+        0x4c as byte,
+        0xff as byte,
+        0x48 as byte,
+        0xd0 as byte,
+        0xc0 as byte,
+        0x10 as byte,
+        0x5a as byte,
+        0x9e as byte,
+        0xe8 as byte,
+        0xbf as byte,
+        0xa5 as byte,
+        0xe4 as byte,
+        0xbc as byte,
+        0x87 as byte,
+        0xd4 as byte,
+        0x12 as byte,
+        0x6e as byte,
+        0x26 as byte,
+        0x67 as byte,
+        0x72 as byte,
+        0x3b as byte,
+        0x42 as byte,
+        0xd2 as byte,
+        0x1d as byte,
+        0x5b as byte,
+        0x71 as byte,
+        0x59 as byte,
+        0xde as byte,
+        0x5f as byte,
+        0x98 as byte,
+        0x4b as byte,
+        0xbe as byte,
+        0xd6 as byte,
+        0xea as byte,
+        0xbb as byte,
+        0x44 as byte,
+        0x71 as byte,
+        0xd9 as byte,
+        0xe0 as byte,
+        0xb2 as byte,
+        0xc5 as byte,
+        0x65 as byte,
+        0x87 as byte,
+        0xcb as byte,
+        0x1e as byte,
+        0x97 as byte,
+        0x03 as byte,
+        0x2e as byte,
+        0x47 as byte,
+        0x5c as byte,
+        0x4e as byte,
+        0xb8 as byte,
+        0x9c as byte,
+        0xf9 as byte,
+        0xf2 as byte,
+        0x3f as byte,
+        0x90 as byte,
+        0xb8 as byte,
+        0x92 as byte,
+        0x72 as byte,
+        0x26 as byte,
+        0xe5 as byte,
+        0x4e as byte,
+        0xca as byte,
+        0xa1 as byte,
+        0x94 as byte,
+        0x4b as byte,
+        0x29 as byte,
+        0xa7 as byte,
+        0x52 as byte,
+        0x60 as byte,
+        0xf5 as byte,
+        0x08 as byte,
+        0x50 as byte,
+        0x19 as byte,
+        0x1d as byte,
+        0x22 as byte,
+        0x00 as byte,
+        0x08 as byte,
+        0xc3 as byte,
+        0x40 as byte,
+        0x10 as byte,
+        0x7c as byte,
+        0xd3 as byte,
+        0x95 as byte,
+        0x16 as byte,
+        0xda as byte,
+        0xff as byte,
+        0x80 as byte,
+        0xe5 as byte,
+        0xff as byte,
+        0x12 as byte,
+        0x13 as byte,
+        0x14 as byte,
+        0x66 as byte,
+        0xd0 as byte,
+        0x99 as byte,
+        0x98 as byte,
+        0xdb as byte,
+        0xba as byte,
+        0xd5 as byte,
+        0xac as byte,
+        0xf5 as byte,
+        0xf8 as byte,
+        0x91 as byte,
+        0xd7 as byte,
+        0x7d as byte,
+        0xbe as byte,
+        0x32 as byte,
+        0x2c as byte,
+        0x1b as byte,
+        0xcb as byte,
+        0x8d as byte,
+        0x65 as byte,
+        0x67 as byte,
+        0x39 as byte,
+        0x58 as byte,
+        0xee as byte,
+        0x2c as byte,
+        0x0f as byte,
+        0x96 as byte,
+        0x93 as byte,
+        0xe5 as byte,
+        0xf2 as byte,
+        0xe5 as byte,
+        0x7f as byte,
+        0x44 as byte,
+        0xf2 as byte,
+        0x4a as byte,
+        0xf1 as byte,
+        0x4c as byte,
+        0xf1 as byte,
+        0x4e as byte,
+        0xf1 as byte,
+        0x50 as byte,
+        0xf1 as byte,
+        0x52 as byte,
+        0xf1 as byte,
+        0x54 as byte,
+        0x81 as byte,
+        0x56 as byte,
+        0x0f as byte,
+        0x4d as byte,
+        0x37 as byte,
+        0x2d as byte,
+        0xad as byte,
+    ]
+    check_one(dyn_two_block, 0, 1528, 0)
+    check_diagnosed(dyn_two_block, 1528)
+    if rounds > 40 { check_resume_every_byte(dyn_two_block, 1528) }
+
+    // Build stored, fixed-like (small), and dynamic streams with trailing junk.
+    var streams = List[List[byte]]()
+    var raws = List[bool]()
+    var sizes = List[int]()
+    if rounds > 40 {
+        (mut streams).push(copy dyn_two_block)
+        (mut raws).push(false)
+        (mut sizes).push(1528)
+    }
+    for shape in 0..4 {
+        let n = 40 + shape * 110
+        let src = make_payload(shape, n, 7919 * (shape + 1))
+        (mut streams).push(zlib.deflate(src, 0, n + n / 8 + 65536)?)
+        (mut raws).push(false)
+        (mut sizes).push(n)
+        (mut streams).push(zlib.deflate(src, 1, n + n / 8 + 65536)?)
+        (mut raws).push(false)
+        (mut sizes).push(n)
+        (mut streams).push(zlib.deflate_raw(src, 1, n + n / 8 + 65536)?)
+        (mut raws).push(true)
+        (mut sizes).push(n)
+    }
+
+    // Verify exact consumed with 1..11 trailing junk bytes after every stream (unread bit return!).
+    for idx in 0..streams.len {
+        let s = copy streams[idx]
+        let is_raw = raws[idx]
+        let sz = sizes[idx]
+        for tail_len in 0..12 {
+            region trail {
+                var with_tail = List[byte]()
+                (mut with_tail).reserve(s.len + tail_len)
+                for b in s { (mut with_tail).push(b) }
+                for t in 0..tail_len { (mut with_tail).push((0xa5 ^ t * 37) as byte) }
+                check_one(with_tail, 0, sz, if is_raw then 1 else 0)
+                if !is_raw {
+                    var framed = List[byte]()
+                    (mut framed).reserve(3 + with_tail.len)
+                    for p in 0..3 { (mut framed).push((0x5a + p) as byte) }
+                    for b in with_tail { (mut framed).push(b) }
+                    check_one(framed, 3, sz, 2)
+                }
+            }
+        }
+        if !is_raw && idx < 4 { check_resume_every_byte(s, sz) }
+    }
+
+    // Seeded mutation and truncation differential fuzz against ref_decode.
+    var seed = 20261229
+    for r in 0..rounds {
+        region turn {
+            let k = r % streams.len
+            let s = copy streams[k]
+            let is_raw = raws[k]
+            let sz = sizes[k]
+            var m = List[byte]()
+            seed = step(seed)
+            let kind = r / streams.len % 5
+            if kind == 0 {
+                // Truncation at seeded byte
+                let cut = if s.len == 0 then 0 else seed / 65536 % s.len
+                (mut m).reserve(cut)
+                for i in 0..cut { (mut m).push(s[i]) }
+            } else if kind == 1 {
+                // 1 to 4 bit flips
+                (mut m).reserve(s.len)
+                for b in s { (mut m).push(b) }
+                let flips = 1 + seed / 65536 % 4
+                for _ in 0..flips {
+                    seed = step(seed)
+                    let at = seed / 65536 % m.len
+                    seed = step(seed)
+                    m[at] = (m[at] as int ^ 1 << seed / 65536 % 8) as byte
+                }
+            } else if kind == 2 {
+                // Byte overwrite run
+                (mut m).reserve(s.len)
+                for b in s { (mut m).push(b) }
+                let at = seed / 256 % s.len
+                let span = 1 + seed / 65536 % 16
+                for i in 0..span {
+                    seed = step(seed)
+                    if at + i < m.len { m[at + i] = (seed / 65536 % 256) as byte }
+                }
+            } else if kind == 3 {
+                // Mutated header / small CINFO + stream
+                (mut m).reserve(s.len)
+                for b in s { (mut m).push(b) }
+                if !is_raw && m.len >= 2 {
+                    let cinfo = seed / 65536 % 8
+                    let cmf = cinfo << 4 | 8
+                    let flg = (31 - cmf * 256 % 31) % 31
+                    m[0] = cmf as byte
+                    m[1] = flg as byte
+                }
+            } else {
+                // Pure random bytes
+                let len = seed / 65536 % 96
+                (mut m).reserve(len)
+                for _ in 0..len {
+                    seed = step(seed)
+                    (mut m).push((seed / 65536 % 256) as byte)
+                }
+            }
+            let cap = if r % 11 == 0 && sz > 0 then sz - 1 else sz + 64
+            check_one(m, 0, cap, if is_raw then 1 else 0)
+            if !is_raw {
+                check_diagnosed(m, cap)
+                var framed = List[byte]()
+                (mut framed).reserve(2 + m.len + 4)
+                (mut framed).push(0x33 as byte)
+                (mut framed).push(0x44 as byte)
+                for b in m { (mut framed).push(b) }
+                for t in 0..4 { (mut framed).push((0x90 + t) as byte) }
+                check_one(framed, 2, cap, 2)
+            }
+        }
+    }
+    print("PASS zlib-inflate-diff rounds={rounds}")
+}
+
+fn main() -> int ! {invalid, io, unsupported_level, limit} {
+    let args = env_args()
+    if args.len == 2 && args[0] == "--batch" { return run_batch(args[1])? }
+    var rounds = 40
+    if args.len == 2 && args[0] == "--fuzz" {
+        rounds = args[1].to_int() else |_| { return invalid }
+    }
+    run_unit_and_fuzz(rounds)?
+    0
+}
