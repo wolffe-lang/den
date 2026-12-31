@@ -25,8 +25,8 @@ are called from src/packcmd/fsck.lu and nowhere else.
           bytes; 9,999, 10,000 and 10,001 distinct ref roots; 4,097 branches
           with reflogs; a loose ref over a packed one; a loose symbolic ref
           to a packed branch beside 100,001 packed records.
-  keep    repack and stash list keep their reflog-root, ref-listing, stash
-          log and index limits and messages.
+  keep    repack and stash list keep their reflog-root, stash log and index
+          limits and messages. repack over 4,097 names finishes.
 """
 import hashlib
 import json
@@ -413,13 +413,11 @@ def keep_row(repo, kind):
         records = [('refs/heads/main', ids['C'])] + [(tag_name(i), ids['A']) for i in range(4096)]
         (repo / '.git/refs/heads/main').unlink()
         write_packed(repo, records)
-        return dict(args=['repack', '-a', '-n'], judge='keep',
-                    den=refusal('limit: more than 4096 refs in one namespace'), shape=dict(names=4097))
+        return dict(args=['repack', '-a', '-n', '-q'], judge='done', shape=dict(names=4097))
     if kind == 'refs-loose':
         for i in range(4094):
             write_ref(repo, tag_name(i), ids['A'])
-        return dict(args=['repack', '-a', '-n'], judge='keep',
-                    den=refusal('limit: more than 4096 entries in one ref namespace'), shape=dict(entries=4097))
+        return dict(args=['repack', '-a', '-n', '-q'], judge='done', shape=dict(entries=4097, names=4095))
     if kind in ('stash-records', 'stash-bytes'):
         write_ref(repo, 'refs/stash', ids['C'])
         if kind == 'stash-records':
@@ -497,6 +495,16 @@ def judge(name, row, repo, den, results):
     require(name not in results, ('duplicate', name))
     before = snapshot(repo)
     reference = None
+    if row['judge'] == 'done':
+        # A command that writes: den finishes in silence, and Git finds every ref and object after it.
+        actual = capture(repo, den, row['args'])
+        names = capture(repo, os.environ['DEN_GIT'], ['for-each-ref', '--format=x'])
+        whole = capture(repo, os.environ['DEN_GIT'], ARGS)
+        good = (actual == dict(status=0, stdout='', stderr='') and whole['status'] == 0 and
+                bytes.fromhex(names['stdout']).count(b'x') == row['shape']['names'])
+        results[name] = dict(ok=good, judge='done', den=actual, git=whole, shape=row['shape'])
+        print('PASS' if good else 'FAIL', name, flush=True)
+        return
     if row['judge'] != 'keep':
         reference = capture(repo, os.environ['DEN_GIT'], row['args'])
         require(snapshot(repo) == before, ('Git changed the fixture', name))

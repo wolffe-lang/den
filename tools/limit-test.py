@@ -236,8 +236,8 @@ def main():
     unbounded('pull-pack-count', many_packs, ['pull', 'origin', 'main'], packs=257)
     unbounded('checkout-pack-count', many_packs, ['checkout', '-q', 'origin/other'], packs=257)
     unbounded('merge-pack-count', many_packs, ['merge', 'origin/other'], packs=257)
-    row('fetch-packed-refs', many_refs, ['fetch', 'origin'],
-        lambda w, _: 'limit: packed-refs larger than 16777216 bytes')
+    # packed-refs of any size is searched and listed (den#241).
+    unbounded('fetch-packed-refs', many_refs, ['fetch', 'origin'])
 
     def plain(name):
         base = out / name
