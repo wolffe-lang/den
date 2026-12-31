@@ -382,7 +382,12 @@ fn index_root_released(
 }
 
 fn replay_read(ctx: worktree.Context, name: str) -> str ! commit.CommitErrors {
-    str_from_utf8(repository.read_bytes(refs.administrative(ctx.repo, name, false)?, 16777216)?)?
+    str_from_utf8(
+        repository.read_bytes(
+            refs.administrative(ctx.repo, name, false)?,
+            repository.whole_file(),
+        )?,
+    )?
 }
 
 fn replay_write(ctx: worktree.Context, name: str, data: List[byte]) -> () ! commit.CommitErrors {

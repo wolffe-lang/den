@@ -33,7 +33,7 @@ fn unchanged(trees: index.TreeAssembly, path: List[byte], old: oid.Oid) -> bool 
 // failure has no loose diagnostic.
 fn old_header(ctx: worktree.Context, id: oid.Oid) -> str ! CommitErrors {
     let path = object.path(ctx.repo, id)?
-    let raw = repository.read_bytes(path, 16777216) else |_| { return bad_header }
+    let raw = repository.read_bytes(path, repository.whole_file()) else |_| { return bad_header }
     let diagnosis = zlib.inflate_diagnosed(raw, 32) else |_| { return bad_header }
     if diagnosis.whole || diagnosis.dictionary { return bad_header }
     let name = oid.hex(id)?

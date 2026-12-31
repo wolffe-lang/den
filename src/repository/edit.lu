@@ -51,7 +51,6 @@ pub fn config_quote(value: str) -> str ! RepoErrors {
 /// Publish a prepared config iff its raw predecessor still matches under config.lock.
 /// An IO error after rename may leave the new complete file visible.
 pub fn publish_config(repo: Repo, before: str, after: str) -> () ! RepoErrors {
-    if after.len > 1048576 { return limit }
     let _ = parse_config(after)?
     let path = "{repo.gitdir}/config", lock = "{path}.lock"
     var prior = fs.open(path)?
@@ -61,7 +60,7 @@ pub fn publish_config(repo: Repo, before: str, after: str) -> () ! RepoErrors {
     let file = fs.create_new_with_mode(lock, info.mode)?
     var fd = file.fd, active = true
     defer { if fd >= 0 { fs_close(fd) else |_| {} }; if active { fs.remove(lock) else |_| {} } }
-    let current = str_from_utf8(read_bytes(path, 1048576)?) else |_| { return invalid }
+    let current = str_from_utf8(read_bytes(path, whole_file())?) else |_| { return invalid }
     if current != before { return Unsupported("configuration changed concurrently") }
     fs.set_mode(lock, info.mode)?
     fs_write_chunk(fd, after.bytes())?

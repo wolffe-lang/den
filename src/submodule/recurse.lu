@@ -194,7 +194,7 @@ fn sub_at(
 // its index entries go, its `.git` file and core.worktree too; its
 // repository under .git/modules stays, as Git leaves it (submodule recurse rows).
 fn empty_submodule(sub: worktree.Context, full: str) -> () ! worktree.WorkErrors {
-    var tx = index.begin(sub.repo, 16777216, worktree.index_version(sub)?)?
+    var tx = index.begin(sub.repo, 1000000000, worktree.index_version(sub)?)?
     defer index.abort(mut tx)
     worktree.transition(sub, mut tx.value, List[worktree.FlatEntry](), "hard")?
     worktree.commit_index(sub, mut tx)?

@@ -27,7 +27,6 @@ pub fn cleanup_mode(mode: str, edited: bool) -> str ! FormatErrors {
 /// auto. Modern Git permits multi-byte/multi-character strings. Nothing is read
 /// from configuration here; callers supply its effective value, normally #.
 pub fn comment_marker(message: List[byte], configured: str) -> str ! FormatErrors {
-    if message.len > 16777216 || configured.len > 128 { return limit }
     if configured == "" ||
         configured.contains("\n") ||
         configured.contains("\r") ||
@@ -56,7 +55,6 @@ pub fn cleanup(
     configured_comment: str,
     edited: bool,
 ) -> List[byte] ! FormatErrors {
-    if message.len > 16777216 { return limit }
     let actual = cleanup_mode(mode, edited)?
     if actual == "verbatim" { return owned_message(message) }
     var marker = ""
@@ -95,14 +93,8 @@ pub fn cleanup(
 /// Assemble ordered -m arguments as paragraphs, adding a final LF to nonempty
 /// arguments that lack one. Empty later arguments still delimit paragraphs.
 pub fn paragraphs(messages: List[List[byte]]) -> List[byte] ! FormatErrors {
-    if messages.len > 65536 { return limit }
     var out = List[byte]()
     for message in messages {
-        if message.len > 16777216 { return limit }
-        var additional = message.len
-        if out.len > 0 { additional += 1 }
-        if message.len > 0 && message[message.len - 1] != 10 as byte { additional += 1 }
-        if additional > 16777216 - out.len { return limit }
         if out.len > 0 { (mut out).push(10 as byte) }
         for b in message { (mut out).push(b) }
         if out.len > 0 && out[out.len - 1] != 10 as byte { (mut out).push(10 as byte) }
@@ -113,14 +105,12 @@ pub fn paragraphs(messages: List[List[byte]]) -> List[byte] ! FormatErrors {
 /// Own a -F body unchanged. Loading/stdin, NUL policy and any command-edge UTF-8
 /// repair remain the caller's responsibility; this API is byte-lossless.
 pub fn file_message(message: List[byte]) -> List[byte] ! FormatErrors {
-    if message.len > 16777216 { return limit }
     owned_message(message)
 }
 
 /// Test a cleaned message for emptiness. Verbatim deliberately distinguishes a
 /// zero-length body from nonempty whitespace; other modes ignore whitespace.
 pub fn message_empty(message: List[byte], mode: str, edited: bool) -> bool ! FormatErrors {
-    if message.len > 16777216 { return limit }
     let actual = cleanup_mode(mode, edited)?
     if actual == "verbatim" { return message.len == 0 }
     for b in message { if !message_space(b) { return false } }

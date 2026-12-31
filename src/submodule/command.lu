@@ -27,7 +27,7 @@ fn ancestors_of(repo: repository.Repo, start: oid.Oid) -> List[str] ! worktree.W
         seen[key] = true
         (mut order).push(key)
         if order.len > 10000 { return limit }
-        let value = object.read_object(repo, id, 16777216) else |_| { continue }
+        let value = object.read_object(repo, id, 1000000000) else |_| { continue }
         if value.kind != "commit" { continue }
         let headers = object.parse_commit(value.data, "sha1") else |_| { continue }
         for field in headers.fields {
@@ -72,7 +72,7 @@ fn describe(repo: repository.Repo, id: oid.Oid) -> str ! worktree.WorkErrors {
         }
         var annotated_tag = record.peeled.len == 1
         if record.name.starts_with("refs/tags/") && record.peeled.len == 0 {
-            let stored = object.read_object(repo, record.id, 16777216) else |_| { continue }
+            let stored = object.read_object(repo, record.id, 1000000000) else |_| { continue }
             if stored.kind == "tag" {
                 let headers = object.parse_tag(stored.data, "sha1") else |_| { continue }
                 for field in headers.fields {
