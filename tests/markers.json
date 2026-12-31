@@ -1,7 +1,18 @@
 {
  "add-encoding-test.py mark": {
   "index/index.lu": [
-   ["serialize_counted", "eprint(\"ADD-ENCODE index\")"]
+   ["parse_counted", "eprint(\"INDEX-COPY parse\")"],
+   ["serialize_counted", "eprint(\"ADD-ENCODE index\")"],
+   ["serialize_for_write", "eprint(\"INDEX-COPY buffered\")"]
+  ],
+  "index/replacements.lu": [
+   ["finish_replacements", "eprint(\"INDEX-COPY dense\")"]
+  ],
+  "index/staging.lu": [
+   ["stage_all", "eprint(\"INDEX-COPY dense\")"]
+  ],
+  "worktree/add.lu": [
+   ["stage_placed", "eprint(\"INDEX-COPY current\")"]
   ]
  },
  "fsck-index-changed.py mark": {
