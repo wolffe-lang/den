@@ -108,6 +108,11 @@ fn front(fd: int, count: int) -> Front {
 
 // The file's bytes from start, at most count of them; fewer at its end.
 fn span(fd: int, start: int, count: int) -> List[byte] {
+    // What one read gives is the answer as it came.
+    if count <= 65536 {
+        let whole = fs_read_at(fd, start, count) else |_| { List[byte]() }
+        if whole.len == count { return whole }
+    }
     var out = List[byte]()
     (mut out).reserve(count)
     while out.len < count {

@@ -219,7 +219,7 @@ fn blob(mut reader: object.Reader, entry: worktree.FlatEntry) -> List[byte] ! Co
     // rebuilt once and kept for the next.
     let stored = object.read_cached(mut reader, entry.id, 1000000000)?
     if stored.kind != "blob" { return invalid_tree }
-    owned(stored.data)
+    stored.data
 }
 
 /// One change's counts, its bodies read here. Driver execution and custom

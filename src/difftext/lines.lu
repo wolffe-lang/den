@@ -222,6 +222,24 @@ pub fn repeated(data: List[byte]) -> bool ! DeltaErrors {
 /// is unchanged, and a rewrite of every line costs no search at all.
 pub fn counts(before: List[byte], after: List[byte]) -> Counts ! DeltaErrors {
     if before.len > 1000000000 || after.len > 1000000000 { return limit }
+    // Whole lines that both begin and end with are compared as bytes, and never split.
+    let shorter = if before.len < after.len then before.len else after.len
+    var same = 0
+    while same < shorter && before[same] == after[same] { same += 1 }
+    if same == before.len && same == after.len { return Counts { added: 0, deleted: 0 } }
+    var top = same
+    while top > 0 && before[top - 1] != 10 as byte { top -= 1 }
+    var tail = 0
+    while tail < shorter - top && before[before.len - 1 - tail] == after[after.len - 1 - tail] {
+        tail += 1
+    }
+    // The first line that lies whole in the common end begins after its first LF.
+    while tail > 0 && before[before.len - tail] != 10 as byte { tail -= 1 }
+    if tail > 0 { tail -= 1 }
+    line_counts(before[top..before.len - tail], after[top..after.len - tail])
+}
+
+fn line_counts(before: List[byte], after: List[byte]) -> Counts {
     let left = spans(before)
     let right = spans(after)
     var low = 0
