@@ -199,19 +199,23 @@ pub fn print_changed(ctx: Context, changed: List[List[byte]]) -> () ! WorkErrors
     }
 }
 
-// Borrow the file's bytes for a normal write. Intent records the empty blob,
-// a placeholder no tree is built from (object.write_placeholder). A blob this
-// command has secured already, or one a file's own entry names (staged again
-// with the same bytes), writes through object.write_named.
+// Store a blob the walk's file gave. Intent records the empty blob, a placeholder
+// no tree is built from (object.write_placeholder). A blob this command has secured
+// already, or one a file's own entry names (staged again with the same bytes), is
+// not secured again (object.write_known).
 fn write_blob(
     ctx: Context,
+    mut writer: List[object.Writer],
     data: List[byte],
+    id: oid.Oid,
     intent: bool,
     named: bool,
-) -> oid.Oid ! object.StoreErrors {
-    if intent { return object.write_placeholder(ctx.repo, "blob", [])? }
-    if named { return object.write_named(ctx.repo, "blob", data)? }
-    object.write_object(ctx.repo, "blob", data)?
+) -> () ! object.StoreErrors {
+    if intent {
+        let _ = object.write_placeholder(ctx.repo, "blob", [])?
+        return
+    }
+    object.write_known(mut writer[0], "blob", data, id, object.must_secure(named))?
 }
 
 fn path_present(ctx: Context, path: List[byte]) -> bool ! WorkErrors {
@@ -585,6 +589,9 @@ fn stage_placed(
     // Blobs this command has written or secured: another file with the same
     // bytes needs no second fence.
     var secured = Map[str, bool]()
+    // One writer for them all, made at the first.
+    var writer = List[object.Writer]()
+    defer { for i in 0..writer.len { object.release_writer(mut writer[i]) } }
     for path in candidates {
         let at = index_at(current.entries, path)
         let disk = file_at(walked.files, path)
@@ -603,6 +610,14 @@ fn stage_placed(
         let clean = !gitlink && walked.files[disk].dirt & 4 == 0
         if clean && options.chmod < 0 { continue }
         var staging = true, key = ""
+        if writer.len == 0 && !gitlink && !clean && !options.dry_run && !options.intent {
+            // Discovery succeeded: what is missing now belongs to the object store.
+            if !fs.is_dir("{ctx.repo.gitdir}/objects") {
+                return Fatal("unable to write loose object")
+            }
+            let made = object.writer(ctx.repo)?
+            (mut writer).push(take made)
+        }
         region one {
             var prior = List[index.Entry]()
             if at >= 0 && index.stage(current.entries[at]) == 0 {
@@ -642,7 +657,14 @@ fn stage_placed(
                     let name = oid.hex(file.id) else |_| { return invalid_oid }
                     let named = prior.len == 1 && oid.equal(prior[0].id, file.id) ||
                         (secured[name] else false)
-                    let _ = write_blob(ctx, data, options.intent, named) else |e| match e {
+                    write_blob(
+                        ctx,
+                        mut writer,
+                        data,
+                        file.id,
+                        options.intent,
+                        named,
+                    ) else |e| match e {
                         invalid => { return invalid },
                         invalid_oid => { return invalid_oid },
                         unsupported_format => { return unsupported_format },

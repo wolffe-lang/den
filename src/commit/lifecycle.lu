@@ -192,12 +192,7 @@ fn prepare_commit_index(
         for tree in trees.objects { (mut ids).push(copy tree.id) }
         let trusted = index.cached_trees(tx.value) else |_| List[oid.Oid]()
         let stored = object.stored_secured(mut reader, ids, trusted)?
-        for i in 0..trees.objects.len {
-            if stored[i] { continue }
-            let data = owned(trees.objects[i].data)
-            let written = object.write_missing(reader, "tree", data)?
-            if !oid.equal(written, trees.objects[i].id) { return bad_oid }
-        }
+        index.write_trees(ctx.repo, trees, stored)?
         install_cache(mut tx.value, trees.cache)
     }
     if racy.len > 0 {

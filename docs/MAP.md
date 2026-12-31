@@ -1090,9 +1090,12 @@ the index as read) does not name; the caller writes the rest with
 leaves unsynced the trees `inside` names: a merge's, cherry-pick's or revert's
 endpoint trees, which `worktree.flatten_tree_kept`,
 `worktree.flatten_compared_kept`, `mergetree.files_kept` and
-`mergetree.compared_work_kept` keep as they read them. `write_named` writes a blob the index as read already names
-without securing a stored copy; `write_placeholder` does the same for an
-intent-to-add entry's empty blob. One private switch each: whether found bytes
+`mergetree.compared_work_kept` keep as they read them. `must_secure` says that a blob the index as read already names
+needs no securing where it is stored; `write_placeholder` secures none for an
+intent-to-add entry's empty blob. A command that writes several loose objects
+keeps one `writer`: the repository opened once, its pack indexes, and the match
+tables, each object given to `write_known` with the name its caller computed
+(`add` for blobs, `index.write_trees` for the trees of commit and write-tree). One private switch each: whether found bytes
 are synced (`repository`), and whether index records are trusted (`object`).
 The fetch's one fenced set is taken in `fetch_selected`, after its objects are
 stored and before it returns to the callers that write refs and `FETCH_HEAD`:

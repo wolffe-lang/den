@@ -846,14 +846,11 @@ pub fn write_injected(
     write_store(repo, kind, data, fail, true)?
 }
 
-/// write_object for an object that a record of the index as read already
-/// names (a file staged again with the bytes its entry has): a stored copy is
-/// that record's, durable by the rule den writes records under
-/// (trust_index_records), so it is not secured again; a missing one is
-/// written as write_object writes it.
-pub fn write_named(repo: repository.Repo, kind: str, data: List[byte]) -> oid.Oid ! StoreErrors {
-    write_store(repo, kind, data, "", !trust_index_records())?
-}
+/// Whether a stored object must be secured before a record names it. One that a
+/// record of the index as read names already (a file staged again with the bytes
+/// its entry has), or that this command wrote or secured, is durable by the rule
+/// den writes records under (trust_index_records).
+pub fn must_secure(named: bool) -> bool { !named || !trust_index_records() }
 
 /// write_object for a placeholder no record depends on (an intent-to-add
 /// entry's empty blob, which no tree is built from): a stored copy is not
@@ -873,60 +870,96 @@ fn write_store(
     fail: str,
     secure_found: bool,
 ) -> oid.Oid ! StoreErrors {
+    var w = writer(repo)?
+    defer release_writer(mut w)
+    w.fail = fail
+    let id = identify(kind, data)?
+    write_known(mut w, kind, data, id, secure_found)?
+    id
+}
+
+/// What a command keeps from one loose object to the next: the repository opened
+/// and its settings checked once, its packs' indexes, the object directory as it
+/// first was, and the match tables, which cost more to build than a small file
+/// does to compress.
+pub struct Writer {
+    reader: Reader,
+    checked: repository.Repo,
+    original: List[int],
+    tables: zlib.Tables,
+    /// Whether tables are as a finished stream leaves them.
+    ready: bool,
+    /// The step a test makes fail (write_injected), or none.
+    fail: str,
+}
+
+/// A writer for repo's loose objects; close it with release_writer.
+pub fn writer(repo: repository.Repo) -> Writer ! StoreErrors {
     let checked = repository.open(repo.gitdir)?
     let _ = repository.compression(checked)?
-    let id = identify(kind, data)?
-    let destination = path(checked, id)?
-    // The caller's repository answers: its packs may be opened (den#101).
-    // The stored copy is compared in a region of its own and reclaimed
-    // (den#145); a read that fails for any reason but absence runs again
-    // outside, where its error's message can leave.
-    var outcome = 0
-    region stored {
-        let existing = read_object(repo, id, data.len) else |e| match e {
-            not_found => {
-                outcome = 2
-                Object { kind: "", data: List[byte]() }
-            },
-            _ => {
+    Writer {
+        reader: reader_batch(repo),
+        checked: checked,
+        original: List[int](),
+        tables: zlib.no_tables(),
+        ready: false,
+        fail: "",
+    }
+}
+
+/// Close what w holds open (release).
+pub fn release_writer(mut w: Writer) { release(mut w.reader) }
+
+/// Write kind's object with these bytes, whose name the caller has computed from
+/// them. A stored one is compared and kept, and secured too when secure_found.
+pub fn write_known(
+    mut w: Writer,
+    kind: str,
+    data: List[byte],
+    id: oid.Oid,
+    secure_found: bool,
+) -> () ! StoreErrors {
+    // The stored copy is compared in a region of its own and reclaimed (den#145).
+    // A pack this writer opened may be gone since: a read that fails runs again
+    // over the repository as it is now, outside, where its message can leave.
+    if contains(mut w.reader, id)? {
+        var outcome = 0
+        region stored {
+            let existing = read_loaded(w.reader, id, data.len) else |_| {
                 outcome = 3
                 Object { kind: "", data: List[byte]() }
-            },
+            }
+            if outcome == 0 && !same_object(existing, kind, data) { outcome = 1 }
         }
-        if outcome == 0 && !same_object(existing, kind, data) { outcome = 1 }
+        if outcome == 3 {
+            var now = reader(w.checked)
+            if contains(mut now, id)? {
+                let existing = read_object(w.checked, id, data.len)?
+                outcome = if same_object(existing, kind, data) then 0 else 1
+            } else {
+                outcome = 2
+            }
+        }
+        if outcome == 1 { return bad_oid }
+        if outcome == 0 {
+            if secure_found { secure_with(w.reader, [copy id])? }
+            return
+        }
     }
-    if outcome == 3 {
-        let existing = read_object(repo, id, data.len)?
-        if !same_object(existing, kind, data) { return bad_oid }
-        if secure_found { repository.secure(repo, [copy id])? }
-        return id
-    }
-    if outcome == 1 { return bad_oid }
-    if outcome == 0 {
-        if secure_found { repository.secure(repo, [copy id])? }
-        return id
-    }
+    let destination = path(w.checked, id)?
     let dir = fs.parent(destination) else |_| { return invalid }
-    let root = "{checked.gitdir}/objects"
-    let original = fs_lstat(root)?
-    // Require the directory identity words (device and inode).
-    let identity = 1 << 9 | 1 << 10
-    if original[0] != 1 || original[3] & identity != identity { return io }
-    // The frame and the compressor's scratch are reclaimed here; only the
-    // compressed bytes are kept for the write (den#145).
-    var encoded = List[byte](), encode_failed = false
-    region encoding {
-        let bytes = encode(kind, data, data.len + data.len / 100 + 65536) else |_| {
-            encode_failed = true
-            List[byte]()
-        }
-        if !encode_failed { encoded = copy bytes }
+    let root = "{w.checked.gitdir}/objects"
+    if w.original.len == 0 {
+        let original = fs_lstat(root)?
+        // Require the directory identity words (device and inode).
+        let identity = 1 << 9 | 1 << 10
+        if original[0] != 1 || original[3] & identity != identity { return io }
+        w.original = copy original
     }
-    if encode_failed { encoded = encode(kind, data, data.len + data.len / 100 + 65536)? }
     // Exclusive numbered candidates work across processes without shared state.
     for serial in 0..1024 {
         let temp = "{dir}/tmp_den_{serial}"
-        var file = loose_temp(root, original, dir, temp) else |e| match e {
+        var file = loose_temp(root, w.original, dir, temp) else |e| match e {
             exists => { continue },
             not_found => { return not_found },
             denied => { return denied },
@@ -938,17 +971,20 @@ fn write_store(
         defer { if temp_owned { fs.remove(temp) else |_| {} } }
         var closed = false
         defer { if !closed { fs_close(file.fd) else |_| {} } }
-        if fail == "write" { return io }
-        fs.write_chunk(mut file, encoded)?
-        if fail == "sync" { return io }
+        if w.fail == "write" { return io }
+        if !w.ready { zlib.make_tables(mut w.tables) }
+        w.ready = false
+        write_deflated(file.fd, mut w.tables, kind, data)?
+        w.ready = true
+        if w.fail == "sync" { return io }
         fsync.file(mut file, "ordered")?
         fs_close(file.fd)?
         closed = true
-        if fail == "install" { return io }
+        if w.fail == "install" { return io }
         var raced = false
         fs.link(temp, destination) else |e| match e {
             exists => {
-                let _ = read_object(checked, id, data.len)?
+                let _ = read_object(w.checked, id, data.len)?
                 raced = true
             },
             not_found => { return not_found },
@@ -960,12 +996,32 @@ fn write_store(
         // Once unlinked, another exclusive writer may reuse this pathname.
         // Our deferred cleanup must never remove that writer's new file.
         temp_owned = false
-        if fail == "directory-sync" { return io }
+        if w.fail == "directory-sync" { return io }
         fsync.dir(dir, "ordered")?
-        fsync.dir("{checked.gitdir}/objects", "ordered")?
+        fsync.dir(root, "ordered")?
         // Another writer linked it first: its bytes are its writer's.
-        if raced { repository.secure(checked, [copy id])? }
-        return id
+        if raced { repository.secure(w.checked, [copy id])? }
+        return
     }
     exists
+}
+
+// The object's frame, deflated a block at a time into fd: the bytes encode
+// makes, and no more of them held than a few blocks.
+fn write_deflated(
+    fd: int,
+    mut tables: zlib.Tables,
+    kind: str,
+    data: List[byte],
+) -> () ! StoreErrors {
+    region streamed {
+        let framed = frame(kind, data)?
+        var d = zlib.deflating(List[byte](), framed.len, zlib.quick())
+        while !d.done {
+            zlib.deflate_step(mut tables, framed, mut d)?
+            if !d.done && d.out.data.len < 65536 { continue }
+            fs_write_chunk(fd, d.out.data)?
+            (mut d.out.data).reset()
+        }
+    }
 }

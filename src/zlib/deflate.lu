@@ -245,11 +245,23 @@ pub struct Tables {
 
 /// Tables for deflate_with.
 pub fn tables() -> Tables {
-    var heads = List[int](), links = List[int]()
-    (mut heads).reserve(32768)
-    (mut links).reserve(32768)
-    for _ in 0..32768 { (mut heads).push(-1); (mut links).push(-1) }
-    Tables { heads: heads, links: links }
+    var t = no_tables()
+    make_tables(mut t)
+    t
+}
+
+/// Tables that cost nothing until make_tables, for a caller that may never
+/// compress.
+pub fn no_tables() -> Tables { Tables { heads: List[int](), links: List[int]() } }
+
+/// Make t ready for deflate_with and deflate_step, whatever it held: what no_tables
+/// gave, or what a stream that was not finished left.
+pub fn make_tables(mut t: Tables) {
+    (mut t.heads).reset()
+    (mut t.links).reset()
+    (mut t.heads).reserve(32768)
+    (mut t.links).reserve(32768)
+    for _ in 0..32768 { (mut t.heads).push(-1); (mut t.links).push(-1) }
 }
 
 // Every position a call can have inserted gets its head back to -1. A link is
@@ -331,7 +343,7 @@ pub fn deflate_raw(src: List[byte], level: int, max_output: int) -> List[byte] !
 }
 
 fn fresh(level: int) -> Tables {
-    if level == 0 { return Tables { heads: List[int](), links: List[int]() } }
+    if level == 0 { return no_tables() }
     tables()
 }
 

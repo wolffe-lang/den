@@ -500,15 +500,37 @@ pub fn write_tree_held(
     for tree in assembled.objects { (mut ids).push(copy tree.id) }
     let trusted = cached_trees(tx.value) else |_| List[oid.Oid]()
     let found = object.stored_secured(mut reader, ids, trusted)?
-    for i in 0..assembled.objects.len {
-        if found[i] { continue }
-        let stored = object.write_missing(reader, "tree", assembled.objects[i].data)?
-        if !oid.equal(stored, assembled.objects[i].id) { return bad_oid }
-    }
+    write_trees(repo, assembled, found)?
     work = object.presence_work(reader)
     let changed = !has_record(tx.value, assembled.cache)
     if changed { tx.value = with_cache(tx.value, assembled.cache) }
     WrittenTree { root: copy assembled.root, missing: "", changed: changed }
+}
+
+/// Write the trees of assembled that stored (object.stored_secured) answers false
+/// for, children first, with one writer: the repository is opened, and the match
+/// tables made, once for them all. Each has the name build_trees gave its bytes.
+pub fn write_trees(
+    repo: repository.Repo,
+    assembled: TreeAssembly,
+    stored: List[bool],
+) -> () ! IndexErrors {
+    if stored.len != assembled.objects.len { return invalid_index }
+    var missing = false
+    for found in stored { if !found { missing = true; break } }
+    if !missing { return }
+    var writer = object.writer(repo)?
+    defer object.release_writer(mut writer)
+    for i in 0..stored.len {
+        if stored[i] { continue }
+        object.write_known(
+            mut writer,
+            "tree",
+            assembled.objects[i].data,
+            assembled.objects[i].id,
+            true,
+        )?
+    }
 }
 
 /// Git's line for a staged entry whose object is not stored.
