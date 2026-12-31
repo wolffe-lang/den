@@ -608,7 +608,7 @@ parses them.
 Diff bodies are limited to 1,000,000,000 bytes per file (an object read's
 bound, as a checkout's), with any number of lines. `diff`, `show` and `log -p` read
 the bodies of one change at a time, so what they hold follows the largest pair; a
-search for renames holds the bodies it compares, and a root commit's or a merge's
+search for renames keeps a few words for each line it compares, and a root commit's or a merge's
 own diff still stops past 128 MiB. A patch and a three-way file merge follow any number of
 changed lines. Up to 2,000 their script is minimal; past that it is exact but may
 hold more lines than a minimal one, as Git's may without `--minimal`. A stat's counts (`--stat`, `--numstat`,
@@ -618,9 +618,11 @@ script's counts, found in space linear in the two bodies (den#105). They equal
 Git's `--minimal` counts, and Git's default ones wherever its default diff is
 minimal. Changing the contents of more than 2,000 files does not exhaust a
 rename budget. Pull and merge already count their changes in the stat; the
-following detail pass skips paths with unchanged names and modes. Rename
-pools are limited to 2,000 candidates per side when both sides exist.
-A commit or pull that only adds or only removes paths has no rename search.
+following detail pass skips paths with unchanged names and modes.
+Renames follow Git's own limit: with more pairs to compare than the square of
+`diff.renameLimit` (1,000 unless set; `-l` and `status.renameLimit` too), only equal
+ids and base names that one file on each side has are paired, and `diff`, `show`
+and `log` warn in Git's words. A commit or pull that only adds or only removes paths has no rename search.
 For more than 2,000 edits, commit streams its detail lines after publication
 from metadata it checked beforehand. Exceeding a
 bound returns a named failure, never an approximate result presented as exact.

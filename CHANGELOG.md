@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Renames follow Git's limit
+
+- `status`, `diff -M` and `commit` stopped at more than 2,000 files on one side of a
+  search for renames (den#241). They now do as Git does: past the square of
+  `diff.renameLimit` only equal ids and lone base names are paired, and `diff`, `show`
+  and `log` say so. `-l`, `diff.renameLimit` and `status.renameLimit` are read.
+- Each file in a search is read once, and only its line weights are kept.
+
 ### A diff no longer holds every file it shows
 
 - `diff`, `diff --stat`, `show` and `log -p` stopped when the changed files held more

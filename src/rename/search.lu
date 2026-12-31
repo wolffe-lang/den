@@ -1,0 +1,355 @@
+// The search for renames in steps, so that a caller reads each body once, keeps
+// its marks and lets it go. Pairing rules are pair.lu's.
+use delta
+
+/// A search under way. wants_before and wants_after are the inputs whose bodies the
+/// next step needs: give() each, then advance(). With both empty it is over. needed
+/// is 0, or, when more pairs were left than the limit's square, the limit that would
+/// have let them be compared; only equal ids and lone base names were paired then.
+pub struct Search {
+    pairs: List[Pair],
+    needed: int,
+    wants_before: List[int],
+    wants_after: List[int],
+    marks_before: List[delta.Marks],
+    marks_after: List[delta.Marks],
+    sources: List[int],
+    destinations: List[int],
+    source_used: List[bool],
+    destination_used: List[bool],
+    named: List[int],
+    step: int,
+}
+
+// Positions in unsigned path order, from base name on when `base`: a stable
+// bottom-up merge sort.
+fn path_order(values: List[Candidate], base: bool) -> List[int] {
+    var out = List[int](), scratch = List[int](), starts = List[int]()
+    (mut out).reserve(values.len)
+    (mut scratch).reserve(values.len)
+    (mut starts).reserve(values.len)
+    for i in 0..values.len {
+        (mut out).push(i)
+        (mut scratch).push(i)
+        (mut starts).push(if base then basename_start(values[i].path) else 0)
+    }
+    var width = 1
+    while width < values.len {
+        var lo = 0
+        while lo < values.len {
+            let mid = if lo + width < values.len then lo + width else values.len
+            let hi = if lo + 2 * width < values.len then lo + 2 * width else values.len
+            var i = lo, j = mid, k = lo
+            while k < hi {
+                let right = i == mid ||
+                    j < hi &&
+                        compare_from(
+                            values[out[j]].path,
+                            starts[out[j]],
+                            values[out[i]].path,
+                            starts[out[i]],
+                        ) <
+                            0
+                if right {
+                    scratch[k] = out[j]
+                    j += 1
+                } else {
+                    scratch[k] = out[i]
+                    i += 1
+                }
+                k += 1
+            }
+            lo = hi
+        }
+        for i in 0..values.len { out[i] = scratch[i] }
+        width *= 2
+    }
+    out
+}
+
+fn compare_from(a: List[byte], a0: int, b: List[byte], b0: int) -> int {
+    var i = a0, j = b0
+    while i < a.len && j < b.len {
+        if a[i] != b[j] { return a[i] as int - b[j] as int }
+        i += 1
+        j += 1
+    }
+    a.len - i - (b.len - j)
+}
+
+fn regular(value: Candidate) -> bool { value.mode & 0o170000 == 0o100000 }
+
+/// Pair equal ids and say which bodies decide the rest.
+pub fn begin(
+    before: List[Candidate],
+    after: List[Candidate],
+    options: Options,
+) -> Search ! RenameErrors {
+    var search = Search {
+        pairs: List[Pair](),
+        needed: 0,
+        wants_before: List[int](),
+        wants_after: List[int](),
+        marks_before: List[delta.Marks](),
+        marks_after: List[delta.Marks](),
+        sources: List[int](),
+        destinations: List[int](),
+        source_used: List[bool](),
+        destination_used: List[bool](),
+        named: List[int](),
+        step: 0,
+    }
+    if !options.enabled { return search }
+    search.pairs = exact(before, after, options)?
+    if options.threshold == 100 { return search }
+    search.sources = path_order(before, false)
+    search.destinations = path_order(after, false)
+    for _ in before {
+        (mut search.source_used).push(false)
+        (mut search.marks_before).push(delta.no_marks())
+    }
+    for _ in after {
+        (mut search.destination_used).push(false)
+        (mut search.marks_after).push(delta.no_marks())
+    }
+    for pair in search.pairs {
+        search.source_used[pair.source] = true
+        search.destination_used[pair.destination] = true
+    }
+    if !options.copies { lone_names(mut search, before, after) }
+    search.step = 1
+    if search.named.len == 0 { advance(mut search, before, after, options)? }
+    search
+}
+
+fn base_order(a: Candidate, b: Candidate) -> int {
+    compare_from(a.path, basename_start(a.path), b.path, basename_start(b.path))
+}
+
+// A base name that one source and one destination still have, and no other.
+fn lone_names(mut search: Search, before: List[Candidate], after: List[Candidate]) {
+    let left = path_order(before, true), right = path_order(after, true)
+    var i = 0, j = 0
+    while i < left.len && j < right.len {
+        let order = base_order(before[left[i]], after[right[j]])
+        if order < 0 { i += 1; continue }
+        if order > 0 { j += 1; continue }
+        var source = -1, destination = -1, sources = 0, destinations = 0
+        let i0 = left[i], j0 = right[j]
+        while i < left.len && names(before[left[i]], before[i0]) {
+            if !before[left[i]].retained && !search.source_used[left[i]] {
+                source = left[i]
+                sources += 1
+            }
+            i += 1
+        }
+        while j < right.len && names(after[right[j]], after[j0]) {
+            if !search.destination_used[right[j]] {
+                destination = right[j]
+                destinations += 1
+            }
+            j += 1
+        }
+        if sources == 1 &&
+            destinations == 1 &&
+            regular(before[source]) &&
+            regular(after[destination]) {
+            (mut search.named).push(source)
+            (mut search.named).push(destination)
+            (mut search.wants_before).push(source)
+            (mut search.wants_after).push(destination)
+        }
+    }
+}
+
+/// Take the body of input `at` of either side, one that is wanted.
+pub fn give(mut search: Search, later: bool, at: int, data: List[byte]) -> () ! RenameErrors {
+    give_marks(mut search, later, at, delta.marks(data)?)
+}
+
+/// give for a caller that made the marks itself, to let the body go first.
+pub fn give_marks(mut search: Search, later: bool, at: int, marks: delta.Marks) {
+    if later { search.marks_after[at] = copy marks } else { search.marks_before[at] = copy marks }
+}
+
+/// Go on with the bodies that were wanted.
+pub fn advance(
+    mut search: Search,
+    before: List[Candidate],
+    after: List[Candidate],
+    options: Options,
+) -> () ! RenameErrors {
+    let minimum = options.threshold * 600
+    var read_before = List[bool](), read_after = List[bool]()
+    for _ in before { (mut read_before).push(false) }
+    for _ in after { (mut read_after).push(false) }
+    for i in search.wants_before { read_before[i] = true }
+    for i in search.wants_after { read_after[i] = true }
+    search.wants_before = List[int]()
+    search.wants_after = List[int]()
+    if search.step == 1 {
+        search.step = 2
+        var at = 0
+        while at < search.named.len {
+            let src = search.named[at], dst = search.named[at + 1]
+            at += 2
+            let units = delta.common_units(search.marks_before[src], search.marks_after[dst], 0)
+            if units >= (60000 + minimum) / 2 {
+                (mut search.pairs).push(matched(src, dst, units))
+                search.source_used[src] = true
+                search.destination_used[dst] = true
+            }
+        }
+        // As Git counts them: every input still without a counterpart, whatever
+        // its type, and every source when copies are looked for.
+        var sources = 0, destinations = 0
+        for src in 0..before.len {
+            if options.copies || !search.source_used[src] { sources += 1 }
+        }
+        for dst in 0..after.len { if !search.destination_used[dst] { destinations += 1 } }
+        if sources == 0 || destinations == 0 { finish(mut search, before, after); return }
+        if options.limit > 0 && sources * destinations > options.limit * options.limit {
+            search.needed = if sources > destinations then sources else destinations
+            finish(mut search, before, after)
+            return
+        }
+        // Links and submodules pair by id alone.
+        var files_before = false, files_after = false
+        for src in 0..before.len {
+            if regular(before[src]) && (options.copies || !search.source_used[src]) {
+                files_before = true
+            }
+        }
+        for dst in 0..after.len {
+            if regular(after[dst]) && !search.destination_used[dst] { files_after = true }
+        }
+        if !files_before || !files_after { finish(mut search, before, after); return }
+        for src in 0..before.len {
+            if regular(before[src]) &&
+                !read_before[src] &&
+                (options.copies || !search.source_used[src]) {
+                (mut search.wants_before).push(src)
+            }
+        }
+        for dst in 0..after.len {
+            if regular(after[dst]) && !read_after[dst] && !search.destination_used[dst] {
+                (mut search.wants_after).push(dst)
+            }
+        }
+        if search.wants_before.len + search.wants_after.len > 0 { return }
+    }
+    if search.step != 2 { return }
+    search.step = 3
+    compare_rest(mut search, before, after, options)
+    finish(mut search, before, after)
+}
+
+fn finish(mut search: Search, before: List[Candidate], after: List[Candidate]) {
+    search.step = 3
+    classify(mut search.pairs, before, after)
+}
+
+// Descending similarity with base name and stable destination/shortlist-slot ties.
+fn compare_rest(
+    mut search: Search,
+    before: List[Candidate],
+    after: List[Candidate],
+    options: Options,
+) {
+    let minimum = options.threshold * 600
+    var edges = List[Pair]()
+    for dst in search.destinations {
+        if search.destination_used[dst] || !regular(after[dst]) { continue }
+        var shortlist = List[Pair]()
+        for src in search.sources {
+            if !options.copies && (before[src].retained || search.source_used[src]) ||
+                !regular(before[src]) {
+                continue
+            }
+            let units = delta.common_units(
+                search.marks_before[src],
+                search.marks_after[dst],
+                minimum,
+            )
+            if units < minimum { continue }
+            let edge = matched(src, dst, units)
+            if shortlist.len < 4 { (mut shortlist).push(edge); continue }
+            var worst = 0
+            for i in 1..shortlist.len {
+                if shortlist[i].units < shortlist[worst].units ||
+                    shortlist[i].units == shortlist[worst].units &&
+                        !names(before[shortlist[i].source], after[dst]) &&
+                        names(before[shortlist[worst].source], after[dst]) {
+                    worst = i
+                }
+            }
+            if units > shortlist[worst].units ||
+                units == shortlist[worst].units &&
+                    names(before[src], after[dst]) &&
+                    !names(before[shortlist[worst].source], after[dst]) {
+                shortlist[worst] = edge
+            }
+        }
+        // Oracle's eight-way equal fixture retains only four source choices
+        // per destination; do not promote a fifth after a source is consumed.
+        for edge in shortlist { (mut edges).push(copy edge) }
+    }
+    let ranked = edge_order(edges, before, after)
+    // First consume still-unused removed sources as renames, even if a retained
+    // or previously consumed source has a higher copy score. Copies fill only
+    // the remaining destinations in the second pass.
+    for at in ranked {
+        let edge = copy edges[at]
+        if search.destination_used[edge.destination] ||
+            before[edge.source].retained ||
+            search.source_used[edge.source] {
+            continue
+        }
+        search.source_used[edge.source] = true
+        search.destination_used[edge.destination] = true
+        (mut search.pairs).push(edge)
+    }
+    if options.copies {
+        for at in ranked {
+            let edge = copy edges[at]
+            if search.destination_used[edge.destination] { continue }
+            search.destination_used[edge.destination] = true
+            (mut search.pairs).push(edge)
+        }
+    }
+}
+
+// Edges by units, most first, then a shared base name; ties keep destination order
+// and the measured shortlist-slot order.
+fn edge_order(edges: List[Pair], before: List[Candidate], after: List[Candidate]) -> List[int] {
+    var rank = List[int](), out = List[int](), scratch = List[int]()
+    for i in 0..edges.len {
+        let same = names(before[edges[i].source], after[edges[i].destination])
+        (mut rank).push(2 * edges[i].units + (if same then 1 else 0))
+        (mut out).push(i)
+        (mut scratch).push(i)
+    }
+    var width = 1
+    while width < edges.len {
+        var lo = 0
+        while lo < edges.len {
+            let mid = if lo + width < edges.len then lo + width else edges.len
+            let hi = if lo + 2 * width < edges.len then lo + 2 * width else edges.len
+            var i = lo, j = mid, k = lo
+            while k < hi {
+                if i == mid || j < hi && rank[out[j]] > rank[out[i]] {
+                    scratch[k] = out[j]
+                    j += 1
+                } else {
+                    scratch[k] = out[i]
+                    i += 1
+                }
+                k += 1
+            }
+            lo = hi
+        }
+        for i in 0..edges.len { out[i] = scratch[i] }
+        width *= 2
+    }
+    out
+}

@@ -1,5 +1,6 @@
 // Summary counts come from difftext's linear-space count of a minimal script,
 // as a stat's do. Shared rename pairing is independent of summary counting.
+use delta
 use difftext
 use index
 use object
@@ -52,15 +53,6 @@ fn compare_path(left: List[byte], right: List[byte]) -> int {
 
 struct Change { old_at: int, new_at: int, rename: bool, score: int, dropped: bool }
 
-// Only the similarity search has a candidate budget. A changed path
-// present on both sides contributes to neither pool.
-fn check_candidates(removed: int, added: int) -> () ! CommitErrors {
-    if removed == 0 || added == 0 { return }
-    if removed > 2000 || added > 2000 {
-        return Fatal("limit: more than 2000 rename candidates on one side of a change summary")
-    }
-}
-
 fn changes(
     ctx: worktree.Context,
     before: List[worktree.FlatEntry],
@@ -112,7 +104,6 @@ fn changes(
             new_at += 1
         }
     }
-    check_candidates(removed, added)?
     if removed != 0 && added != 0 {
         var sources = List[int](), destinations = List[int]()
         var left = List[rename.Candidate](), right = List[rename.Candidate]()
@@ -139,35 +130,26 @@ fn changes(
                 })
             }
         }
+        // Past the default limit Git's own commit leaves renames out without a word,
+        // and reads neither diff.renameLimit nor another setting for it.
         let options = rename.defaults()
-        let exact = rename.exact(left, right, options)?
-        var used_left = List[bool](), used_right = List[bool]()
-        for _ in left { (mut used_left).push(false) }
-        for _ in right { (mut used_right).push(false) }
-        for p in exact { used_left[p.source] = true; used_right[p.destination] = true }
-        var pending_left = false, pending_right = false
-        for i in 0..left.len {
-            if !used_left[i] && left[i].mode & 0o170000 == 0o100000 { pending_left = true }
-        }
-        for i in 0..right.len {
-            if !used_right[i] && right[i].mode & 0o170000 == 0o100000 { pending_right = true }
-        }
-        var pairs = copy exact
-        if pending_left && pending_right {
+        var search = rename.begin(left, right, options)?
+        if search.wants_before.len + search.wants_after.len > 0 {
             var reader = object.reader_batch(ctx.repo)
             defer object.release(mut reader)
-            for i in 0..left.len {
-                if !used_left[i] && left[i].mode & 0o170000 == 0o100000 {
-                    left[i].data = blob(reader, before[out[sources[i]].old_at])?
+            while search.wants_before.len + search.wants_after.len > 0 {
+                for i in copy search.wants_before {
+                    let marks = blob_marks(reader, before[out[sources[i]].old_at])?
+                    rename.give_marks(mut search, false, i, marks)
                 }
-            }
-            for i in 0..right.len {
-                if !used_right[i] && right[i].mode & 0o170000 == 0o100000 {
-                    right[i].data = blob(reader, after[out[destinations[i]].new_at])?
+                for i in copy search.wants_after {
+                    let marks = blob_marks(reader, after[out[destinations[i]].new_at])?
+                    rename.give_marks(mut search, true, i, marks)
                 }
+                rename.advance(mut search, left, right, options)?
             }
-            pairs = rename.pair(left, right, options)?
         }
+        let pairs = search.pairs
         for p in pairs {
             let dst = destinations[p.destination], src = sources[p.source]
             out[dst].old_at = out[src].old_at
@@ -220,6 +202,23 @@ fn blob(reader: object.Reader, entry: worktree.FlatEntry) -> List[byte] ! Commit
     owned(stored.data)
 }
 
+// What a search for renames keeps of a body; the body goes with the region.
+fn blob_marks(reader: object.Reader, entry: worktree.FlatEntry) -> delta.Marks ! CommitErrors {
+    var failed = false
+    let marks = copy region {
+        let data = blob(reader, entry) else |_| {
+            failed = true
+            List[byte]()
+        }
+        delta.marks(data)?
+    }
+    if failed {
+        let _ = blob(reader, entry)?
+        return io
+    }
+    marks
+}
+
 /// One change's counts, its bodies read here. Driver execution and custom
 /// hunk headers are patch-only: named drivers never make commit's shortstat
 /// refuse.
@@ -234,25 +233,6 @@ fn pair_counts(
     if change.old_at >= 0 { old_data = blob(reader, before[change.old_at])? }
     if change.new_at >= 0 { new_data = blob(reader, after[change.new_at])? }
     line_counts_with_diff(old_data, new_data, driver)?
-}
-
-/// Metadata-only preview policy: -a may reference blobs not yet published.
-/// Scoring belongs to change_summary after staging. Quiet commit skips both.
-pub fn check_summary_policy(
-    _ctx: worktree.Context,
-    before: List[worktree.FlatEntry],
-    after: List[worktree.FlatEntry],
-) -> () ! CommitErrors {
-    if before.len <= 2000 && after.len <= 2000 { return }
-    // Count matched paths without retaining an edit list or reading a blob.
-    var old_at = 0, new_at = 0, common = 0
-    while old_at < before.len && new_at < after.len {
-        let cmp = compare_path(before[old_at].path, after[new_at].path)
-        if cmp == 0 { common += 1 }
-        if cmp <= 0 { old_at += 1 }
-        if cmp >= 0 { new_at += 1 }
-    }
-    check_candidates(before.len - common, after.len - common)?
 }
 
 /// Render shortstat and create/delete/mode/rename rows. Counts compare actual

@@ -342,7 +342,6 @@ fn dispatch(
             mut warnings,
         )?
         baseline = first.baseline
-        if !value.quiet && parents.len < 2 { check_summary_policy(ctx, baseline, first.preview)? }
         if value.quiet { observer.enabled = false }
         stage_checked(ctx, mut tx.value, first.preview, mut observer)?
         // Keep the original post-stage validation, including HEAD trees.
@@ -392,7 +391,6 @@ fn dispatch(
             }
             preview = flat_index(tx.value)?
         }
-        if !value.quiet && parents.len < 2 { check_summary_policy(ctx, baseline, preview)? }
     }
     refreshed_files += snapshot.files.len
     let racy = refresh_observed(mut tx.value, snapshot.files, written.len > 0)?

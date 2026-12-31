@@ -199,3 +199,55 @@ pub fn similarity_with(
     let units = common * 60000 / maximum
     Similarity { common: common, maximum: maximum, units: units, percent: units / 600 }
 }
+
+/// What a comparison needs of a body: its size and its span weights by bucket, in
+/// bucket order. It takes a few words a line and holds none of the body.
+pub struct Marks { size: int, keys: List[int], weights: List[int] }
+
+/// The marks of nothing, which are like no body's.
+pub fn no_marks() -> Marks { Marks { size: 0, keys: List[int](), weights: List[int]() } }
+
+/// A body's marks. limit is a body past an object read's bound.
+pub fn marks(data: List[byte]) -> Marks ! DeltaErrors {
+    if data.len > 1000000000 { return limit }
+    var out = no_marks()
+    out.size = data.len
+    region scratch {
+        if data.len > 1048576 {
+            let slots = bucket_weights(data)
+            for key in 0..slots.len {
+                if slots[key] == 0 { continue }
+                (mut out.keys).push(key)
+                (mut out.weights).push(slots[key])
+            }
+        } else {
+            let (keys, weights) = sorted_weights(data)
+            for at in 0..keys.len {
+                (mut out.keys).push(keys[at])
+                (mut out.weights).push(weights[at])
+            }
+        }
+    }
+    out
+}
+
+/// similarity's units for two bodies known by their marks: 0 when they cannot reach
+/// minimum, which their sizes often show alone.
+pub fn common_units(a: Marks, b: Marks, minimum: int) -> int {
+    let larger = if a.size > b.size then a.size else b.size
+    let smaller = if a.size > b.size then b.size else a.size
+    if larger == 0 || smaller * 60000 / larger < minimum { return 0 }
+    var common = 0, i = 0, j = 0
+    while i < a.keys.len && j < b.keys.len {
+        if a.keys[i] < b.keys[j] {
+            i += 1
+        } else if b.keys[j] < a.keys[i] {
+            j += 1
+        } else {
+            common += if a.weights[i] < b.weights[j] then a.weights[i] else b.weights[j]
+            i += 1
+            j += 1
+        }
+    }
+    common * 60000 / larger
+}

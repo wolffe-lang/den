@@ -1,5 +1,6 @@
 // Bodies read when a change is shown, one change at a time, and let go after it:
 // a diff holds its changes' paths, modes and ids, never all their bodies.
+use delta
 use index
 use rename
 use worktree
@@ -74,11 +75,6 @@ fn places(changes: List[Change], before: List[Pending], after: List[Pending]) ->
     out
 }
 
-fn without_body(file: File) -> File {
-    if file.mode == 0o160000 { return copy file }
-    File { path: copy file.path, mode: file.mode, id: copy file.id, data: List[byte]() }
-}
-
 fn unread(file: File, retained: bool) -> rename.Candidate {
     rename.Candidate {
         path: copy file.path,
@@ -89,20 +85,40 @@ fn unread(file: File, retained: bool) -> rename.Candidate {
     }
 }
 
-// Which endpoints a search for renames or copies compares by their contents:
-// those with no counterpart (and, for copies, the old side of every change) that
-// no equal id has paired already. `wanted` holds a mark for each endpoint, all
-// of before and then all of after.
-fn compared(
+// The changes between two lists of endpoints, without bodies. A search for renames
+// reads the bodies it compares one at a time and keeps their marks.
+fn bare_changes(
+    ctx: worktree.Context,
+    value: index.Index,
     before: List[Pending],
     after: List[Pending],
     options: Options,
-) -> List[bool] ! worktree.WorkErrors {
-    var wanted = List[bool]()
-    for _ in 0..before.len + after.len { (mut wanted).push(false) }
-    if !options.renames { return wanted }
+    mut needed: int,
+) -> List[Change] ! worktree.WorkErrors {
+    var old = List[File](), new = List[File]()
+    for item in before { (mut old).push(copy item.file) }
+    for item in after { (mut new).push(copy item.file) }
+    var known = List[List[rename.Pair]]()
+    if options.renames && !options.quiet {
+        var search = found_renames(ctx, value, before, after, options)?
+        needed = search.needed
+        (mut known).push(take search.pairs)
+    } else {
+        (mut known).push(List[rename.Pair]())
+    }
+    changes_paired(old, new, options, known)?
+}
+
+fn found_renames(
+    ctx: worktree.Context,
+    value: index.Index,
+    before: List[Pending],
+    after: List[Pending],
+    options: Options,
+) -> rename.Search ! worktree.WorkErrors {
     var sources = List[rename.Candidate](), targets = List[rename.Candidate]()
-    var from = List[int](), to = List[int]()
+    var kept = List[rename.Candidate]()
+    var from = List[int](), kept_from = List[int](), to = List[int]()
     var a = 0, b = 0
     while a < before.len || b < after.len {
         let cmp = if a == before.len {
@@ -112,79 +128,68 @@ fn compared(
         } else {
             compare(before[a].file.path, after[b].file.path)
         }
-        if cmp < 0 || cmp == 0 && options.copies {
-            (mut sources).push(unread(before[a].file, cmp == 0))
+        if cmp < 0 {
+            (mut sources).push(unread(before[a].file, false))
             (mut from).push(a)
-        }
-        if cmp > 0 {
+        } else if cmp > 0 {
             (mut targets).push(unread(after[b].file, false))
             (mut to).push(b)
+        } else if options.copies {
+            (mut kept).push(unread(before[a].file, true))
+            (mut kept_from).push(a)
         }
         if cmp <= 0 { a += 1 }
         if cmp >= 0 { b += 1 }
     }
-    if sources.len == 0 || targets.len == 0 { return wanted }
-    let pairs = rename.exact(sources, targets, rename.Options {
-        enabled: true,
-        copies: options.copies,
-        threshold: options.threshold,
-    })?
-    for i in from { wanted[i] = true }
-    for i in to { wanted[before.len + i] = true }
-    for pair in pairs {
-        // A source an equal id used is a source again only for copies.
-        if !options.copies { wanted[from[pair.source]] = false }
-        wanted[before.len + to[pair.destination]] = false
+    for i in 0..kept.len {
+        (mut sources).push(copy kept[i])
+        (mut from).push(kept_from[i])
     }
-    // With every destination paired there is nothing left to compare.
-    if pairs.len == targets.len { for i in from { wanted[i] = false } }
-    wanted
+    var settings = rename_options(options)
+    if sources.len == 0 || targets.len == 0 { settings.enabled = false }
+    var search = rename.begin(sources, targets, settings)?
+    while search.wants_before.len + search.wants_after.len > 0 {
+        for i in copy search.wants_before {
+            give_marks(mut search, ctx, value, before[from[i]], false, i)?
+        }
+        for i in copy search.wants_after {
+            give_marks(mut search, ctx, value, after[to[i]], true, i)?
+        }
+        rename.advance(mut search, sources, targets, settings)?
+    }
+    search
 }
 
-// The changes between two lists of endpoints, without bodies. A search for
-// renames holds the bodies it compares while it runs.
-fn bare_changes(
+fn give_marks(
+    mut search: rename.Search,
     ctx: worktree.Context,
     value: index.Index,
-    before: List[Pending],
-    after: List[Pending],
-    options: Options,
-) -> List[Change] ! worktree.WorkErrors {
-    let wanted = compared(before, after, options)?
-    var old = List[File](), new = List[File]()
-    for i in 0..before.len {
-        let item = copy before[i]
-        (mut old).push(
-            if wanted[i] {
-                body(ctx, value, item.file, item.source, item.at)?
-            } else {
-                item.file
-            },
-        )
+    item: Pending,
+    later: bool,
+    at: int,
+) -> () ! worktree.WorkErrors {
+    var failed = false
+    let marks = copy region {
+        let whole = body(ctx, value, item.file, item.source, item.at) else |_| {
+            failed = true
+            copy item.file
+        }
+        delta.marks(whole.data)?
     }
-    for i in 0..after.len {
-        let item = copy after[i]
-        (mut new).push(
-            if wanted[before.len + i] {
-                body(ctx, value, item.file, item.source, item.at)?
-            } else {
-                item.file
-            },
-        )
+    if failed {
+        let _ = body(ctx, value, item.file, item.source, item.at)?
+        return io
     }
-    var out = List[Change]()
-    for change in changes(old, new, options)? {
-        var left = List[File](), right = List[File]()
-        for file in change.before { (mut left).push(without_body(file)) }
-        for file in change.after { (mut right).push(without_body(file)) }
-        (mut out).push(Change {
-            before: left,
-            after: right,
-            status: copy change.status,
-            percent: change.percent,
-        })
-    }
-    out
+    rename.give_marks(mut search, later, at, marks)
+}
+
+/// git-config(1), diff.renameLimit: what Git says when it gives up a search.
+pub fn warn_renames(needed: int) {
+    if needed == 0 { return }
+    eprint("warning: exhaustive rename detection was skipped due to too many files.")
+    eprint(
+        "warning: you may want to set your diff.renameLimit variable to at least {needed} and retry the command.",
+    )
 }
 
 // Every body a diff shows passes the worktree attribute policy, before any
