@@ -63,6 +63,8 @@ pub fn cleanup(
     }
     let scissors = "{marker} ------------------------ >8 ------------------------"
     var out = List[byte]()
+    // Never longer than the message, but for a last LF.
+    (mut out).reserve(message.len + 1)
     var pos = 0
     var blank = false
     while pos < message.len {
@@ -121,6 +123,7 @@ pub fn message_empty(message: List[byte], mode: str, edited: bool) -> bool ! For
 // index-view probes retain the native/checked witness. Materialize explicitly.
 fn owned_message(bytes: List[byte]) -> List[byte] {
     var out = List[byte]()
+    (mut out).reserve(bytes.len)
     for b in bytes { (mut out).push(b) }
     out
 }
