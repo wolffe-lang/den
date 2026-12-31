@@ -442,7 +442,7 @@ fn dispatch(
     )?
     var raw = List[byte]()
     if value.from_file {
-        raw = commit_format.file_message(message_input(value.file)?)?
+        raw = message_input(value.file)?
     } else if value.messages.len > 0 {
         raw = commit_format.paragraphs(value.messages)?
     } else if value.amend {
@@ -463,7 +463,6 @@ fn dispatch(
         }
     }
     let file_mode = if cleanup_setting == "verbatim" then "verbatim" else "whitespace"
-    let file_body = commit_format.cleanup(raw, file_mode, comment, false)?
     let direct_revert = fast_revert &&
         previous.len == 1 &&
         (
@@ -472,10 +471,22 @@ fn dispatch(
         )
     if direct_revert {} else if edited {
         if direct_diff { snapshot.index = owned_index(tx.value) }
+        let file_body = commit_format.cleanup(raw, file_mode, comment, false)?
         let marker = commit_format.comment_marker(file_body, comment)?
         save_edit_message(ctx, editor_message(file_body, snapshot, marker, written, mut warnings)?)?
     } else {
-        save_edit_message(ctx, file_body)?
+        // The cleaned copy goes with the region; a failure is met again outside it.
+        var failed = false
+        region saving {
+            let body = commit_format.cleanup(raw, file_mode, comment, false) else |_| {
+                failed = true
+                List[byte]()
+            }
+            if !failed { save_edit_message(ctx, body) else |_| { failed = true } }
+        }
+        if failed {
+            save_edit_message(ctx, commit_format.cleanup(raw, file_mode, comment, false)?)?
+        }
     }
     let empty_tree = object.identify("tree", [])?
     var old_tree = owned_id(empty_tree)
@@ -548,7 +559,10 @@ fn dispatch(
     if !value.allow_empty_message && commit_format.message_empty(message, cleanup_setting, false)? {
         return Failure("Aborting commit due to empty commit message.")
     }
-    let log_message = owned(message)
+    // A reflog has the first line alone, as it was before any repair.
+    var first = 0
+    while first < message.len && message[first] != 10 as byte { first += 1 }
+    let log_message = message[0..first]
     var encoding = ctx.repo.config["i18n.commitencoding"] else ""
     if encoding == "" && value.amend {
         for field in previous[0].fields {
@@ -557,10 +571,16 @@ fn dispatch(
     }
     if encoding == "" || encoding.lower() == "utf-8" {
         var repair = repaired_author
-        let _ = str_from_utf8(message) else |_| {
+        var broken = false
+        region decoding {
+            let _ = str_from_utf8(message) else |_| {
+                broken = true
+                ""
+            }
+        }
+        if broken {
             message = repaired_message(message)
             repair = true
-            ""
         }
         if repair {
             eprint(
