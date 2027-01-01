@@ -366,6 +366,7 @@ fn stage_placed(
     var comparisons = 0
     var candidates = tracked_candidates_counted(current.entries, paths, mut comparisons)
     var ignored = List[List[byte]]()
+    var ignores = ignore.cache()
     if !options.force && !options.update {
         for at in 0..paths.len {
             if paths[at].len == 0 || kinds[at] != 1 { continue }
@@ -373,9 +374,10 @@ fn stage_placed(
             var tracked = false
             for entry in current.entries { if under(entry.path, path) { tracked = true; break } }
             if tracked { continue }
-            if ignore.query_with_warnings(
+            if ignore.query_cached(
                 ctx.repo,
                 ctx.root,
+                mut ignores,
                 text(path)?,
                 true,
                 mut warnings,
@@ -393,9 +395,10 @@ fn stage_placed(
                 !selected(file.path, paths) &&
                 selector_inside(paths, file.path) &&
                 !options.force &&
-                ignore.query_with_warnings(
+                ignore.query_cached(
                     ctx.repo,
                     ctx.root,
+                    mut ignores,
                     text(file.path)?,
                     true,
                     mut warnings,
@@ -403,9 +406,10 @@ fn stage_placed(
                 (mut ignored).push(copy file.path)
             }
             if !selected(file.path, paths) || index_at(current.entries, file.path) >= 0 { continue }
-            let result = ignore.query_with_warnings(
+            let result = ignore.query_cached(
                 ctx.repo,
                 ctx.root,
+                mut ignores,
                 text(file.path)?,
                 file.kind == 1,
                 mut warnings,
