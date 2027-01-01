@@ -114,7 +114,11 @@ class Rows:
                              self.good(r, 'checkout', '-q', 'main')))
         self.same('message-amend', ['commit', '-q', '--amend', '--no-edit', '--allow-empty'],
                   lambda r: (file(r), self.good(r, 'commit', '-q', '--allow-empty', '-F', '.git/m')))
-        self.same('memory-message', ['commit', '-q', '--allow-empty', '-F', '.git/m'], file, below=196608)
+        # Counted in copies of the message over what a short one takes: nine today, and a tenth is red.
+        self.same('message-short', ['commit', '-q', '--allow-empty', '-F', '-'], data=b'subject\n')
+        short = self.rows[-1]['den'][4]
+        self.same('memory-message', ['commit', '-q', '--allow-empty', '-F', '.git/m'], file,
+                  below=short + len(text) * 19 // 2048)
         head, first = (self.good(self.seed, 'rev-parse', n).decode().strip() for n in ('HEAD', 'side'))
         who = 'Fixture <fixture@example.invalid> 1700000000 +0000'
 
