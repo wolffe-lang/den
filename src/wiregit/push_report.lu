@@ -10,8 +10,8 @@ fn outcome_ff(repo: repository.Repo, before: str, after: str) -> bool {
     let next = oid.parse("sha1", after) else |_| { return false }
     let a = revision.peel(repo, old, "peel") else |_| { return false }
     let b = revision.peel(repo, next, "peel") else |_| { return false }
-    if (object.read_object(repo, a, 16777216) else |_| { return false }).kind != "commit" ||
-        (object.read_object(repo, b, 16777216) else |_| { return false }).kind != "commit" {
+    if (checked_kind(repo, a) else |_| { return false }) != "commit" ||
+        (checked_kind(repo, b) else |_| { return false }) != "commit" {
         return false
     }
     ancestor(

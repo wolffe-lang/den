@@ -135,7 +135,7 @@ pub fn push_reported(
         if parts[0] != "" {
             let resolved = object.resolve(repo, parts[0])?
             id = oid.hex(resolved)?
-            kind = copy object.read_object(repo, resolved, 16777216)?.kind
+            kind = checked_kind(repo, resolved)?
         }
         (mut plans).push(PushPlan {
             force: override,
@@ -351,7 +351,7 @@ pub fn push_plans_observed(
                 return Unsupported("push would replace tag (use --force)")
             }
             let old_id = oid.parse("sha1", old)?, next_id = oid.parse("sha1", next)?
-            let _ = object.read_object(repo, old_id, 16777216) else |_| {
+            let _ = checked_kind(repo, old_id) else |_| {
                 reject_push(mut outcomes, "fetch first")
                 return Unsupported("push needs fetch first")
             }
@@ -361,8 +361,8 @@ pub fn push_plans_observed(
             let next_tip = revision.peel(repo, next_id, "peel") else |e| {
                 return Unsupported("push new tag peel: {e}")
             }
-            if object.read_object(repo, old_tip, 16777216)?.kind != "commit" ||
-                object.read_object(repo, next_tip, 16777216)?.kind != "commit" {
+            if checked_kind(repo, old_tip)? != "commit" ||
+                checked_kind(repo, next_tip)? != "commit" {
                 reject_push(mut outcomes, "needs force")
                 return Unsupported("push non-commit update requires force")
             }
@@ -654,8 +654,8 @@ pub fn receive(repo: repository.Repo, c: transport.Channel) -> () ! object.Store
                     reason = "deletion prohibited"
                 }
             } else {
-                let body = object.read_object(repo, oid.parse("sha1", u.after)?, 16777216)?
-                if u.name.starts_with("refs/heads/") && body.kind != "commit" {
+                let kind = checked_kind(repo, oid.parse("sha1", u.after)?)?
+                if u.name.starts_with("refs/heads/") && kind != "commit" {
                     reason = "non-commit object"
                 }
                 if reason == "" &&

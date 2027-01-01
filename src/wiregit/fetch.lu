@@ -141,8 +141,7 @@ fn fetch_selected(
     defer object.release(mut reader)
     for reference in refs.list(repo, "refs/")? {
         let name = oid.hex(reference.id)?
-        let body = object.read_loaded(reader, reference.id, 16777216)?
-        if body.kind == "commit" && !(had[name] else false) {
+        if loaded_kind(reader, reference.id)? == "commit" && !(had[name] else false) {
             (mut haves).push(copy name)
             had[name] = true
         }
@@ -150,11 +149,7 @@ fn fetch_selected(
     for reference in advertised {
         if reference.id == "unborn" || (wanted[reference.id] else false) { continue }
         wanted[reference.id] = true
-        let _ = object.read_loaded(
-            reader,
-            oid.parse("sha1", reference.id)?,
-            16777216,
-        ) else |e| match e {
+        let _ = loaded_kind(reader, oid.parse("sha1", reference.id)?) else |e| match e {
             not_found => { (mut wants).push(copy reference.id); continue },
             invalid => { return invalid },
             invalid_oid => { return invalid_oid },
@@ -399,8 +394,9 @@ fn clone_into(
         if reference.name == "HEAD" || reference.id == "unborn" { continue }
         var name = copy reference.name
         if name.starts_with("refs/heads/") {
-            let body = object.read_loaded(reader, oid.parse("sha1", reference.id)?, 16777216)?
-            if body.kind != "commit" { return invalid }
+            if loaded_kind(reader, oid.parse("sha1", reference.id)?)? != "commit" {
+                return invalid
+            }
         }
         if !bare && name.starts_with("refs/heads/") { name = "refs/remotes/origin/{name[11..]}" }
         // Every transport's clone packs its refs, as the pinned Git's does
@@ -556,8 +552,9 @@ fn fetch_into_context(
         if reference.name == source && reference.id != "unborn" {
             let before = refs.optional(repo, destination)?
             if destination.starts_with("refs/heads/") {
-                let body = object.read_object(repo, oid.parse("sha1", reference.id)?, 16777216)?
-                if body.kind != "commit" { return invalid }
+                if checked_kind(repo, oid.parse("sha1", reference.id)?)? != "commit" {
+                    return invalid
+                }
             }
             if before.len > 0 && !force {
                 let old = oid.hex(before[0])?

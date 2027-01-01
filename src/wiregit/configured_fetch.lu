@@ -74,8 +74,7 @@ fn named_fetch(
     defer object.release(mut reader)
     for reference in advertised {
         if reference.id == "unborn" { continue }
-        if object.read_loaded(reader, oid.parse("sha1", reference.id)?, 16777216)?.kind !=
-            "commit" {
+        if loaded_kind(reader, oid.parse("sha1", reference.id)?)? != "commit" {
             return Unsupported("remote branch does not name a commit")
         }
         available[reference.name] = true
