@@ -189,18 +189,18 @@ class Rows:
         self.same('message-tag', ['tag', '-a', '-F', '.git/m', 'v1'], file)
         self.same('message-merge', ['merge', '-q', '--no-ff', '-F', '.git/m', 'other'],
                   lambda r: (file(r), self.good(r, 'checkout', '-q', '-b', 'other'), self.good(r, 'commit', '-q', '--allow-empty', '-m', 'o'),
-                             self.good(r, 'checkout', '-q', 'main')), below=short + len(text) * 56 // 10240)
+                             self.good(r, 'checkout', '-q', 'main')), below=short + len(text) * 47 // 10240)
         self.same('message-amend', ['commit', '-q', '--amend', '--no-edit', '--allow-empty'],
                   lambda r: (file(r), self.good(r, 'commit', '-q', '--allow-empty', '-F', '.git/m')),
-                  below=short + len(text) * 66 // 10240)
+                  below=short + len(text) * 55 // 10240)
         self.merges()
         self.same('memory-message', ['commit', '-q', '--allow-empty', '-F', '.git/m'], file,
-                  below=short + len(text) * 56 // 10240)
+                  below=short + len(text) * 47 // 10240)
         # Lines that differ are stored in more than 64 KiB, and read back in one buffer: no copy of the message beside it.
         lines = (hashlib.sha256(str(i).encode()).hexdigest()[:16] for i in range(470000))
         mixed = ('subject\n\n' + ''.join(f'line {x} of the message\n' for x in lines)).encode()
         self.same('memory-message-mixed', ['commit', '-q', '--allow-empty', '-F', '.git/m'],
-                  lambda r: (r / '.git/m').write_bytes(mixed), below=short + len(mixed) * 67 // 10240)
+                  lambda r: (r / '.git/m').write_bytes(mixed), below=short + len(mixed) * 57 // 10240)
         head, first = (self.good(self.seed, 'rev-parse', n).decode().strip() for n in ('HEAD', 'side'))
         who = 'Fixture <fixture@example.invalid> 1700000000 +0000'
 
