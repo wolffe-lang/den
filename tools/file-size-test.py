@@ -83,6 +83,8 @@ class Rows:
             status, out, err, peak = self.run(tool, args, repo, data)
             seen.append([status, hashlib.sha256(out).hexdigest(), self.state(repo), err.decode()[:300], peak])
         ok = seen[0][:3] == seen[1][:3] and (below is None or seen[1][4] < below)
+        if below is not None:
+            print(f'HELD {name} den_kib={seen[1][4]} below={below} git_kib={seen[0][4]}', flush=True)
         self.note(name, ok, git=seen[0], den=seen[1])
 
     def merges(self):
@@ -142,7 +144,7 @@ class Rows:
                 path.write_bytes(data)
             return put
         self.same('loose-whole', ['cat-file', '-p', oid], stored(whole))
-        self.same('memory-loose', ['cat-file', '-p', oid], stored(whole), below=self.rows[0]['den'][4] + len(body) * 5 // 2048)
+        self.same('memory-loose', ['cat-file', '-p', oid], stored(whole), below=self.short + len(body) * 5 // 2048)
         other = 'ab' * 20
         long, short = (b'blob %d\0' % (len(body) + n) + body for n in (1, -1))
         for name, data, at in (
@@ -176,7 +178,7 @@ class Rows:
         self.same('memory-config', ['config', '--get', 'x.k5'], values, below=49152)
         # A bound is counted in copies of the message over what a short one takes, half a copy above today's.
         self.same('message-short', ['commit', '-q', '--allow-empty', '-F', '-'], data=b'subject\n')
-        short = self.rows[-1]['den'][4]
+        short = self.short = self.rows[-1]['den'][4]
         text = ('subject\n\n' + 'a line of the body of this message\n' * 500000).encode()
         assert len(text) > 16777216
 
