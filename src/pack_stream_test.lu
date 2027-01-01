@@ -1,6 +1,62 @@
 //! member: false
 
+use hash
 use pack
+
+// What decode says of a stream, "" when it takes it.
+fn answer(data: List[byte], bases: List[pack.Body]) -> str {
+    var said = ""
+    let _ = pack.decode(data, bases) else |e| {
+        said = match e {
+            Unsupported(text) => copy text,
+            _ => "{e}",
+        }
+        List[pack.Body]()
+    }
+    said
+}
+
+fn joined(a: List[byte], b: List[byte]) -> List[byte] {
+    var out = copy a
+    for x in b { (mut out).push(x) }
+    out
+}
+
+// Entries that say they are one byte shorter or longer than they are. The first
+// byte of a small file's entry is its kind, 3, and four bits of size.
+fn claims(whole: List[byte]) {
+    let first = whole[12] as int
+    assert(first >> 4 == 3 && first > 48 && first < 63)
+    for (step, want) in [
+        (-1, "limit: a pack entry inflates past its declared size"),
+        (1, "invalid"),
+    ] {
+        var body = copy whole[0..whole.len - 20]
+        body[12] = (first + step) as byte
+        let signed = joined(body, hash.sum1(body))
+        assert(answer(signed, []) == want)
+    }
+}
+
+// A delta against an entry of the stream: both bodies come back byte for byte.
+fn thin() -> () ! pack.StreamErrors {
+    let base = pack.Body { kind: "blob", data: "a line that both have\n".repeat(40).bytes() }
+    let next = pack.Body {
+        kind: "blob",
+        data: "{"a line that both have\n".repeat(40)}one more\n".bytes(),
+    }
+    let encoded = pack.encode([copy base, copy next], "ref") else |_| { return invalid }
+    let names = pack.stream_refs(encoded.data)?
+    assert(names.len == 1)
+    let all = pack.decode(encoded.data, [])?
+    assert(all.len == 2)
+    for i in 0..2 {
+        // The writer puts the longer one first.
+        let want = if i == 0 then copy next else copy base
+        assert(all[i].kind == want.kind && all[i].data.len == want.data.len)
+        for k in 0..want.data.len { assert(all[i].data[k] == want.data[k]) }
+    }
+}
 
 fn check() -> () ! pack.StreamErrors {
     let input = [
@@ -11,6 +67,7 @@ fn check() -> () ! pack.StreamErrors {
         let encoded = pack.encode(input, mode) else |_| { return invalid }
         let decoded = pack.decode(encoded.data, [])?
         assert(decoded.len == 2)
+        if mode == "none" { claims(encoded.data) }
         let external = pack.stream_refs(encoded.data)?
         assert(external.len <= 2)
         var bad = copy encoded.data
@@ -34,6 +91,7 @@ fn check() -> () ! pack.StreamErrors {
 
 fn main() -> int {
     check() else |e| { eprint("{e}"); return 1 }
+    thin() else |e| { eprint("{e}"); return 1 }
     print(
         "vc15 pack stream: three representations and checksum/truncation/trailing refusals; zero skips",
     )

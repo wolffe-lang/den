@@ -470,7 +470,18 @@ fn loaded_kind(reader: object.Reader, id: oid.Oid) -> str ! object.StoreErrors {
 /// installation preserves the canonical identities, never persists a thin pack.
 pub fn import_pack(repo: repository.Repo, bytes: List[byte]) -> () ! object.StoreErrors {
     var bases = List[pack.Body](), total = 0
-    for name in pack.stream_refs(bytes)? {
+    // The stream is decoded twice, first for the names of its bases alone. What
+    // that takes goes with the region; a bad stream is met again outside it.
+    var names = List[str](), failed = false
+    region naming {
+        let found = pack.stream_refs(bytes) else |_| {
+            failed = true
+            List[str]()
+        }
+        for name in found { (mut names).push(copy name) }
+    }
+    if failed { names = pack.stream_refs(bytes)? }
+    for name in names {
         let id = oid.parse("sha1", name)?
         let body = object.read_object(repo, id, pack.object_limit()) else |e| match e {
             not_found => { continue },
