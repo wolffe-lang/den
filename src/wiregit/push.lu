@@ -496,24 +496,36 @@ fn receive_configuration(repo: repository.Repo) -> () ! object.StoreErrors {
 fn receive_limit() -> int { 2147483648 }
 
 fn receive_pack_bytes(c: transport.Channel) -> List[byte] ! object.StoreErrors {
-    var bytes = List[byte](), scan = pack.scan_begin()
-    loop {
-        let chunk = transport.read(c, 65536)?
-        if chunk.len == 0 { return truncated }
-        if chunk.len > receive_limit() - bytes.len {
-            return Unsupported("limit: a received pack larger than 2147483648 bytes")
+    var bytes = List[byte](), over = false, said = ""
+    // The scan keeps what it has inflated of the entry it is in; that goes with
+    // the region. A refusal's words leave it as a copy.
+    region scanning {
+        var scan = pack.scan_begin()
+        loop {
+            region reading {
+                let chunk = transport.read(c, 65536) else |_| { return io }
+                if chunk.len == 0 { return truncated }
+                over = chunk.len > receive_limit() - bytes.len
+                if !over { wire.append(mut bytes, chunk) }
+            }
+            if over { break }
+            let end = pack.scan_more(mut scan, bytes) else |e| match e {
+                truncated => { continue },
+                invalid => { return invalid },
+                limit => { return limit },
+                Unsupported(text) => {
+                    said = copy text
+                    break
+                },
+            }
+            if end < 0 { continue }
+            if end != bytes.len { return invalid }
+            break
         }
-        wire.append(mut bytes, chunk)
-        let end = pack.scan_more(mut scan, bytes) else |e| match e {
-            truncated => { continue },
-            invalid => { return invalid },
-            limit => { return limit },
-            Unsupported(text) => { return Unsupported(text) },
-        }
-        if end < 0 { continue }
-        if end != bytes.len { return invalid }
-        return bytes
     }
+    if over { return Unsupported("limit: a received pack larger than 2147483648 bytes") }
+    if said != "" { return Unsupported(said) }
+    bytes
 }
 
 // A written pack to a stream, in 64 KiB windows.
