@@ -228,9 +228,10 @@ fn send_pack_file(c: transport.Channel, file: PackFile) -> () ! object.StoreErro
             let want = if file.size - pos > 65515 then 65515 else file.size - pos
             let bytes = fs_read_at(fd, pos, want) else |_| { return io }
             if bytes.len == 0 { return truncated }
-            var payload = [1 as byte]
-            wire.append(mut payload, bytes)
-            transport.write(c, pktline.encode(payload)?)?
+            var front = pktline.front(bytes.len + 1)
+            (mut front).push(1 as byte)
+            transport.write(c, front)?
+            transport.write(c, bytes)?
             pos += bytes.len
         }
     }

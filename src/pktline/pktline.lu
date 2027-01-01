@@ -24,13 +24,18 @@ pub fn header(bytes: List[byte]) -> int ! Errors {
     n
 }
 
+/// The four digits before a payload of that many bytes, at most 65516.
+pub fn front(size: int) -> List[byte] {
+    let digits = "0123456789abcdef".bytes()
+    var out = List[byte]()
+    for shift in [12, 8, 4, 0] { (mut out).push(digits[size + 4 >> shift & 15]) }
+    out
+}
+
 /// Encode arbitrary binary payload with its inclusive length; limit above 65516 data bytes, never traps.
 pub fn encode(data: List[byte]) -> List[byte] ! Errors {
     if data.len > 65516 { return Unsupported("limit: a pkt-line payload longer than 65516 bytes") }
-    let n = data.len + 4
-    let digits = "0123456789abcdef".bytes()
-    var out = List[byte]()
-    for shift in [12, 8, 4, 0] { (mut out).push(digits[n >> shift & 15]) }
+    var out = front(data.len)
     for b in data { (mut out).push(b) }
     out
 }
