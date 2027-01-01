@@ -105,20 +105,25 @@ fn trace_matches(
 pub struct Counts { added: int, deleted: int }
 
 // Line spans as lines() makes them, with no bound on their number.
-fn spans(data: List[byte]) -> List[Line] {
+fn spans(data: List[byte], from: int, to: int) -> List[Line] {
     var result = List[Line]()
     // Earlier buffers from geometric growth stay alive through the count.
     // Include the final unterminated line, but never a phantom line after LF.
-    if data.len > 0 {
-        let tail = if data[data.len - 1] == 10 as byte then 0 else 1
-        (mut result).reserve(bytes_count(data, 10 as byte) + tail)
+    if to > from {
+        var ends = if data[to - 1] == 10 as byte then 0 else 1
+        if to - from == data.len {
+            ends += bytes_count(data, 10 as byte)
+        } else {
+            for i in from..to { if data[i] == 10 as byte { ends += 1 } }
+        }
+        (mut result).reserve(ends)
     }
-    var start = 0, pos = 0
+    var start = from, pos = from
     var hash: int = 0
-    while pos < data.len {
+    while pos < to {
         hash = hash * 33 + data[pos] as int & 0xffffffff
         pos += 1
-        if data[pos - 1] == 10 as byte || pos == data.len {
+        if data[pos - 1] == 10 as byte || pos == to {
             (mut result).push(Line { start: start, end: pos, hash: hash })
             start = pos
             hash = 0
@@ -236,12 +241,8 @@ pub fn counts(before: List[byte], after: List[byte]) -> Counts ! DeltaErrors {
     // The first line that lies whole in the common end begins after its first LF.
     while tail > 0 && before[before.len - tail] != 10 as byte { tail -= 1 }
     if tail > 0 { tail -= 1 }
-    line_counts(before[top..before.len - tail], after[top..after.len - tail])
-}
-
-fn line_counts(before: List[byte], after: List[byte]) -> Counts {
-    let left = spans(before)
-    let right = spans(after)
+    let left = spans(before, top, before.len - tail)
+    let right = spans(after, top, after.len - tail)
     var low = 0
     while low < left.len && low < right.len && equal_line(before, left[low], after, right[low]) {
         low += 1

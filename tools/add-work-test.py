@@ -41,7 +41,7 @@ def mark(destination):
             ('object/raw.lu', '\npub fn identify(', 'hash'),
             ('object/raw.lu', '\npub fn identify_framed(', 'hash'),
             ('zlib/deflate.lu', '\npub fn make_tables(', 'tables'),
-            ('difftext/lines.lu', '\nfn spans(', 'split {data.len}'),
+            ('difftext/lines.lu', '\nfn spans(', 'split {to - from}'),
             ('repository/repository.lu', '\npub fn open(', 'open')):
         path = tree / file
         text = path.read_text()
