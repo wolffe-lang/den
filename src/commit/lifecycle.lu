@@ -188,7 +188,7 @@ fn prepare_commit_index(
         for tree in trees.objects { (mut ids).push(copy tree.id) }
         let trusted = index.cached_trees(tx.value) else |_| List[oid.Oid]()
         let stored = object.stored_secured(mut reader, ids, trusted)?
-        index.write_trees(ctx.repo, trees, stored)?
+        index.write_trees_of(ctx.repo, tx.value, trees, stored)?
         install_cache(mut tx.value, trees.cache)
     }
     if racy.len > 0 {

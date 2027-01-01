@@ -382,11 +382,18 @@ pub fn build_trees(value: Index) -> TreeAssembly ! IndexErrors {
     build_trees_counted(value, mut compares)?
 }
 
+/// build_trees without the bodies of the trees that named lists. A caller that
+/// finds such a tree is not stored has to build them whole: see write_trees_of.
+pub fn build_trees_but(value: Index, named: List[oid.Oid]) -> TreeAssembly ! IndexErrors {
+    var compares = 0, moves = 0
+    build_trees_impl(value, mut compares, mut moves, true, named)?
+}
+
 /// build_trees for callers that read only root and cache, discarding every
 /// directory's tree body inside its own region as soon as it is hashed.
 pub fn build_tree_root_cache(value: Index) -> TreeAssembly ! IndexErrors {
     var compares = 0, moves = 0
-    build_trees_impl(value, mut compares, mut moves, false)?
+    build_trees_impl(value, mut compares, mut moves, false, [])?
 }
 
 /// build_trees, adding to compares each comparison of a directory's path that
@@ -411,7 +418,7 @@ pub fn build_trees_work(
     mut compares: int,
     mut moves: int,
 ) -> TreeAssembly ! IndexErrors {
-    build_trees_impl(value, mut compares, mut moves, true)?
+    build_trees_impl(value, mut compares, mut moves, true, [])?
 }
 
 fn build_trees_impl(
@@ -419,6 +426,7 @@ fn build_trees_impl(
     mut compares: int,
     mut moves: int,
     keep_objects: bool,
+    named: List[oid.Oid],
 ) -> TreeAssembly ! IndexErrors {
     check_version(value.version)?
     validate_entries(value.entries)?
@@ -502,6 +510,8 @@ fn build_trees_impl(
     dirs[0].last = value.entries.len
     var objects = List[TreeObject]()
     if keep_objects { (mut objects).reserve(dirs.len) }
+    var without = Map[str, bool]()
+    for id in named { without[oid.hex(id)?] = true }
     var at = dirs.len
     while at > 0 {
         at -= 1
@@ -519,7 +529,9 @@ fn build_trees_impl(
                 } else {
                     owned_path(value.entries[dirs[at].first].path[0..dirs[at].path_len])
                 }
-                (mut objects).push(copy TreeObject { path: dir_path, id: copy id, data: data })
+                let left_out = named.len > 0 && (without[oid.hex(id)?] else false)
+                let body = if left_out { List[byte]() } else { data }
+                (mut objects).push(copy TreeObject { path: dir_path, id: copy id, data: body })
             }
             dirs[at].id = id_bytes
         } else {

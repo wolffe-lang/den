@@ -7,7 +7,10 @@ use worktree
 // The trees of a commit. A build keeps no more than its assembly and a few words for
 // each directory (index.build_trees).
 fn commit_trees(value: index.Index) -> index.TreeAssembly ! CommitErrors {
-    index.build_trees(value)?
+    // Only a tree that is not stored is written, and the trees the record names
+    // are: their bodies, a third of what the entries take, are not kept.
+    let named = index.cached_trees(value) else |_| List[oid.Oid]()
+    index.build_trees_but(value, named)?
 }
 
 /// commit_trees for an index whose TREE record is known to be what its entries

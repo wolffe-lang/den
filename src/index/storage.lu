@@ -574,6 +574,28 @@ pub fn write_trees(
     }
 }
 
+/// write_trees for an assembly of build_trees_but(value, ..): one of the trees
+/// whose bodies were left out may have gone from the store, and then all of them
+/// are built again.
+pub fn write_trees_of(
+    repo: repository.Repo,
+    value: Index,
+    assembled: TreeAssembly,
+    stored: List[bool],
+) -> () ! IndexErrors {
+    if stored.len != assembled.objects.len { return invalid_index }
+    var bare = false
+    for i in 0..stored.len {
+        if !stored[i] && assembled.objects[i].data.len == 0 { bare = true }
+    }
+    if bare {
+        let whole = build_trees(value)?
+        write_trees(repo, whole, stored)?
+    } else {
+        write_trees(repo, assembled, stored)?
+    }
+}
+
 /// Git's line for a staged entry whose object is not stored.
 pub fn invalid_object_line(entry: Entry) -> str ! IndexErrors {
     let mode = object.mode_text(entry.mode) else |_| { return invalid_index }
