@@ -193,6 +193,7 @@ fn reconstruction_limit() -> int { 3 * object_limit() }
 fn capped(cap: int) -> str {
     if cap == 16777216 { return "limit: an object larger than 16777216 bytes" }
     if cap == 67108864 { return "limit: an object larger than 67108864 bytes" }
+    if cap == 536870912 { return "limit: an object larger than 536870912 bytes" }
     if cap == 1000000000 { return "limit: an object larger than 1000000000 bytes" }
     "limit: an object larger than its read allows"
 }

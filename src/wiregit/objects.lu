@@ -437,13 +437,42 @@ fn write_one(mut w: pack.Writer, mut reader: object.Reader, name: str) -> () ! o
     pack.writer_add(mut w, pack.Body { kind: body.kind, data: body.data }, name)?
 }
 
+// The type of an object, read whole and checked as any read is, its content let go.
+// A read that fails is made again outside the region, for its error.
+fn checked_kind(repo: repository.Repo, id: oid.Oid) -> str ! object.StoreErrors {
+    var kind = "", failed = false
+    region reading {
+        let body = object.read_object(repo, id, pack.object_limit()) else |_| {
+            failed = true
+            object.Object { kind: "", data: List[byte]() }
+        }
+        kind = copy body.kind
+    }
+    if failed { return copy object.read_object(repo, id, pack.object_limit())?.kind }
+    kind
+}
+
+// checked_kind through a batch reader.
+fn loaded_kind(reader: object.Reader, id: oid.Oid) -> str ! object.StoreErrors {
+    var kind = "", failed = false
+    region reading {
+        let body = object.read_loaded(reader, id, pack.object_limit()) else |_| {
+            failed = true
+            object.Object { kind: "", data: List[byte]() }
+        }
+        kind = copy body.kind
+    }
+    if failed { return copy object.read_loaded(reader, id, pack.object_limit())?.kind }
+    kind
+}
+
 /// Decode and validate the whole stream before any object is published. Loose
 /// installation preserves the canonical identities, never persists a thin pack.
 pub fn import_pack(repo: repository.Repo, bytes: List[byte]) -> () ! object.StoreErrors {
     var bases = List[pack.Body](), total = 0
     for name in pack.stream_refs(bytes)? {
         let id = oid.parse("sha1", name)?
-        let body = object.read_object(repo, id, 16777216) else |e| match e {
+        let body = object.read_object(repo, id, pack.object_limit()) else |e| match e {
             not_found => { continue },
             invalid => { return invalid },
             invalid_oid => { return invalid_oid },
@@ -465,8 +494,8 @@ pub fn import_pack(repo: repository.Repo, bytes: List[byte]) -> () ! object.Stor
             cross_device => { return cross_device },
             Unsupported(text) => { return Unsupported(text) },
         }
-        if body.data.len > 134217728 - total {
-            return Unsupported("limit: more than 134217728 bytes of thin pack bases")
+        if body.data.len > pack.object_limit() - total {
+            return Unsupported("limit: more than 536870912 bytes of thin pack bases")
         }
         total += body.data.len
         (mut bases).push(pack.Body { kind: copy body.kind, data: copy body.data })
@@ -533,7 +562,7 @@ pub fn ancestor(repo: repository.Repo, older: str, newer: str) -> bool ! object.
             let body = object.read_loaded(
                 reader,
                 oid.parse("sha1", name)?,
-                16777216,
+                pack.object_limit(),
             ) else |e| match e {
                 invalid => { return invalid },
                 invalid_oid => { return invalid_oid },
