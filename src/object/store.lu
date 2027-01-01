@@ -126,10 +126,11 @@ fn span(fd: int, start: int, count: int) -> List[byte] {
     out
 }
 
-// A loose object of more than 64 KiB into data, which is reserved once and is
-// the only copy (den#530): the file is read and inflated a MiB at a time, its
-// identity taken over what it made, and the header removed in place. Its type,
-// or "" when anything about it is not as it should be.
+// A loose object whose file is over 64 KiB, or which is itself over a MiB, into
+// data, which is reserved once and is the only copy (den#530): the file is read
+// and inflated a MiB at a time, its identity taken over what it made, and the
+// header removed in place. Its type, or "" when anything about it is not as it
+// should be.
 fn loose_large(fd: int, length: int, id: oid.Oid, cap: int, mut data: List[byte]) -> str {
     // A stored block shows nothing until it is there whole, up to 65,535 bytes.
     var named = front(fd, 1024)
@@ -196,14 +197,24 @@ fn loose_into(at: str, id: oid.Oid, cap: int, mut out: Object) -> int {
         out.kind = kind
         return 1
     }
-    var state = 1
+    // A file this small may still make an object of any size. Here one of up to
+    // a MiB is made, and its scratch freed; a larger one is read as a large file is.
+    let most = if cap < 1048576 then cap else 1048576
+    var state = 1, large = false
     region reading {
         let raw = span(f.fd, 0, length)
-        let value = decode(raw, id, cap) else |_| {
+        let value = decode(raw, id, most) else |e| {
             state = 2
+            large = most < cap && "{e}" == "limit"
             Object { kind: "", data: List[byte]() }
         }
         if state == 1 { out = copy value }
+    }
+    if large {
+        let kind = loose_large(f.fd, length, id, cap, mut out.data)
+        if kind == "" { return 2 }
+        out.kind = kind
+        return 1
     }
     state
 }
