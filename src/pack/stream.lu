@@ -24,7 +24,7 @@ fn stream_entries(data: List[byte]) -> (List[StreamEntry], int) ! StreamErrors {
     if data.len > object_limit() {
         return Unsupported("limit: a pack stream decoded whole larger than 536870912 bytes")
     }
-    var pos = 12, out = List[StreamEntry](), total = 0
+    var pos = 12, out = List[StreamEntry](), total = 0, past = false
     for _ in 0..count {
         let offset = pos
         if pos == data.len { return truncated }
@@ -68,22 +68,32 @@ fn stream_entries(data: List[byte]) -> (List[StreamEntry], int) ! StreamErrors {
                 "limit: more than 536870912 bytes of objects in a pack stream decoded whole",
             )
         }
-        let inflated = zlib.inflate(data[pos..], size) else |e| match e {
-            truncated => { return truncated },
-            limit => { return Unsupported("limit: a pack entry inflates past its declared size") },
-            _ => { return invalid },
+        // What inflating takes beside the body goes with the region.
+        var body = List[byte]()
+        region inflating {
+            let inflated = zlib.inflate(data[pos..], size) else |e| match e {
+                truncated => { return truncated },
+                limit => {
+                    past = true
+                    break
+                },
+                _ => { return invalid },
+            }
+            if inflated.data.len != size { return invalid }
+            pos += inflated.consumed
+            body = copy inflated.data
         }
-        if inflated.data.len != size { return invalid }
-        pos += inflated.consumed
         total += size
         (mut out).push(StreamEntry {
             offset: offset,
             kind: kind,
             base_offset: base_offset,
             base_name: base_name,
-            data: copy inflated.data,
+            data: body,
         })
     }
+    // Named outside the region it was met in, which left the loop.
+    if past { return Unsupported("limit: a pack entry inflates past its declared size") }
     if data.len - pos < 20 { return truncated }
     if !same(hash.sum1(data[0..pos]), data[pos..pos + 20]) { return invalid }
     (out, pos + 20)
@@ -114,23 +124,22 @@ pub fn stream_refs(data: List[byte]) -> List[str] ! StreamErrors {
 /// Resolve complete and thin streams with shared apply_delta and canonical
 /// object hashing. Returned bodies contain only the transmitted objects.
 pub fn decode(data: List[byte], bases: List[Body]) -> List[Body] ! StreamErrors {
-    let (entries, end) = stream_entries(data)?
+    var (entries, end) = stream_entries(data)?
     if end != data.len { return invalid }
     var out = List[Body](), ready = List[bool](), depth = List[int]()
     var offsets = Map[int, int](), names = Map[str, int](), external = Map[str, int]()
     var total = 0
     for i in 0..bases.len {
-        let body = copy bases[i]
-        if body.data.len > object_limit() {
+        if bases[i].data.len > object_limit() {
             return Unsupported("limit: a thin pack base larger than 536870912 bytes")
         }
-        if body.data.len > object_limit() - total {
+        if bases[i].data.len > object_limit() - total {
             return Unsupported(
                 "limit: more than 536870912 bytes of objects in a pack stream decoded whole",
             )
         }
-        total += body.data.len
-        let id = body_name(body) else |_| { return invalid }
+        total += bases[i].data.len
+        let id = body_name(bases[i]) else |_| { return invalid }
         external[id] = i
     }
     for i in 0..entries.len {
@@ -144,41 +153,55 @@ pub fn decode(data: List[byte], bases: List[Body]) -> List[Body] ! StreamErrors 
         var progress = false
         for i in 0..entries.len {
             if ready[i] { continue }
-            let entry = copy entries[i]
+            let kind = entries[i].kind
             var body = Body { kind: "", data: List[byte]() }
-            if entry.kind < 5 {
-                body.kind = match entry.kind {
+            if kind < 5 {
+                body.kind = match kind {
                     1 => "commit",
                     2 => "tree",
                     3 => "blob",
                     _ => "tag",
                 }
-                body.data = copy entry.data
+                // Taken over, not copied: no other entry reads this one's bytes.
+                body.data = entries[i].data
+                entries[i].data = List[byte]()
             } else {
-                var base = Body { kind: "", data: List[byte]() }, level = 1
-                if entry.kind == 6 {
-                    let slot = offsets[entry.base_offset] else -1
+                // The base is read where it lies.
+                var slot = -1, ext = -1, level = 1
+                if kind == 6 {
+                    slot = offsets[entries[i].base_offset] else -1
                     if slot < 0 { return invalid }
                     if !ready[slot] { continue }
-                    base = copy out[slot]
-                    level += depth[slot]
                 } else {
-                    let slot = names[entry.base_name] else -1
-                    let ext = external[entry.base_name] else -1
-                    if slot >= 0 {
-                        base = copy out[slot]
-                        level += depth[slot]
-                    } else if ext >= 0 {
-                        base = copy bases[ext]
-                    } else {
-                        continue
+                    slot = names[entries[i].base_name] else -1
+                    ext = external[entries[i].base_name] else -1
+                    if slot < 0 && ext < 0 { continue }
+                }
+                if slot >= 0 { level += depth[slot] }
+                if level > 64 { return Unsupported("limit: a delta chain deeper than 64") }
+                body = if slot >= 0 {
+                    Body {
+                        kind: copy out[slot].kind,
+                        data: apply_delta(
+                            out[slot].data,
+                            entries[i].data,
+                            object_limit(),
+                        ) else |_| {
+                            return invalid
+                        },
+                    }
+                } else {
+                    Body {
+                        kind: copy bases[ext].kind,
+                        data: apply_delta(
+                            bases[ext].data,
+                            entries[i].data,
+                            object_limit(),
+                        ) else |_| {
+                            return invalid
+                        },
                     }
                 }
-                if level > 64 { return Unsupported("limit: a delta chain deeper than 64") }
-                let bytes = apply_delta(base.data, entry.data, object_limit()) else |_| {
-                    return invalid
-                }
-                body = Body { kind: copy base.kind, data: bytes }
                 depth[i] = level
             }
             if body.data.len > object_limit() - total {
