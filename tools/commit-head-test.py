@@ -82,6 +82,14 @@ def old_trees(repo):
             f.write(zlib.compress(body))
         pos += 1
     assert pos == len(raw)
+    # Loose alone: a reader asks the packs first, and the census sees loose reads.
+    packs = list((repo / '.git/objects/pack').iterdir())
+    trees = {n.encode() for n in names.values()}
+    kept = [line.split()[0] for line in git(repo, 'rev-list', '--objects', '--all').splitlines()]
+    git(repo, 'pack-objects', '-q', '.git/objects/pack/pack',
+        data=b''.join(n + b'\n' for n in kept if n not in trees))
+    for path in packs:
+        path.unlink()
     return names
 
 
