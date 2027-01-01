@@ -28,17 +28,20 @@ import os
 from pathlib import Path
 import platform
 import re
+import runpy
 import shutil
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+FIXTURE = runpy.run_path(str(ROOT / 'tools/fixture-git.py'))
 FULL = b'# pack-refs with: peeled fully-peeled sorted \n'
 LIMIT = 16777216
 
 
 def run(tool, args, repo, **more):
-    p = subprocess.run([str(tool), *map(str, args)], cwd=repo, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    argv = FIXTURE['fixture_argv']([str(tool), *map(str, args)], os.environ['DEN_GIT'])
+    p = subprocess.run(argv, cwd=repo, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                        stderr=subprocess.PIPE, timeout=600, **more)
     return p.returncode, p.stdout, p.stderr
 
@@ -156,9 +159,11 @@ class Rows:
 
         def push(kind, names, want, before=b''):
             shutil.rmtree(target, ignore_errors=True)
-            good(self.git, ['init', '-q', '--bare', target], self.out)
+            FIXTURE['create_receiver'](self.git, target)
             good(self.git, ['config', 'core.logallrefupdates', 'false'], target)
             good(self.git, ['push', '-q', target.as_uri(), 'HEAD:refs/heads/main'], source)
+            # Git has received; den's receiver refuses this key.
+            good(self.git, ['config', '--unset', 'receive.autogc'], target)
             (target / 'packed-refs').write_bytes(FULL + before)
             old = self.refs_of(target)
             status, _, err = run(self.git, ['push', '-q', '--atomic', f'--receive-pack={self.den} receive-pack',
@@ -166,7 +171,9 @@ class Rows:
             new = self.refs_of(target)
             made = new.count(b'\n') - old.count(b'\n')
             left = [p.name for p in target.rglob('*.lock')] + [p.name for p in target.glob('den-*')]
-            self.note(f'atomic-{kind}', (status == 0, made) == want and not left and (made != 0 or new == old),
+            # A refusal must be the transaction's, for both names.
+            said = err.count(b'(atomic transaction failed)') == (0 if want[0] else 2)
+            self.note(f'atomic-{kind}', (status == 0, made) == want and said and not left and (made != 0 or new == old),
                       status=status, made=made, left=left, err=err.decode()[-300:])
         commit = self.ids[0]
         (source / '.git/packed-refs').write_bytes(FULL + ''.join(f'{commit} refs/t/{i:05}\n' for i in range(10001)).encode())
