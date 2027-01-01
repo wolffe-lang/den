@@ -63,15 +63,25 @@ fn owned_flat(entries: List[worktree.FlatEntry]) -> List[worktree.FlatEntry] {
     out
 }
 
-fn read_commit(repo: repository.Repo, id: oid.Oid) -> object.Headers ! CommitErrors {
+// A commit with its message, or with its headers alone. What reading it takes goes
+// with the region; one that fails is read again outside it, for its error.
+fn read_commit(repo: repository.Repo, id: oid.Oid, whole: bool) -> object.Headers ! CommitErrors {
+    var failed = false
+    let headers = copy region {
+        parsed_commit(repo, id, whole) else |_| {
+            failed = true
+            object.Headers { fields: List[object.Header](), message: List[byte]() }
+        }
+    }
+    if failed { return parsed_commit(repo, id, whole)? }
+    headers
+}
+
+fn parsed_commit(repo: repository.Repo, id: oid.Oid, whole: bool) -> object.Headers ! CommitErrors {
     let stored = object.read_object(repo, id, 1000000000)?
     if stored.kind != "commit" { return invalid_header }
-    // Materialize nested borrowed views before handing them to owned builders.
-    let bytes = owned(stored.data)
-    let parsed = object.parse_commit(bytes, "sha1")?
-    var fields = List[object.Header]()
-    for field in parsed.fields { (mut fields).push(object.Header { key: field.key, value: owned(field.value) }) }
-    object.Headers { fields: fields, message: owned(parsed.message) }
+    if whole { return object.parse_commit(stored.data, "sha1")? }
+    object.commit_headers(stored.data, "sha1")?
 }
 
 fn parents_of(headers: object.Headers) -> List[oid.Oid] ! CommitErrors {

@@ -53,11 +53,15 @@ fn header_fields(data: List[byte], mut fields: List[Header]) -> int ! {invalid_h
 
 /// Serialize preserved fields exactly; reject injection of unprefixed new headers.
 pub fn build_headers(headers: Headers) -> List[byte] ! {invalid_header} {
+    joined(headers.fields, headers.message)?
+}
+
+fn joined(fields: List[Header], message: List[byte]) -> List[byte] ! {invalid_header} {
     var out = List[byte]()
-    var size = headers.message.len + 1
-    for field in headers.fields { size += field.key.len + field.value.len + 2 }
+    var size = message.len + 1
+    for field in fields { size += field.key.len + field.value.len + 2 }
     (mut out).reserve(size)
-    for field in headers.fields {
+    for field in fields {
         if field.key.len == 0 { return invalid_header }
         for b in field.key.bytes() {
             if b as int <= 32 || b as int >= 127 { return invalid_header }
@@ -74,7 +78,7 @@ pub fn build_headers(headers: Headers) -> List[byte] ! {invalid_header} {
         (mut out).push(10 as byte)
     }
     (mut out).push(10 as byte)
-    for b in headers.message { (mut out).push(b) }
+    for b in message { (mut out).push(b) }
     out
 }
 
@@ -96,6 +100,14 @@ pub fn check_commit(data: List[byte], algorithm: str) -> () ! HeaderErrors {
     var fields = List[Header]()
     let _ = header_fields(data, mut fields)?
     commit_fields(fields, algorithm)?
+}
+
+/// parse_commit for a caller that wants the headers: the message is left empty.
+pub fn commit_headers(data: List[byte], algorithm: str) -> Headers ! HeaderErrors {
+    var fields = List[Header]()
+    let _ = header_fields(data, mut fields)?
+    commit_fields(fields, algorithm)?
+    Headers { fields: fields, message: List[byte]() }
 }
 
 fn commit_fields(fields: List[Header], algorithm: str) -> () ! HeaderErrors {
@@ -132,7 +144,7 @@ pub fn build_commit(
     (mut fields).push(Header { key: "author", value: author.bytes() })
     (mut fields).push(Header { key: "committer", value: committer.bytes() })
     if encoding != "" && encoding.lower() != "utf-8" { (mut fields).push(Header { key: "encoding", value: encoding.bytes() }) }
-    build_headers(Headers { fields: fields, message: copy message })?
+    joined(fields, message)?
 }
 
 /// Generic tag parsing retains unknown fields; strict mktag adds validation.
@@ -168,5 +180,5 @@ pub fn build_tag(
         Header { key: "tag", value: name.bytes() },
         Header { key: "tagger", value: tagger.bytes() },
     ]
-    build_headers(Headers { fields: fields, message: copy message })?
+    joined(fields, message)?
 }

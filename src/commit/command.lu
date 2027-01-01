@@ -256,7 +256,7 @@ fn dispatch(
     hooks_empty(ctx)?
     var previous = List[object.Headers]()
     if expected.commits.len == 1 {
-        (mut previous).push(read_commit(ctx.repo, expected.commits[0])?)
+        (mut previous).push(read_commit(ctx.repo, expected.commits[0], value.amend)?)
     }
     var parents = List[oid.Oid]()
     if value.amend {
@@ -284,7 +284,7 @@ fn dispatch(
         let data = str_from_utf8(repository.read_bytes("{ctx.repo.gitdir}/MERGE_HEAD", 4096)?)?
         for name in data.lines() {
             let id = oid.parse("sha1", name)?
-            let _ = read_commit(ctx.repo, id)?
+            let _ = read_commit(ctx.repo, id, false)?
             (mut parents).push(id)
         }
     }
@@ -500,7 +500,10 @@ fn dispatch(
     if value.amend {
         var parent_tree = owned_id(empty_tree)
         if parents.len == 1 {
-            parent_tree = oid.parse("sha1", header(read_commit(ctx.repo, parents[0])?, "tree")?)?
+            parent_tree = oid.parse(
+                "sha1",
+                header(read_commit(ctx.repo, parents[0], false)?, "tree")?,
+            )?
         }
         if !value.allow_empty && parents.len < 2 && oid.equal(trees.root, parent_tree) {
             emit_warnings(warnings)
@@ -523,7 +526,7 @@ fn dispatch(
             "sha1",
             str_from_utf8(repository.read_bytes("{ctx.repo.gitdir}/{marker}", 128)?)?.trim(),
         )?
-        let stored = kept_bytes(header_bytes(read_commit(ctx.repo, pick_id)?, "author")?)
+        let stored = kept_bytes(header_bytes(read_commit(ctx.repo, pick_id, false)?, "author")?)
         if value.date != "" {
             author = commit_format.parse_identity(text(stored.bytes)?)?
             author.date = selected_date(value.date)?
