@@ -103,7 +103,10 @@ class Rows:
                  for kind, message in kinds.items()
                  for how, extra in (('commit', []), ('clash', []), ('stopped', ['--no-commit']), ('squash', ['--squash']))]
         cases += [(f'{name}-{how}', b'one\n', how == 'clash', ['merge', '-q', *args, 'other']) for name, args in forms[1:] for how in ('commit', 'clash')]
+        # commit reads what the stopped merge left, and cleans it then.
+        cases += [(f'{kind}-finished', kinds[kind], False, ['merge', '-q', '--no-commit', '-F', '.git/m', 'other']) for kind in ('line', 'open', 'blank')]
         for name, message, clash, args in cases:
+            how = name.split('-')[-1]
             seen = []
             for tool in (self.git, self.den):
                 repo = self.out / 'copy'
@@ -111,6 +114,8 @@ class Rows:
                 shutil.copytree(self.seed, repo)
                 sides(message, clash)(repo)
                 status, out, err, _ = self.run(tool, args, repo)
+                if how == 'finished':
+                    status, out, err, _ = self.run(tool, ['commit', '-q', '--no-edit'], repo)
                 files = {n: (repo / '.git' / n).read_bytes().hex() if (repo / '.git' / n).exists() else None
                          for n in ('MERGE_MSG', 'MERGE_MODE', 'MERGE_HEAD', 'SQUASH_MSG')}
                 seen.append([status, files, self.good(repo, 'cat-file', 'commit', 'HEAD').decode('latin1')])
