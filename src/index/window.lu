@@ -1,0 +1,99 @@
+// The index file read a window at a time, for a command that needs its entries and
+// not its bytes: at 100,000 files the bytes are a fifth of what the entries take.
+use repository
+
+/// parse of the index file at path, of at most cap bytes, without its bytes beside
+/// its entries: a file larger than one window is read a window at a time, each in
+/// the place of the one before it. The answers and refusals are parse's over
+/// repository.read_bytes.
+pub fn parse_file(path: str, cap: int) -> Index ! IndexErrors {
+    var size = 0
+    region look {
+        let info = fs_stat(path) else |_| { [] }
+        if info.len > 1 { size = info[1] }
+    }
+    if size <= index_window() || size > cap { return parse(repository.read_bytes(path, cap)?)? }
+    var parses = 0
+    parse_windows(path, cap, mut parses)?
+}
+
+fn index_window() -> int { 65536 }
+
+// Room for any entry whose name length its flags can tell, padding and all.
+fn parse_ahead() -> int { 4400 }
+
+fn parse_windows(path: str, cap: int, mut parses: int) -> Index ! IndexErrors {
+    let fd = fs_open(path) else |e| match e {
+        not_found => { return not_found },
+        denied => { return denied },
+        io => { return io },
+    }
+    defer fs_close(fd) else |_| {}
+    let info = fs_fstat_record(fd) else |_| { return io }
+    let size = info[1]
+    if size > cap { return limit }
+    if size < 32 { return invalid_index }
+    let head = window_at(fd, 0, 12)?
+    if head.len != 12 || be4(head, 0) != 0x44495243 { return invalid_index }
+    let version = be4(head, 4)
+    check_version(version)?
+    let count = be4(head, 8)
+    if count > (size - 32) / 64 { return invalid_index }
+    var result = empty(version)?
+    (mut result.entries).reserve(count)
+    var run = parse_run()
+    var at = 12, span = index_window()
+    while result.entries.len < count {
+        // A window's bytes and the entries as parsed from it go with this region; what
+        // is kept is a copy of each entry. The entry before them comes along, for a
+        // name is told by the one before it, and its place judged by it.
+        var pos = 0
+        region window {
+            let bytes = window_at(fd, at, span)?
+            if bytes.len == 0 { return invalid_index }
+            let last = at + bytes.len >= size
+            let end = if last then size - 20 - at else bytes.len
+            var part = Index { version: version, entries: [], extensions: [] }
+            let known = result.entries.len
+            if known > 0 { (mut part.entries).push(copy result.entries[known - 1]) }
+            let first = part.entries.len
+            while known + part.entries.len - first < count && (last || holds_entry(bytes, pos)) {
+                parse_entry(bytes, end, mut pos, version, mut part, mut run)?
+            }
+            for i in first..part.entries.len {
+                (mut result.entries).push(copy part.entries[i])
+            }
+        }
+        // An entry that did not fit is read again in a window twice as long.
+        span = if pos == 0 then 2 * span else index_window()
+        at += pos
+    }
+    // The extensions are few and small beside the entries: whole, to the trailer.
+    let bytes = window_at(fd, at, size - at)?
+    if bytes.len != size - at || bytes.len < 20 { return invalid_index }
+    parse_extensions(bytes, 0, bytes.len - 20, mut result)?
+    parse_finish(result, run, mut parses)?
+    result
+}
+
+// At most span bytes of the file from at on; none at its end.
+fn window_at(fd: int, at: int, span: int) -> List[byte] ! {io} {
+    if span <= 0 { return List[byte]() }
+    fs_read_at(fd, at, span) else |e| match e {
+        eof => { return List[byte]() },
+        _ => { return io },
+    }
+}
+
+// Whether a whole entry surely lies in data at pos. A name of 4,095 bytes or more has
+// no length in its flags: its end is looked for.
+fn holds_entry(data: List[byte], pos: int) -> bool {
+    if data.len - pos < parse_ahead() { return false }
+    if data[pos + 60] as int & 15 != 15 || data[pos + 61] != 255 as byte { return true }
+    var at = pos + 64
+    while at < data.len {
+        if data[at] == 0 as byte { return at + 8 < data.len }
+        at += 1
+    }
+    false
+}

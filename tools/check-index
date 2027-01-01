@@ -30,6 +30,8 @@ for tier in native release; do
     tools/env python3 -I tools/presence-work-test.py --tier "$tier"
     tools/env python3 -I tools/index-check-work-test.py --wolf "$WOLF" --tier "$tier"
     tools/env python3 -I tools/index-read-work-test.py --wolf "$WOLF" --tier "$tier"
+    # The index file read by windows, as a command that writes it reads it, beside the same file read whole.
+    tools/env python3 -I tools/index-parse-file-test.py --tier "$tier"
     tools/env python3 -I tools/index-parse-work-test.py --wolf "$WOLF" --tier "$tier"
     tools/env python3 -I tools/index-hotloop-work-test.py --wolf "$WOLF" --tier "$tier"
 done

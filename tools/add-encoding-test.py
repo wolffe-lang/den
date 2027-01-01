@@ -32,6 +32,7 @@ def mark(destination):
     enter('index/index.lu', 'fn serialize_counted(', 'ADD-ENCODE index')
     enter('index/terminal.lu', 'fn terminal_encode(', 'ADD-ENCODE index')
     enter('index/index.lu', 'fn parse_counted(', 'INDEX-COPY parse')
+    enter('index/window.lu', 'fn parse_windows(', 'INDEX-COPY parse')
     enter('index/index.lu', 'fn serialize_for_write(', 'INDEX-COPY buffered')
     enter('index/staging.lu', 'fn stage_all(', 'INDEX-COPY dense')
     enter('index/replacements.lu', 'fn finish_replacements(', 'INDEX-COPY dense')

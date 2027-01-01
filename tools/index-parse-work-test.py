@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def find_fn_span(text, sig):
     start = text.index(sig)
-    brace = text.index('{', start)
+    brace = text.index(' {\n', start) + 1  # past the braces of an error set
     depth = 0
     pos = brace
     while pos < len(text):
@@ -55,16 +55,23 @@ def mark(dst):
     )
     be_start = text.index('fn be(')
     text = text[:be_start] + helper + text[be_start:]
+    # The count travels with the parse, from one entry to the next.
+    for old, new in (('struct ParseRun { ok: bool, special: bool }', 'struct ParseRun { ok: bool, special: bool, be: int, ppush: int }'),
+                     ('ParseRun { ok: true, special: false }', 'ParseRun { ok: true, special: false, be: 0, ppush: 0 }')):
+        assert text.count(old) == 1, old
+        text = text.replace(old, new)
+    _, brace, end = find_fn_span(text, 'fn parse_entry(')
+    body = text[brace + 1:end]
+    # Replace calls to be( (not be4/be2) inside parse_entry.
+    body = re.sub(r'\bbe\(', '_count_be(mut run.be, ', body)
+    body = body.replace('(mut path).push(', 'run.ppush += 1; (mut path).push(')
+    text = text[:brace + 1] + body + text[end:]
     start, brace, end = find_fn_span(text, 'pub fn parse_counted(')
     body = text[brace + 1:end]
-    # Replace calls to be( (not be4/be2) inside parse_counted.
-    body = re.sub(r'\bbe\(', '_count_be(mut _be, ', body)
-    body = body.replace('(mut path).push(', '_ppush += 1; (mut path).push(')
-    body = '\n    var _be: int = 0, _ppush: int = 0' + body
     ridx = body.rindex('    result\n')
     body = (
         body[:ridx]
-        + '    eprint("PARSE-WORK be={_be} ppush={_ppush}")\n'
+        + '    eprint("PARSE-WORK be={run.be} ppush={run.ppush}")\n'
         + body[ridx:]
     )
     text = text[:brace + 1] + body + text[end:]

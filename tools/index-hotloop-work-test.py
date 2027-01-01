@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def find_fn_span(text, sig):
     start = text.index(sig)
-    brace = text.index('{', start)
+    brace = text.index(' {\n', start) + 1  # past the braces of an error set
     depth = 0
     pos = brace
     while pos < len(text):
@@ -45,7 +45,7 @@ def find_fn_span(text, sig):
 def mark(dst):
     tree = Path(shutil.copytree(ROOT / 'src', dst))
 
-    # 1. Count `pos - start & 7` evaluations in parse_counted.
+    # 1. Count `pos - start & 7` evaluations in a parse.
     idx_path = tree / 'index/index.lu'
     text = idx_path.read_text()
     helper = (
@@ -56,12 +56,20 @@ def mark(dst):
     )
     be_start = text.index('fn be4(')
     text = text[:be_start] + helper + text[be_start:]
+    # The count travels with the parse, from one entry to the next.
+    for old, new in (('struct ParseRun { ok: bool, special: bool }', 'struct ParseRun { ok: bool, special: bool, padc: int }'),
+                     ('ParseRun { ok: true, special: false }', 'ParseRun { ok: true, special: false, padc: 0 }')):
+        assert text.count(old) == 1, old
+        text = text.replace(old, new)
+    _, brace, end = find_fn_span(text, 'fn parse_entry(')
+    body = text[brace + 1:end]
+    assert 'pos - start & 7' in body, 'pad mask not found in parse_entry'
+    body = body.replace('pos - start & 7', '_pad_rem(mut run.padc, pos - start)')
+    text = text[:brace + 1] + body + text[end:]
     _, brace, end = find_fn_span(text, 'pub fn parse_counted(')
     body = text[brace + 1:end]
-    assert 'pos - start & 7' in body, 'pad mask not found in parse_counted'
-    body = '\n    var _padc: int = 0' + body.replace('pos - start & 7', '_pad_rem(mut _padc, pos - start)')
     ridx = body.rindex('    result\n')
-    body = body[:ridx] + '    eprint("HOT-PAD checks={_padc}")\n' + body[ridx:]
+    body = body[:ridx] + '    eprint("HOT-PAD checks={run.padc}")\n' + body[ridx:]
     text = text[:brace + 1] + body + text[end:]
     idx_path.write_text(text)
 

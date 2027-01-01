@@ -55,6 +55,10 @@ fn read_matching(
     installed: List[byte],
     mut matched: bool,
 ) -> Index ! IndexErrors {
+    // Only a command that compares the bytes with what it installed needs them.
+    if installed.len == 0 && fs.exists("{repo.gitdir}/index") {
+        return parse_file("{repo.gitdir}/index", cap)?
+    }
     let data = repository.read_bytes("{repo.gitdir}/index", cap) else |e| match e {
         not_found => { return empty(version)? },
         denied => { return denied },
