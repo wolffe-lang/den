@@ -870,12 +870,54 @@ fn write_store(
     fail: str,
     secure_found: bool,
 ) -> oid.Oid ! StoreErrors {
+    let id = identify(kind, data)?
+    // A writer's tables are half a mebibyte, and a caller may write thousands of
+    // objects one by one: they go with this region. It is not run again for an
+    // error's message, as some steps leave the object stored.
+    var refused = "", raised = false
+    region one {
+        write_once(repo, kind, data, fail, id, secure_found) else |e| match e {
+            Unsupported(text) => {
+                refused = copy text
+                raised = true
+            },
+            invalid => { return invalid },
+            invalid_oid => { return invalid_oid },
+            unsupported_format => { return unsupported_format },
+            bad_header => { return bad_header },
+            bad_size => { return bad_size },
+            bad_oid => { return bad_oid },
+            truncated => { return truncated },
+            dictionary => { return dictionary },
+            checksum => { return checksum },
+            limit => { return limit },
+            trailing => { return trailing },
+            unsupported_level => { return unsupported_level },
+            not_found => { return not_found },
+            denied => { return denied },
+            io => { return io },
+            exists => { return exists },
+            unsupported => { return unsupported },
+            ambiguous => { return ambiguous },
+            cross_device => { return cross_device },
+        }
+    }
+    if raised { return Unsupported(refused) }
+    id
+}
+
+fn write_once(
+    repo: repository.Repo,
+    kind: str,
+    data: List[byte],
+    fail: str,
+    id: oid.Oid,
+    secure_found: bool,
+) -> () ! StoreErrors {
     var w = writer(repo)?
     defer release_writer(mut w)
     w.fail = fail
-    let id = identify(kind, data)?
     write_known(mut w, kind, data, 0, id, secure_found)?
-    id
 }
 
 /// What a command keeps from one loose object to the next: the repository opened
