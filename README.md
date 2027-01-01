@@ -1019,9 +1019,9 @@ while it is inflated, reserved once, and a MiB of its stream. The index reader
 has no application-sized cap on index bytes or object count and no separate
 pack-count refusal. The format's 32-bit count and native offset-overflow
 checks remain.
-Directory enumeration still materializes its entry list and refuses beyond
-8,192 entries; a streaming standard-library directory iterator is required
-before that guard can go. Directory memory is not constant. The remaining
+Directory enumeration materializes its entry list, however long: its memory
+grows with the number of packs, and a constant one needs a streaming
+directory iterator in the standard library. The remaining
 whole-object, received-pack and command-inventory limits are separate and
 unchanged. Ordinary reads check the pack binding and selected entry; full
 verification scans the checksums again. No persistent verification cache is
@@ -1284,8 +1284,8 @@ Deltas resolve depth-first from the whole objects, with the bodies on the
 walk's path bounded at 96 MiB (Git's `core.deltaBaseCacheLimit` default); a
 deeper subtree is revisited from its own reconstruction. Objects cap at
 512 MiB (`limit: a pack object larger than 536870912 bytes`), counts at
-400,000 and delta depth at 64. The reader no longer has a separate pack-count
-cap, but the 8,192-entry pack-directory guard remains as described above.
+400,000 and delta depth at 64. The reader has no cap on the number
+of packs or of files beside them.
 The fetch asks for no thin pack, so the received pack is self-contained. Its
 idx v2 and its reverse index (`.rev`, which Git writes by default) are written
 and installed with it: a clone keeps the pack, as Git does,

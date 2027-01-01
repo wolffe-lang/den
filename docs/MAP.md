@@ -1159,9 +1159,8 @@ compressed entries at that plus a sixteenth and 64 KiB.
 Reconstruction charges cumulative encoded, inflated and target sizes against
 three objects' worth and allows 64 delta links. These remaining payload
 accounting bounds are neither Git format limits nor peak-RSS guarantees:
-owned copies and codec scratch add memory. Directory scanning still caps 8,192 entries because the standard
-library returns a whole entry list. This is a streaming-iterator prerequisite,
-not a claim of constant directory memory. No persistent verification cache is
+owned copies and codec scratch add memory. Directory scanning has no cap on entries. The standard
+library returns a whole entry list, so its memory grows with the directory. No persistent verification cache is
 used: full checks rescan checksums, while ordinary reads check the pack binding
 and selected entry. A regular pack can be visible before its index. Readers
 retry such a listing once, then search the indexed packs; abbreviation counts

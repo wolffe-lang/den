@@ -10,6 +10,8 @@
   its own index. A pack without one is refused by name.
 - `repack -d` removes such a file before the packs it names, so that a cut leaves
   none that names a missing pack. `fsck` refuses a damaged one by name.
+- A repository may hold any number of packs. den refused one with more than 8,192 files
+  in `objects/pack`, about 4,000 packs.
 
 ### add and commit do less
 
