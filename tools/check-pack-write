@@ -23,6 +23,8 @@ for tier in native release; do
     "$WOLF" build $flag --deny-warnings src/pack_copy_test.lu -o "target/$tier/pack-copy-test"
     tools/env python3 -I tools/pack-copy-test.py --tier "$tier"
     tools/env python3 -I tools/push-work-test.py --wolf "$WOLF" --tier "$tier"
+    # den#620: many small objects are served with each part of the index read about once.
+    tools/env python3 -I tools/serve-many-test.py --tier "$tier"
     "$WOLF" build $flag --deny-warnings probes/pack-write-client/main.lu -o "target/$tier/pack-write-client"
     "$WOLF" build $flag --deny-warnings probes/pack-client/main.lu -o "target/$tier/pack-client"
     tools/env python3 -I tools/pack-write-test.py --tier "$tier"
