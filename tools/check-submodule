@@ -31,6 +31,8 @@ for tier in native release; do
     # A plain clone on every transport, byte for byte, and switch, checkout
     # and reset where branches have upstreams (den#77).
     tools/env python3 -I tools/clone-work-test.py --tier "$tier"
+    # A local clone copies a store of any number of files.
+    tools/env python3 -I tools/clone-many-test.py --tier "$tier"
 done
 # A failed live clone's problem carries Git's own words (no network).
 tools/env python3 -I tools/submodule-live-test.py --self-test
