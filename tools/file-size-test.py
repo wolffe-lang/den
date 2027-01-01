@@ -16,11 +16,13 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+FIXTURE = runpy.run_path(str(ROOT / 'tools/fixture-git.py'))
 ZERO = '0' * 40
 
 
@@ -35,7 +37,7 @@ class Rows:
 
     def run(self, tool, args, repo, data=None):
         report = self.out / 'report'
-        p = subprocess.run([str(self.parent), str(report), tool, *map(str, args)], cwd=repo, input=data or b'',
+        p = subprocess.run([str(self.parent), str(report), *FIXTURE['fixture_argv']([tool, *map(str, args)], self.git)], cwd=repo, input=data or b'',
                            capture_output=True, timeout=900)
         status, peak = report.read_text().split()[:2]
         return int(status), p.stdout, p.stderr, int(peak)
