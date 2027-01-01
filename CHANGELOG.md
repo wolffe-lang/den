@@ -21,6 +21,10 @@
   (den#241). None of these bounds is left. Commits and tags are read up to the
   1,000,000,000 bytes of any other object, but by `log` and `show`, which still stop
   at a commit of 16 MiB.
+- A commit is read back after it is written, as before, but without more copies of its
+  message: a 17 MB one took nine copies and takes about six.
+- An object stored in 64 KiB or less that is itself over 1 MiB is read in one buffer.
+  Reading one of 17 MB held five copies of it.
 
 ### Receiving a large file takes time by its size
 
