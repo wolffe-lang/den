@@ -5,7 +5,7 @@ Git prints `diff A B`, `show`, `log --stat` and the show of a merge with every u
 
   pairs-unread-N    those commands, at two sizes, with the unchanged directories deleted: Git's bytes and its exit
   pairs-reads       what `log --stat` of 100 commits over 2,000 files reads of the pack beyond plain `log`, a commit
-  pairs-memory      what one more commit of it adds to the peak memory
+  pairs-memory      what one more commit of it adds to the peak memory beyond plain `log`
   pairs-shapes-*    every way two trees can differ, each display and path selection as Git prints it
   pairs-faults-*    a changed directory that is missing or is no directory: refused in the words of before den#501
 
@@ -122,10 +122,10 @@ class Pairs:
         reads = [self.reads(repo, ['log', *stat, '-n', '100']) for stat in ([], ['--stat'])]
         each = (reads[1] - reads[0]) / 100
         self.row('pairs-reads', each <= READS, 'pack reads a commit=%.1f at most %d (%d and %d)' % (each, READS, *reads))
-        peaks = [self.peak(repo, ['log', '--stat', '-n', str(n)]) for n in (10, 100)]
-        each = (peaks[1] - peaks[0]) * 1024 / 90
+        peaks = [self.peak(repo, ['log', *stat, '-n', str(n)]) for stat in ([], ['--stat']) for n in (10, 100)]
+        each = (peaks[3] - peaks[2] - peaks[1] + peaks[0]) * 1024 / 90
         self.row('pairs-memory', each <= MEMORY,
-                 'bytes a commit=%.0f at most %d (peaks %d and %d KiB)' % (each, MEMORY, *peaks))
+                 'bytes a commit=%.0f at most %d (peaks %s KiB)' % (each, MEMORY, peaks))
 
     def reads(self, repo, words):
         log = self.base / 'reads'
