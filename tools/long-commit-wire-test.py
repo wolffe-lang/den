@@ -10,6 +10,7 @@ so that a thin pack is sent where one may be. HELD prints what each den process 
   push-*, fetch-*, clone-*   17 MB of lines that differ, and 70 MB of one line repeated
   tag-*                      an annotated tag with such a message
   after-*                    a commit on top of the long one, sent alone
+  old-tip-*                  the long one is what the other side has: it is not asked for
   refuse-*                   an object past the one bound that is left says so
 """
 import argparse
@@ -79,7 +80,7 @@ class Rows:
     def pairs(self):
         return (('git-git', self.git, self.git), ('den-git', self.den, self.git), ('git-den', self.git, self.den), ('den-den', self.den, self.den))
 
-    def each(self, name, act, size, copies):
+    def each(self, name, act, size):
         """act(client, server) gives status, words, peaks and the repository that received."""
         want = None
         for label, client, server in self.pairs():
@@ -91,9 +92,10 @@ class Rows:
                 assert status == 0 and sound, err
                 continue
             within = True
+            bounds = dict(zip(('den-git-client', 'git-den-server', 'den-den-client', 'den-den-server'), COPIES[name]))
             for side, tool, peak, git_peak in zip(('client', 'server'), (client, server), peaks, plain):
                 if tool == self.den and status == 0:
-                    below = 12288 + int(copies[side] * size / 1024)
+                    below = 8192 + int(bounds[f'{label}-{side}'] * size / 1024)
                     within &= 0 < peak < below
                     print(f'HELD {name}-{label}-{side} den_kib={peak} below={below} git_kib={git_peak} copies={(peak - 8192) * 1024 / size:.2f}', flush=True)
             self.note(f'{name}-{label}', status == 0 and have == want and sound and within, status=status, err=err[-300:], refs=have == want, sound=sound,
@@ -120,7 +122,7 @@ class Rows:
         self.good(repo, 'commit', '-qam', 'after')
         return repo
 
-    def transfers(self, name, repo, size, copies):
+    def transfers(self, name, repo, size):
         def push(specs, have):
             def act(client, server):
                 target = self.bare(repo, *have)
@@ -142,15 +144,21 @@ class Rows:
             shutil.rmtree(source)
             return *result, target
         base = ['refs/heads/base:refs/heads/base']
-        self.each(f'push-{name}', push(['refs/heads/long:refs/heads/long'], base), size, copies['push'])
-        self.each(f'fetch-{name}', fetch(['refs/heads/long:refs/heads/long'], base), size, copies['fetch'])
-        self.each(f'clone-{name}', clone, size, copies['fetch'])
+        self.each(f'push-{name}', push(['refs/heads/long:refs/heads/long'], base), size)
+        self.each(f'fetch-{name}', fetch(['refs/heads/long:refs/heads/long'], base), size)
+        self.each(f'clone-{name}', clone, size)
         if name == '17-mb':
-            self.each('tag-push', push(['refs/tags/v1:refs/tags/v1'], base), size, copies['push'])
-            self.each('tag-fetch', fetch(['refs/tags/v1:refs/tags/v1'], base), size, copies['fetch'])
+            self.each('tag-push', push(['refs/tags/v1:refs/tags/v1'], base), size)
+            self.each('tag-fetch', fetch(['refs/tags/v1:refs/tags/v1'], base), size)
             over = ['refs/heads/long:refs/heads/long']
-            self.each('after-push', push(['refs/heads/main:refs/heads/long'], over), size, copies['push'])
-            self.each('after-fetch', fetch(['refs/heads/main:refs/heads/main'], over), size, copies['fetch'])
+            self.each('after-push', push(['refs/heads/main:refs/heads/long'], over), size)
+            # The old tip is here, only long. den once said that it had to be fetched first.
+            target = self.bare(repo, *over)
+            status, err, _ = self.call(self.den, self.git, 'push', [target.as_uri(), 'refs/heads/main:refs/heads/long'], repo)
+            self.note('old-tip-is-not-missing', status == 0 and 'fetch first' not in err and
+                      self.good(target, 'rev-parse', 'refs/heads/long') == self.good(repo, 'rev-parse', 'main'), status=status, err=err[-300:])
+            shutil.rmtree(target)
+            self.each('after-fetch', fetch(['refs/heads/main:refs/heads/main'], over), size)
 
     def refused(self):
         """A file whose header claims a byte more than is taken; den stops at the claim."""
@@ -172,13 +180,26 @@ class Rows:
         mixed = ('subject\n\n' + ''.join(f'line {hashlib.sha256(str(i).encode()).hexdigest()[:16]} of the message\n' for i in range(470000))).encode()
         same = ('subject\n\n' + 'a line of the body of this message\n' * 2000000).encode()
         assert len(mixed) > 1 << 24 and len(same) > 1 << 26
-        self.transfers('17-mb', self.work('mixed', mixed, mixed), len(mixed), COPIES)
-        self.transfers('70-mb', self.work('same', same), len(same), COPIES)
+        self.transfers('17-mb', self.work('mixed', mixed, mixed), len(mixed))
+        self.transfers('70-mb', self.work('same', same), len(same))
         self.refused()
 
 
-# The copies of a message each side may hold at once, over 12 MiB for the program itself.
-COPIES = dict(push=dict(client=99, server=99), fetch=dict(client=99, server=99))
+# The copies of the message that den may hold at once, over 8 MiB for the program itself: half a copy above what was
+# counted when each was written. den's client to Git, den's server to Git's client, and den's both to each other, where
+# the client's figure is the larger of the two.
+COPIES = {
+    'push-17-mb': (3.4, 7.3, 5.3, 5.3),
+    'fetch-17-mb': (4.1, 3.5, 4.2, 3.4),
+    'clone-17-mb': (4.1, 2.4, 4.1, 2.5),
+    'tag-push': (2.4, 5.2, 5.2, 5.2),
+    'tag-fetch': (4.2, 2.4, 4.3, 2.4),
+    'after-push': (4.4, 2.4, 4.4, 1.4),
+    'after-fetch': (1.8, 3.4, 3.4, 3.4),
+    'push-70-mb': (3.5, 5.6, 3.5, 2.9),
+    'fetch-70-mb': (2.8, 3.5, 3.5, 3.5),
+    'clone-70-mb': (3.9, 2.5, 3.8, 2.5),
+}
 
 
 def main():
