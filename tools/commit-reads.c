@@ -24,8 +24,9 @@ __attribute__((constructor)) static void loaded(void) {
     }
 }
 
-static void first_read(int fd, ssize_t n) {
-    if (output < 0 || n <= 0 || lseek(fd, 0, SEEK_CUR) != n) return;
+/* from is where the n bytes were read: a file's first read is the one at 0. */
+static void first_read(int fd, ssize_t n, off_t from) {
+    if (output < 0 || n <= 0 || from != 0) return;
     char path[PATH_MAX];
 #ifdef __APPLE__
     if (fcntl(fd, F_GETPATH, path) < 0) return;
@@ -78,11 +79,30 @@ ssize_t read(int fd, void *buf, size_t size) {
     ssize_t n = next(fd, buf, size);
 #endif
     int saved = errno;
-    first_read(fd, n);
+    first_read(fd, n, n > 0 ? lseek(fd, 0, SEEK_CUR) - n : -1);
+    errno = saved;
+    return n;
+}
+
+/* A read at a place of its own (pread) leaves the file's offset alone. */
+#ifdef __APPLE__
+static ssize_t census_at(int fd, void *buf, size_t size, off_t from) {
+    ssize_t n = pread(fd, buf, size, from);
+#else
+static ssize_t census_at(const char *name, int fd, void *buf, size_t size, off_t from) {
+    ssize_t (*next)(int, void *, size_t, off_t) = dlsym(RTLD_NEXT, name);
+    ssize_t n = next(fd, buf, size, from);
+#endif
+    int saved = errno;
+    first_read(fd, n, from);
     errno = saved;
     return n;
 }
 #ifdef __APPLE__
 __attribute__((used)) static struct { const void *new_fn, *old_fn; }
-    hook __attribute__((section("__DATA,__interpose"))) = {(void *)census, (void *)read};
+    hooks[] __attribute__((section("__DATA,__interpose"))) = {{(void *)census, (void *)read},
+                                                            {(void *)census_at, (void *)pread}};
+#else
+ssize_t pread(int fd, void *buf, size_t size, off_t from) { return census_at("pread", fd, buf, size, from); }
+ssize_t pread64(int fd, void *buf, size_t size, off_t from) { return census_at("pread64", fd, buf, size, from); }
 #endif
