@@ -119,6 +119,11 @@ class Rows:
         short = self.rows[-1]['den'][4]
         self.same('memory-message', ['commit', '-q', '--allow-empty', '-F', '.git/m'], file,
                   below=short + len(text) * 19 // 2048)
+        # Lines that differ are stored in more than 64 KiB, and read back in one buffer: no copy of the message beside it.
+        lines = (hashlib.sha256(str(i).encode()).hexdigest()[:16] for i in range(470000))
+        mixed = ('subject\n\n' + ''.join(f'line {x} of the message\n' for x in lines)).encode()
+        self.same('memory-message-mixed', ['commit', '-q', '--allow-empty', '-F', '.git/m'],
+                  lambda r: (r / '.git/m').write_bytes(mixed), below=short + len(mixed) * 67 // 10240)
         head, first = (self.good(self.seed, 'rev-parse', n).decode().strip() for n in ('HEAD', 'side'))
         who = 'Fixture <fixture@example.invalid> 1700000000 +0000'
 
