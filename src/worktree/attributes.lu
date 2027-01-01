@@ -122,12 +122,17 @@ fn attribute_line_done(mut lines: AttributeLines, whole: bool) {
 }
 
 fn attribute_lines_add(mut lines: AttributeLines, part: List[byte]) {
-    for b in part {
+    var at = 0
+    while at < part.len {
+        // Nothing more of a comment counts, nor of a line after a NUL.
+        if lines.what == 2 || lines.ended { at = attribute_line_end(part, at) }
+        if at == part.len { return }
+        let b = part[at]
+        at += 1
         if b == 10 as byte {
             attribute_line_done(mut lines, true)
             continue
         }
-        if lines.what == 2 || lines.ended { continue }
         if b == 0 as byte {
             lines.ended = true
             continue
