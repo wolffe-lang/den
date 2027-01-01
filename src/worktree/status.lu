@@ -205,8 +205,37 @@ fn renames(snapshot: Snapshot, options: StatusOptions) -> List[StatusRow] ! Work
     result
 }
 
+// path[0..end] as a key. Bytes that are no UTF-8 are told by their numbers,
+// behind a NUL, which no path has.
+fn path_key(path: List[byte], end: int) -> str {
+    str_from_utf8(path[0..end]) else |_| {
+        var key = "\0"
+        for i in 0..end { key = "{key}{path[i] as int}." }
+        key
+    }
+}
+
+// Every directory that has a row which is not ignored, and each such row's own
+// path, without a last slash.
+fn open_directories(rows: List[StatusRow]) -> Map[str, bool] {
+    var open = Map[str, bool]()
+    for row in rows {
+        if row.ignored { continue }
+        for i in 0..=row.path.len {
+            if i == row.path.len && !slashed(row.path) ||
+                i < row.path.len && row.path[i] == 47 as byte {
+                open[path_key(row.path, i)] = true
+            }
+        }
+    }
+    open
+}
+
 fn grouped(snapshot: Snapshot, rows: List[StatusRow], options: StatusOptions) -> List[StatusRow] {
     var result = List[StatusRow]()
+    let open = if options.ignored then open_directories(rows) else Map[str, bool]()
+    // Rows have paths of their own; only a directory can stand for several.
+    var directories = Map[str, bool]()
     for original in rows {
         if original.untracked && options.untracked == "no" { continue }
         if original.ignored && !options.ignored { continue }
@@ -217,36 +246,23 @@ fn grouped(snapshot: Snapshot, rows: List[StatusRow], options: StatusOptions) ->
                 let directory = row.path[0..i]
                 // A directory above every path given is not collapsed into.
                 if !selected(row.path[0..i + 1], options.paths) { continue }
-                var tracked = false
-                for entry in snapshot.index.entries {
-                    if under(entry.path, directory) { tracked = true; break }
-                }
-                if !tracked {
+                if !tracked_under(snapshot.index.entries, directory) {
                     // An untracked directory collapses whenever the index has
                     // no descendant, even with ignored children or staged-D
                     // rows. Ignored grouping is asymmetric: nonignored peers
                     // still prevent an ignored row from swallowing the directory.
-                    var mixed = false
-                    if row.ignored {
-                        for peer in rows {
-                            if under(peer.path, directory) && !peer.ignored {
-                                mixed = true
-                                break
-                            }
-                        }
-                    }
+                    let mixed = row.ignored && (open[path_key(row.path, i)] else false)
                     if !mixed { row.path = row.path[0..i + 1]; break }
                 }
             }
         }
-        var seen = false
-        for previous in result {
-            if previous.x == row.x && previous.y == row.y && compare(previous.path, row.path) == 0 {
-                seen = true
-                break
-            }
+        if slashed(row.path) {
+            let key = "{row.x}{row.y}{path_key(row.path, row.path.len)}"
+            let seen = directories[key] else false
+            if seen { continue }
+            directories[key] = true
         }
-        if !seen { (mut result).push(take row) }
+        (mut result).push(take row)
     }
     // Git emits three status sections even in short/porcelain/-z output.
     // Keep unsigned path order within each section, never interleave ignored
