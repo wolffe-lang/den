@@ -115,10 +115,10 @@ class Rows:
         self.note(f'memory-{name}', cost[1] < most, git=cost[0], den=cost[1], most=most)
         print(f'HELD memory-{name} den_bytes={cost[1]:.1f} below={most} git_bytes={cost[0]:.1f}', flush=True)
 
-    def once(self, name, setup, args, data, most):
-        """The same paths with a small file and with one of 200 KB, den's processor time."""
+    def once(self, name, setup, args, data, size, most):
+        """The same paths with a small file and with a large one, den's processor time."""
         cost = []
-        for text in (RULE, padded(200000)):
+        for text in (RULE, padded(size)):
             seen, _, cpu = self.run(self.den, setup(text), args, data)
             assert seen['exit'] in (0, 1), seen
             cost.append(cpu)
@@ -160,12 +160,12 @@ class Rows:
         self.same('stdin-quiet-none', repo, ['check-ignore', '-q', '--stdin'], b'a.c\nd/a.c\n')
         self.same('stdin-long-path', repo, ['check-ignore', '--stdin'], b'x/' * 300 + b'a.b\na.b\n')
         ask = ['check-ignore', '--stdin']
-        self.grown('path', (self.repo, ask, path * 10000), (self.repo, ask, path * 40000), 30000, 16)
+        self.grown('path', (self.repo, ask, path * 10000), (self.repo, ask, path * 40000), 30000, 8)
         status = COMMANDS['status']
-        self.grown('rule', (lambda: self.repo(text=rules(1)), status, b''), (lambda: self.repo(text=rules(40000)), status, b''), 40000, 1000)
-        self.grown('directory', (lambda: self.nested(50), status, b''), (lambda: self.nested(150), status, b''), 100, 20000)
-        self.once('check', lambda text: self.repo(text=text), ask, path * 2000, 3)
-        self.once('add', self.many, ['add', '.'], b'', 3)
+        self.grown('rule', (lambda: self.repo(text=rules(1)), status, b''), (lambda: self.repo(text=rules(40000)), status, b''), 40000, 620)
+        self.grown('directory', (lambda: self.nested(50), status, b''), (lambda: self.nested(150), status, b''), 100, 13000)
+        self.once('check', lambda text: self.repo(text=text), ask, path * 2000, 200000, 3)
+        self.once('add', self.many, ['add', '.'], b'', 1000000, 2)
 
 
 def main():

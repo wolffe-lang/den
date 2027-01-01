@@ -15,6 +15,7 @@ for tier in native release; do
     rmdir "$fixture"
     "target/$tier/ignore-client" selftest "$fixture"
     tools/env python3 -I tools/ignore-oracle.py --tier "$tier"
+    tools/env python3 -I tools/ignore-size-test.py --tier "$tier"
 done
 "$WOLF" conform-run src/ignore_test.lu --checked --json > target/ignore-checked.json
 cat target/ignore-checked.json
