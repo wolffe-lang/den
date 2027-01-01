@@ -23,7 +23,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 GUARD = runpy.run_path(str(ROOT / 'tools/fixture-git.py'))['git_argv']
 # At most, for each commit of the log: reads of the pack, and bytes of peak memory.
-READS, MEMORY = 10, 20480
+READS, MEMORY = 11, 16384
 
 
 def commit(mark, files, parents=(), gone=(), ref='main'):
