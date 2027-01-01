@@ -268,8 +268,12 @@ to it from inside its own regions. `wiregit.walk_plan(repo, roots, omit)`
 walks a typed closure through one batch reader and returns a `Plan` (40 name
 bytes, a type code, a size and a path's number an object; `plan_len`, `plan_name`,
 `plan_into`), each step in its own region. It reads commits, trees and tags for
-their links, and types a file from its storage (`object.named_kind`,
-`pack.session_typed`) while `object.hold_packs` keeps the packs open;
+their links, and types a file from its storage while `object.hold_packs` keeps the packs open;
+den#620: it meets every file first and types them together (`pack.session_files`), looked up in the
+order of their names and their headers read in the order they lie, so each part of a large index is
+read about once. `Plan.places` (`pack.Places`) takes what was found to the copier (`copy_known`).
+What no pack says is a file goes through `object.named_kind`, and a walk that fails is walked again
+one object at a time (`walk_each`), which names the fault met first;
 `walk_checked` reads files too, for what came from elsewhere (den#532). `plan_more` adds the closure of more roots (include-tag's tags), and
 `closure` keeps its names-list answer for its other callers.
 `object.read_object`, `read_loaded` and `read_cached` open a loose file once: one
