@@ -26,6 +26,10 @@
 - Deleting a packed ref holds a few windows of packed-refs, not the file. Deleting a
   ref that is only loose leaves packed-refs unread but for the lookup, as Git does.
 - `log --decorate` on a commit with 5,000 tags no longer takes 434 MiB.
+- `fetch`, `pull`, `clone`, `branch -a`, `branch -r` and `log --decorate` no longer
+  stop with `not_found` when `refs/remotes/origin/HEAD` points at a branch that is
+  gone. They leave that ref out, as Git does. `remote rename`, `remote remove` and
+  `fsck` still refuse it.
 
 ### serving a few new commits no longer walks the whole history
 
