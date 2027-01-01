@@ -56,6 +56,7 @@ for tier in native release; do
     # status's index refresh beside Git's: written only when an entry was
     # stat-dirty with its content unchanged, never with optional locks off.
     tools/env python3 -I tools/status-refresh-test.py --tier "$tier"
+    tools/env python3 -I tools/status-many-test.py --tier "$tier"
     # status and diff given paths, beside Git: the paths limit first.
     tools/env python3 -I tools/path-limit-test.py --tier "$tier"
     # den#496: a path that ends in a slash names a directory: no command takes, changes

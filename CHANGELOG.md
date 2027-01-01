@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### status over many untracked files
+
+- `status` compared every untracked file with all before it, went through the whole
+  index for each untracked directory, and with `--ignored` through all paths for each
+  ignored one. Four times the files took fifteen times as long. It now looks each up.
+
 ### serving a few new commits no longer walks the whole history
 
 - For every fetch, den listed all that the client has, back to its first commit,
