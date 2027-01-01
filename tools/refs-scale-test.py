@@ -99,7 +99,7 @@ class Rows:
 
     def note(self, name, ok, **detail):
         self.rows.append(dict(name=name, ok=ok, **detail))
-        print('PASS' if ok else 'FAIL', name, '' if ok else json.dumps(detail)[:600], flush=True)
+        print('PASS' if ok else 'FAIL', name, json.dumps(detail)[:600] if not ok or 'kib' in detail else '', flush=True)
 
     def same(self, name, args, packed=None, loose=(), words=True):
         """The same status, output and state; words=False leaves out the words of a refusal."""
@@ -138,7 +138,7 @@ class Rows:
     def between(self):
         """Two repositories: den clones, serves and receives what Git would."""
         packed = FULL + records(self.ids, 5000)
-        self.peak('decorate-5000-memory', ['log', '--oneline', '--decorate'], packed, 49152)
+        self.peak('decorate-5000-memory', ['log', '--oneline', '--decorate'], packed, 8192)
         self.same('decorate-5000', ['log', '--oneline', '--decorate'], packed)
         source = self.repo(packed)
         status, _, err = run(self.den, ['repack', '-a', '-n', '-q'], source)
@@ -202,7 +202,8 @@ class Rows:
             trace = self.out / f'trace-{count}'
             status, _, err = run('strace', ['-f', '-y', '-e', 'trace=read,pread64,readv', '-o', trace, self.den,
                                             'rev-parse', f'refs/tags/t{count // 2 + 1:07}'], repo)
-            assert status == 0, err
+            if status != 0:
+                return self.note('lookup-grows-by-halves', False, records=count, status=status, err=err.decode()[:300])
             total = calls = 0
             for line in trace.read_text().splitlines():
                 m = re.search(r'\(\d+<[^>]*/packed-refs>.*= (\d+)$', line)
@@ -271,9 +272,9 @@ class Rows:
         assert len(wide) > LIMIT, len(wide)
         self.same('tag-delete-16-mib', ['tag', '-d', '00042' + 'n' * 180], wide)
         self.same('tag-list-16-mib', ['tag'], wide)
-        self.peak('tag-list-memory', ['tag'], FULL + records(ids, 100001), 32768)
+        self.peak('tag-list-memory', ['tag'], FULL + records(ids, 100001), 17408)
         # A deletion writes while it reads: some 40 MB of packed-refs, and den holds a few windows of it.
-        self.peak('tag-delete-memory', ['tag', '-d', 't0200000'], FULL + records(ids, 400001), 12288)
+        self.peak('tag-delete-memory', ['tag', '-d', 't0200000'], FULL + records(ids, 400001), 5632)
         self.peak('decorate-memory-100000', ['log', '--oneline', '--decorate'], FULL + records(ids, 100000), 40960)
         long = 'd/' * 300 + 'end'
         self.same('read-long-name', ['rev-parse', f'refs/tags/{long}'],
