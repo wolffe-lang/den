@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### compressed objects are read through a table
+
+- Compressed objects were decoded one bit at a time. They are now decoded through
+  two-level lookup tables over a bit buffer, with reusable table scratch and
+  unchanged stream checks, diagnostics, and written bytes.
+
 ### add and commit do less
 
 - `add` read and compressed with every file of the work tree in memory, changed or
