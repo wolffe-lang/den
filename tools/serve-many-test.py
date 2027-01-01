@@ -27,8 +27,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 GUARD = runpy.run_path(str(ROOT / 'tools/fixture-git.py'))['git_argv']
 FILES = 120000
-# Bytes of den's peak for one more object of these, over three packs: 558 at 50cbd2ac.
-MEMORY = 580
+# Bytes of den's peak for one more object of these, over three packs: 558 at 50cbd2ac, and 319 since.
+MEMORY = 400
 # For serve-few: reads of the index, bytes of it, and reads of the pack. 849, 458,824 and 529 at 50cbd2ac; which pack is
 # asked first, and so the first figure, follows the directory's order.
 FEW = (1000, 1000000, 600)
@@ -145,11 +145,19 @@ class Serve:
         names, index, pack = self.whole(repo, 1)
         assert len(names) == FILES + FILES // 1000 + 2
         to = self.base / 'clone.git'
-        self.g('clone', '-q', '--bare', '-u', '%s upload-pack' % self.den, repo.as_uri(), to)
-        q = subprocess.run(GUARD(self.git, 'fsck', '--full'), cwd=to, env=self.env, capture_output=True, timeout=600)
-        said = [l for l in (q.stdout + q.stderr).decode(errors='replace').splitlines() if not l.startswith('notice: ')]
-        self.row('serve-many-same', self.names(to) == names and not q.returncode and not said,
-                 'objects=%d fsck=%s' % (len(names), said[:2] or 'clean'))
+        said, same = [], False
+        for argv, cwd in ((('clone', '-q', '--bare', '-u', '%s upload-pack' % self.den, repo.as_uri(), to), None),
+                          (('fsck', '--full'), to)):
+            words = [str(a) for a in GUARD(self.git, *argv)]
+            q = subprocess.run(words, cwd=cwd, env=self.env, capture_output=True, timeout=600)
+            lines = (q.stdout + q.stderr).decode(errors='replace').splitlines()
+            said += [l for l in lines if not l.startswith('notice: ')]
+            if q.returncode:
+                said.append('%s: exit %d' % (argv[0], q.returncode))
+                break
+        else:
+            same = self.names(to) == names
+        self.row('serve-many-same', same and not said, 'objects=%d git: %s' % (len(names), said[:3] or 'clean'))
         self.row('serve-many-index', 0 < index[0] <= index[1], 'reads=%d at most %d' % index)
         self.row('serve-many-pack', 0 < pack[0] <= pack[1], 'reads=%d at most %d' % pack)
 
