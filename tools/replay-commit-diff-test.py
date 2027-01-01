@@ -11,7 +11,7 @@ the pinned Git 2.56.0.
   cdiff-work-revert      zero flat_index calls and <= 2 entries per side on revert
   cdiff-work-mode        zero flat_index calls and <= 2 entries per side on mode edit
   cdiff-work-empty       zero flat_index calls on --allow-empty pick
-  cdiff-work-commit      one flat_index call (not two) on ordinary commit
+  cdiff-work-commit      zero flat_index calls on ordinary commit
   cdiff-state-*          complete state equals Git's
 """
 import argparse
@@ -150,7 +150,7 @@ def rows(git, den, root):
     expected = oracle['capture']([git, *args], prep_ordinary('git-commit'), index_proof=True)
     assert expected['status'] == 0, expected['stderr']
     got, flats, sizes, err = act(prep_ordinary('den-commit'), args)
-    report('cdiff-work-commit', flats == 1, f'flat_index={flats}; want 1')
+    report('cdiff-work-commit', flats == 0, f'flat_index={flats}; want 0')
     report(
         'cdiff-state-commit',
         oracle['equivalent'](expected, got, 'index-stat-proven'),

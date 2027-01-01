@@ -11,7 +11,7 @@ the pinned Git 2.56.0, and checks that a missing tree still triggers rebuild.
 
   cwrite-work-pick      zero parse_cache and zero serialize_for_write in pick commit
   cwrite-work-revert    zero parse_cache and zero serialize_for_write in revert commit
-  cwrite-work-commit    ordinary commit still serializes once
+  cwrite-work-commit    zero serialize_for_write in an ordinary commit, whose index is written from its value
   cwrite-missing-tree   deleted root tree before commit is rebuilt and passes fsck
   cwrite-state-*        complete state equals Git's
 """
@@ -139,7 +139,7 @@ def rows(git, den, root):
     expected = oracle['capture']([git, 'commit', '-m', 'ordinary'], prep_ordinary('git-commit'), index_proof=True)
     assert expected['status'] == 0, expected['stderr']
     got, parses, writes, err = act(prep_ordinary('den-commit'), ['commit', '-m', 'ordinary'])
-    report('cwrite-work-commit', writes == 1, f'serialize={writes}; want 1')
+    report('cwrite-work-commit', writes == 0, f'serialize={writes}; want 0')
     report(
         'cwrite-state-commit',
         oracle['equivalent'](expected, got, 'index-stat-proven'),
