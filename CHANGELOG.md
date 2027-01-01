@@ -20,6 +20,16 @@
 - A loose object is searched for matches less hard than before. It is up to a sixth
   larger, about the size Git gives it; packs are what they were.
 
+### Attribute files are read by Git's rule
+
+- den refused a command when an attributes file was larger than 1 MiB, or when a
+  checkout brought more than 16 MiB of them. It now reads any file of less than
+  104,857,600 bytes and leaves a larger one out with a warning, as Git does. Then
+  the copy in the index counts.
+- A line of 2,048 bytes or more is left out with Git's warning, unless it is a
+  comment. den used such lines without a word. Each warning comes once in a command;
+  Git may repeat it.
+
 ### serving a few new commits no longer walks the whole history
 
 - For every fetch, den listed all that the client has, back to its first commit,

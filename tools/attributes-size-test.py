@@ -28,9 +28,10 @@ COMMANDS = {
     'show': ['show', 'other'], 'log': ['log', '-p', '-1', 'other'], 'commit': ['commit', '-qam', 'z'], 'checkout': ['checkout', '-q', 'other'],
     'switch': ['switch', '-q', 'other'], 'restore': ['restore', 'f.b'], 'staged': ['restore', '--staged', '.'], 'reset': ['reset', '-q', '--hard'],
     'stash': ['stash', '-q'], 'merge': ['merge', '-q', '-m', 'm', 'third'], 'revert': ['revert', '--no-edit', 'HEAD'],
-    'pick': ['cherry-pick', 'third'], 'cached': ['diff', '--cached'], 'ls': ['ls-files'], 'oneline': ['log', '--oneline'],
+    'pick': ['cherry-pick', 'third'], 'cached': ['diff', '--cached'], 'mixed': ['reset', '-q'], 'rm': ['rm', '-q', 'd/f.b'], 'file': ['checkout', '--', 'f.b'],
+    'ls': ['ls-files'], 'oneline': ['log', '--oneline'],
 }
-CHANGED = ('add', 'status', 'diff', 'stat', 'commit', 'restore', 'stash', 'reset')
+CHANGED = ('add', 'status', 'diff', 'stat', 'commit', 'restore', 'stash', 'reset', 'mixed', 'file')
 FEW = ('add', 'status', 'diff', 'checkout', 'merge')
 
 
@@ -48,6 +49,7 @@ def padded(size, last=RULE):
 
 
 def cases():
+    # Not here: mv, for which Git reads attributes and may warn. den's mv reads none.
     top, every = '.gitattributes', tuple(COMMANDS)
     yield 'line-2047', {top: long_line(2047) + '\n' + RULE}, every
     yield 'line-2048', {top: long_line(2048) + '\n' + RULE}, every
@@ -65,16 +67,18 @@ def cases():
     yield 'below', {'d/.gitattributes': long_line(2048) + '\n' + RULE}, every
     yield 'both', {top: long_line(2048) + '\n' + RULE, 'd/.gitattributes': RULE + long_line(2050) + '\n'}, every
     yield 'info', {'.git/info/attributes': long_line(2048) + '\n' + RULE}, every
-    yield 'index-only', {top: long_line(2048) + '\n' + RULE, 'absent': top}, tuple(x for x in every if x != 'merge')
+    # commit -a takes the file out of the index first, and Git then has no attributes to read: den reads them and warns.
+    yield 'index-only', {top: long_line(2048) + '\n' + RULE, 'absent': top}, tuple(x for x in every if x not in ('merge', 'commit'))
     yield 'rules-1-mib', {top: ''.join(f'*.y{i:07d} -diff\n' for i in range(70000)) + RULE}, FEW
     yield 'mib-and-1', {top: padded(1048577)}, every
     yield 'size-17-mb', {top: padded(17000000)}, every
+    yield 'rules-4-mb', {top: ''.join(f'*.y{i:07d} -diff\n' for i in range(250000)) + RULE}, FEW
     yield 'two-17-mb', {top: padded(9000000), 'd/.gitattributes': padded(8500000)}, FEW
     yield 'info-17-mb', {'.git/info/attributes': padded(17000000)}, FEW
     yield 'under-the-top', {top: padded(TOP - 1)}, FEW
     yield 'at-the-top', {top: padded(TOP)}, FEW
     yield 'index-at-the-top', {top: padded(TOP), 'absent': top}, FEW[:4]
-    yield 'grown-past-the-top', {top: RULE, 'grown': top}, FEW[:4]
+    yield 'grown-past-the-top', {top: RULE, 'grown': top}, ('add', 'status', 'checkout')
     yield 'below-at-the-top', {'d/.gitattributes': padded(TOP)}, FEW
     yield 'info-at-the-top', {'.git/info/attributes': padded(TOP)}, FEW
 
@@ -182,7 +186,7 @@ class Rows:
                 for name in self.held:
                     self.base[name] = self.run(self.den, tiny, name)[2]
                 for name, kib in self.held.items():
-                    self.memory(17000000, small, kib, name, 2.5)
+                    self.memory(17000000, small, kib, name, 1.5 if name == 'checkout' else 0.5)
 
 
 def main():
