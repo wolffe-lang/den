@@ -19,10 +19,10 @@ fn stream_entries(data: List[byte]) -> (List[StreamEntry], int) ! StreamErrors {
     if data.len < 12 { return truncated }
     if !same(data[0..4], "PACK".bytes()) || be32(data, 4) != 2 { return invalid }
     let count = be32(data, 8)
-    // den#73: no count bound; this whole-stream decoder (thin pushes) holds
-    // the stream and its bodies, so both stay capped at 128 MiB.
-    if data.len > 134217728 {
-        return Unsupported("limit: a pack stream decoded whole larger than 134217728 bytes")
+    // den#73: no count bound. This whole-stream decoder (thin pushes) holds the
+    // stream and its bodies, each of them up to what one object may be.
+    if data.len > object_limit() {
+        return Unsupported("limit: a pack stream decoded whole larger than 536870912 bytes")
     }
     var pos = 12, out = List[StreamEntry](), total = 0
     for _ in 0..count {
@@ -32,9 +32,9 @@ fn stream_entries(data: List[byte]) -> (List[StreamEntry], int) ! StreamErrors {
             truncated => { return truncated },
             invalid => { return Unsupported("pack entry header") },
         }
-        if size > 16777216 {
+        if size > object_limit() {
             return Unsupported(
-                "limit: a pack entry larger than 16777216 bytes in a pack stream decoded whole",
+                "limit: a pack entry larger than 536870912 bytes in a pack stream decoded whole",
             )
         }
         var b = data[pos] as int
@@ -63,9 +63,9 @@ fn stream_entries(data: List[byte]) -> (List[StreamEntry], int) ! StreamErrors {
         } else if kind < 1 || kind > 4 {
             return invalid
         }
-        if size > 134217728 - total {
+        if size > object_limit() - total {
             return Unsupported(
-                "limit: more than 134217728 bytes of objects in a pack stream decoded whole",
+                "limit: more than 536870912 bytes of objects in a pack stream decoded whole",
             )
         }
         let inflated = zlib.inflate(data[pos..], size) else |e| match e {
@@ -121,12 +121,12 @@ pub fn decode(data: List[byte], bases: List[Body]) -> List[Body] ! StreamErrors 
     var total = 0
     for i in 0..bases.len {
         let body = copy bases[i]
-        if body.data.len > 16777216 {
-            return Unsupported("limit: a thin pack base larger than 16777216 bytes")
+        if body.data.len > object_limit() {
+            return Unsupported("limit: a thin pack base larger than 536870912 bytes")
         }
-        if body.data.len > 134217728 - total {
+        if body.data.len > object_limit() - total {
             return Unsupported(
-                "limit: more than 134217728 bytes of objects in a pack stream decoded whole",
+                "limit: more than 536870912 bytes of objects in a pack stream decoded whole",
             )
         }
         total += body.data.len
@@ -175,13 +175,15 @@ pub fn decode(data: List[byte], bases: List[Body]) -> List[Body] ! StreamErrors 
                     }
                 }
                 if level > 64 { return Unsupported("limit: a delta chain deeper than 64") }
-                let bytes = apply_delta(base.data, entry.data, 16777216) else |_| { return invalid }
+                let bytes = apply_delta(base.data, entry.data, object_limit()) else |_| {
+                    return invalid
+                }
                 body = Body { kind: copy base.kind, data: bytes }
                 depth[i] = level
             }
-            if body.data.len > 134217728 - total {
+            if body.data.len > object_limit() - total {
                 return Unsupported(
-                    "limit: more than 134217728 bytes of objects in a pack stream decoded whole",
+                    "limit: more than 536870912 bytes of objects in a pack stream decoded whole",
                 )
             }
             total += body.data.len
