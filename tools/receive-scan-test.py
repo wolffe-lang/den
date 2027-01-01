@@ -88,7 +88,10 @@ class Rows:
         seen, sound = [], True
         for mib in sizes:
             repo = self.work({'f': body(mib)})
-            spent, target = cost(repo)
+            spent, err, target = cost(repo)
+            if err:
+                self.note(name, False, mib=mib, err=err[-200:])
+                return
             seen.append(spent)
             sound &= self.arrived(repo, target)
             shutil.rmtree(target)
@@ -98,14 +101,12 @@ class Rows:
     def time(self, repo):
         report = self.out / 'report'
         status, err, target = self.push(repo, [self.meter, report])
-        assert status == 0, err
-        return sum(map(float, report.read_text().split()[2:4])), target
+        return sum(map(float, report.read_text().split()[2:4])), status and (err or 'refused'), target
 
     def instructions(self, repo):
         log = self.out / 'callgrind'
         status, err, target = self.push(repo, ['valgrind', '--tool=callgrind', '--callgrind-out-file=/dev/null', f'--log-file={log}'])
-        assert status == 0, err
-        return int(re.search(r'Collected : (\d+)', log.read_text())[1]), target
+        return int(re.search(r'Collected : (\d+)', log.read_text())[1]), status and (err or 'refused'), target
 
     def raw(self, pack, tip):
         """A receive-pack conversation by hand: one new ref and the given bytes for a pack."""
