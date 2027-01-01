@@ -361,7 +361,7 @@ fn dispatch(args: List[str], mut observer: observe.Observer) -> int ! worktree.W
     }
     let length = if show then starts.len else commits.len
     // One reader for every comparison of the command.
-    var t = diff.trees(ctx, length > 16)
+    var t = diff.trees(ctx)
     defer diff.release_trees(mut t)
     for n in 0..length {
         let at = if reverse then length - n - 1 else n

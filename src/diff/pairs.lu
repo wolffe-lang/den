@@ -13,6 +13,7 @@ use worktree
 /// comparison may run in a region of its caller's.
 pub struct Trees {
     reader: object.Reader,
+    reads: int,
     kept_ids: List[byte],
     kept: List[byte],
     kept_ends: List[int],
@@ -22,13 +23,11 @@ pub struct Trees {
 }
 
 /// The reader of a command that compares trees. It opens nothing itself: it
-/// has what ctx has opened. many: it will serve many comparisons, so the packs
-/// stay open until release_trees.
-pub fn trees(ctx: worktree.Context, many: bool) -> Trees {
-    var reader = object.reader(ctx.repo)
-    if many { object.hold_packs(mut reader) }
+/// has what ctx has opened.
+pub fn trees(ctx: worktree.Context) -> Trees {
     Trees {
-        reader: reader,
+        reader: object.reader(ctx.repo),
+        reads: 0,
         kept_ids: List[byte](),
         kept: List[byte](),
         kept_ends: List[int](),
@@ -40,6 +39,14 @@ pub fn trees(ctx: worktree.Context, many: bool) -> Trees {
 
 /// Close what trees opened.
 pub fn release_trees(mut t: Trees) { object.release(mut t.reader) }
+
+// An object through the command's reader. From the sixteenth on the packs stay
+// open until release_trees: a comparison of little opens one for each read.
+fn read_through(mut t: Trees, id: oid.Oid) -> object.Object ! object.StoreErrors {
+    t.reads += 1
+    if t.reads == 16 { object.hold_packs(mut t.reader) }
+    object.read_cached(mut t.reader, id, 1000000000)?
+}
 
 // As much as is kept for the next comparison; what is over it is read again.
 fn kept_trees() -> int { 64 }
@@ -54,7 +61,7 @@ struct Differing { path: List[byte], old: List[oid.Oid], new: List[oid.Oid], dep
 fn tree_bytes(mut t: Trees, id: oid.Oid) -> List[List[byte]] {
     let known = kept_tree(t, id)
     if known.len > 0 { return known }
-    let stored = object.read_cached(mut t.reader, id, 1000000000) else |_| {
+    let stored = read_through(mut t, id) else |_| {
         return List[List[byte]]()
     }
     if stored.kind != "tree" { return List[List[byte]]() }
@@ -116,7 +123,7 @@ fn root_tree(mut t: Trees, id: oid.Oid, first: object.Object) -> List[oid.Oid] {
     var kind = first.kind, data = copy first.data, at = copy id
     if kind == "" {
         if kept_tree(t, id).len > 0 { return [at] }
-        let stored = object.read_cached(mut t.reader, id, 1000000000) else |_| {
+        let stored = read_through(mut t, id) else |_| {
             return List[oid.Oid]()
         }
         kind = stored.kind
@@ -144,7 +151,7 @@ fn root_tree(mut t: Trees, id: oid.Oid, first: object.Object) -> List[oid.Oid] {
         at = oid.parse("sha1", found) else |_| { return List[oid.Oid]() }
         // A commit names a tree: whoever reads it finds out whether it is one.
         if kind == "commit" { return [at] }
-        let stored = object.read_cached(mut t.reader, at, 1000000000) else |_| {
+        let stored = read_through(mut t, at) else |_| {
             return List[oid.Oid]()
         }
         kind = stored.kind

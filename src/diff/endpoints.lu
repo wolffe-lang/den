@@ -793,7 +793,7 @@ fn bodies(
             copy item.file
         } else if item.source == 1 && t.reader.packs.loaded {
             // Through the command's reader: a log's next commit has one side of this.
-            let stored = object.read_cached(mut t.reader, item.file.id, 1000000000)?
+            let stored = read_through(mut t, item.file.id)?
             if stored.kind != "blob" { return invalid_tree }
             File {
                 path: copy item.file.path,
@@ -917,7 +917,7 @@ fn diff_policies(
 /// ids first; bodies are read only for paths that differ; the worktree side
 /// reads a file only when its stat is not clean against its entry.
 fn collect_known(ctx: worktree.Context, options: Options) -> Collected ! worktree.WorkErrors {
-    var t = trees(ctx, false)
+    var t = trees(ctx)
     defer release_trees(mut t)
     collect_with(ctx, options, [], mut t)?
 }
