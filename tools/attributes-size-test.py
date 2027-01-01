@@ -28,10 +28,10 @@ COMMANDS = {
     'show': ['show', 'other'], 'log': ['log', '-p', '-1', 'other'], 'commit': ['commit', '-qam', 'z'], 'checkout': ['checkout', '-q', 'other'],
     'switch': ['switch', '-q', 'other'], 'restore': ['restore', 'f.b'], 'staged': ['restore', '--staged', '.'], 'reset': ['reset', '-q', '--hard'],
     'stash': ['stash', '-q'], 'merge': ['merge', '-q', '-m', 'm', 'third'], 'revert': ['revert', '--no-edit', 'HEAD'],
-    'pick': ['cherry-pick', 'third'], 'cached': ['diff', '--cached'], 'mixed': ['reset', '-q'], 'rm': ['rm', '-q', 'd/f.b'], 'file': ['checkout', '--', 'f.b'],
+    'pick': ['cherry-pick', 'third'], 'cached': ['diff', '--cached'], 'mixed': ['reset', '-q'], 'rm': ['rm', '-q', 'd/f.b'], 'file': ['checkout', '--', 'f.b'], 'one': ['diff', '--', 'f.b'],
     'ls': ['ls-files'], 'oneline': ['log', '--oneline'],
 }
-CHANGED = ('add', 'status', 'diff', 'stat', 'commit', 'restore', 'stash', 'reset', 'mixed', 'file')
+CHANGED = ('add', 'status', 'diff', 'stat', 'commit', 'restore', 'stash', 'reset', 'mixed', 'file', 'one')
 FEW = ('add', 'status', 'diff', 'checkout', 'merge')
 
 
@@ -78,7 +78,7 @@ def cases():
     yield 'under-the-top', {top: padded(TOP - 1)}, FEW
     yield 'at-the-top', {top: padded(TOP)}, FEW
     yield 'index-at-the-top', {top: padded(TOP), 'absent': top}, FEW[:4]
-    yield 'grown-past-the-top', {top: RULE, 'grown': top}, ('add', 'status', 'checkout')
+    yield 'grown-past-the-top', {top: RULE, 'grown': top}, ('add', 'status', 'checkout', 'one')
     yield 'below-at-the-top', {'d/.gitattributes': padded(TOP)}, FEW
     yield 'info-at-the-top', {'.git/info/attributes': padded(TOP)}, FEW
 
