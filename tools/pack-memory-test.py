@@ -208,7 +208,9 @@ class Test:
                      'kind': again(b'blub %d\0' % len(data) + data), 'other-kind': again(b'tree %d\0' % len(data) + data),
                      'other-bytes': again(header + data[:-1] + b'!'), 'plain': header + data}
             for at in (0, 1, 2, 3, 40, 5000, 65535, len(sound) // 2, len(sound) - 5, len(sound) - 1):
-                cases['byte%d' % (at if at < len(sound) // 2 - 1 else at - len(sound))] = flip(at)
+                # The middle has no number in its name: how large a file is made may change.
+                place = 'middle' if at == len(sound) // 2 else at if at < len(sound) // 2 else at - len(sound)
+                cases['byte%s' % ('-' + place if place == 'middle' else place)] = flip(at)
             differ = []
             for case, raw in cases.items():
                 path.write_bytes(raw)
