@@ -1,0 +1,341 @@
+// Two trees compared side by side (den#501): an entry that both have with the
+// same mode and id is passed over, so a directory is read only where it
+// differs. What comes out is the two sorted lists of files that flattening
+// both trees gives, without the files that are the same in both.
+use object
+use oid
+use worktree
+
+/// A reader for a command's comparisons of trees, and the trees of the last
+/// one's old side as they lie: a log compares a commit with its parent, and
+/// the parent with its own next. kept_ids has 20 bytes for each tree, and
+/// kept_ends where each ends in kept. Only bytes and ints are stored, so a
+/// comparison may run in a region of its caller's.
+pub struct Trees {
+    reader: object.Reader,
+    kept_ids: List[byte],
+    kept: List[byte],
+    kept_ends: List[int],
+    next_ids: List[byte],
+    next: List[byte],
+    next_ends: List[int],
+}
+
+/// The reader of a command that compares trees. It opens nothing itself: it
+/// has what ctx has opened. many: it will serve many comparisons, so the packs
+/// stay open until release_trees.
+pub fn trees(ctx: worktree.Context, many: bool) -> Trees {
+    var reader = object.reader(ctx.repo)
+    if many { object.hold_packs(mut reader) }
+    Trees {
+        reader: reader,
+        kept_ids: List[byte](),
+        kept: List[byte](),
+        kept_ends: List[int](),
+        next_ids: List[byte](),
+        next: List[byte](),
+        next_ends: List[int](),
+    }
+}
+
+/// Close what trees opened.
+pub fn release_trees(mut t: Trees) { object.release(mut t.reader) }
+
+// As much as is kept for the next comparison; what is over it is read again.
+fn kept_trees() -> int { 64 }
+
+fn kept_bytes() -> int { 1048576 }
+
+// A directory that differs: its id in the old tree, in the new, or in both.
+struct Differing { path: List[byte], old: List[oid.Oid], new: List[oid.Oid], depth: int }
+
+// A tree's bytes, from the last comparison or from the store; none when it
+// cannot be read or is no tree.
+fn tree_bytes(mut t: Trees, id: oid.Oid) -> List[List[byte]] {
+    let known = kept_tree(t, id)
+    if known.len > 0 { return known }
+    let stored = object.read_cached(mut t.reader, id, 1000000000) else |_| {
+        return List[List[byte]]()
+    }
+    if stored.kind != "tree" { return List[List[byte]]() }
+    [stored.data]
+}
+
+// A tree that is kept, or none.
+fn kept_tree(t: Trees, id: oid.Oid) -> List[List[byte]] {
+    var start = 0
+    for k in 0..t.kept_ends.len {
+        var same = true
+        for n in 0..20 {
+            if t.kept_ids[20 * k + n] != id.bytes[n] {
+                same = false
+                break
+            }
+        }
+        if same { return [copy t.kept[start..t.kept_ends[k]]] }
+        start = t.kept_ends[k]
+    }
+    List[List[byte]]()
+}
+
+// Keep a tree for the next comparison.
+fn keep(mut t: Trees, id: oid.Oid, data: List[byte]) {
+    if t.next_ends.len >= kept_trees() || data.len > kept_bytes() - t.next.len { return }
+    for b in id.bytes { (mut t.next_ids).push(b) }
+    for b in data { (mut t.next).push(b) }
+    (mut t.next_ends).push(t.next.len)
+}
+
+// What was kept by this comparison is what the next one may use.
+fn turn(mut t: Trees) {
+    (mut t.kept_ids).clear()
+    (mut t.kept).clear()
+    (mut t.kept_ends).clear()
+    for b in t.next_ids { (mut t.kept_ids).push(b) }
+    for b in t.next { (mut t.kept).push(b) }
+    for n in t.next_ends { (mut t.kept_ends).push(n) }
+    (mut t.next_ids).clear()
+    (mut t.next).clear()
+    (mut t.next_ends).clear()
+}
+
+/// An object that a comparison is to read itself.
+fn unread() -> object.Object { object.Object { kind: "", data: List[byte]() } }
+
+// Let this comparison find a tree that is read already.
+fn remember(mut t: Trees, id: oid.Oid, data: List[byte]) {
+    if t.kept_ends.len >= kept_trees() + 2 || data.len > kept_bytes() { return }
+    for b in id.bytes { (mut t.kept_ids).push(b) }
+    for b in data { (mut t.kept).push(b) }
+    (mut t.kept_ends).push(t.kept.len)
+}
+
+// The root tree that first, the object id names, leads to, through tags and a
+// commit; none when it leads to no tree. first may be unread.
+fn root_tree(mut t: Trees, id: oid.Oid, first: object.Object) -> List[oid.Oid] {
+    var kind = first.kind, data = copy first.data, at = copy id
+    if kind == "" {
+        if kept_tree(t, id).len > 0 { return [at] }
+        let stored = object.read_cached(mut t.reader, id, 1000000000) else |_| {
+            return List[oid.Oid]()
+        }
+        kind = stored.kind
+        data = copy stored.data
+    }
+    for _ in 0..64 {
+        if kind == "tree" {
+            remember(mut t, at, data)
+            return [at]
+        }
+        if kind != "commit" && kind != "tag" { return List[oid.Oid]() }
+        let wanted = if kind == "commit" then "tree" else "object"
+        let headers = if kind == "commit" {
+            object.parse_commit(data, "sha1") else |_| { return List[oid.Oid]() }
+        } else {
+            object.parse_tag(data, "sha1") else |_| { return List[oid.Oid]() }
+        }
+        var found = ""
+        for field in headers.fields {
+            if field.key == wanted {
+                found = str_from_utf8(field.value) else ""
+                break
+            }
+        }
+        at = oid.parse("sha1", found) else |_| { return List[oid.Oid]() }
+        // A commit names a tree: whoever reads it finds out whether it is one.
+        if kind == "commit" { return [at] }
+        let stored = object.read_cached(mut t.reader, at, 1000000000) else |_| {
+            return List[oid.Oid]()
+        }
+        kind = stored.kind
+        data = copy stored.data
+    }
+    List[oid.Oid]()
+}
+
+// Git's order of a tree's entries: a directory's name as if it ended in a slash.
+fn entry_order(a: object.TreeEntry, b: object.TreeEntry) -> int {
+    var i = 0
+    while i < a.name.len && i < b.name.len {
+        if a.name[i] != b.name[i] { return a.name[i] as int - b.name[i] as int }
+        i += 1
+    }
+    let x = entry_byte(a, i), y = entry_byte(b, i)
+    if x != y { return x - y }
+    // One name is the other's start only when both end here.
+    0
+}
+
+fn entry_byte(entry: object.TreeEntry, at: int) -> int {
+    if at < entry.name.len { return entry.name[at] as int }
+    if at == entry.name.len && entry.mode == 0o40000 then 47 else 0
+}
+
+fn child_path(directory: List[byte], name: List[byte]) -> List[byte] {
+    var out = List[byte]()
+    (mut out).reserve(directory.len + 1 + name.len)
+    add(mut out, directory)
+    if directory.len > 0 { (mut out).push(47 as byte) }
+    add(mut out, name)
+    out
+}
+
+fn is_git(name: List[byte]) -> bool { compare(name, ".git".bytes()) == 0 }
+
+/// The files at paths, and below them, that two objects' trees do not both have
+/// with the same mode and id: first's into before and second's into after, each
+/// in path order. left and right are the objects as read, or unread. False, with
+/// nothing to be used, when a tree that must be read cannot be, or is not sound:
+/// flattening both then names the fault.
+fn tree_pairs(
+    mut t: Trees,
+    first: oid.Oid,
+    left: object.Object,
+    second: oid.Oid,
+    right: object.Object,
+    paths: List[List[byte]],
+    mut before: List[worktree.FlatEntry],
+    mut after: List[worktree.FlatEntry],
+) -> bool {
+    var good = true
+    region walk {
+        var old = List[worktree.FlatEntry](), new = List[worktree.FlatEntry]()
+        let a = root_tree(mut t, first, left), b = root_tree(mut t, second, right)
+        if a.len == 0 || b.len == 0 {
+            good = false
+        } else {
+            var pending = List[Differing]()
+            if !oid.equal(a[0], b[0]) {
+                (mut pending).push(Differing {
+                    path: List[byte](),
+                    old: [copy a[0]],
+                    new: [copy b[0]],
+                    depth: 1,
+                })
+            }
+            while good && pending.len > 0 {
+                let next = (mut pending).pop() else |_| { break }
+                if next.depth > 1024 {
+                    good = false
+                    break
+                }
+                region directory {
+                    good = one_directory(mut t, next, paths, mut pending, mut old, mut new)
+                }
+            }
+        }
+        if good {
+            sorted_entries(old, mut before)
+            sorted_entries(new, mut after)
+        }
+    }
+    turn(mut t)
+    good
+}
+
+fn sorted_entries(entries: List[worktree.FlatEntry], mut out: List[worktree.FlatEntry]) {
+    var keys = List[List[byte]]()
+    (mut keys).reserve(entries.len)
+    for entry in entries { (mut keys).push(copy entry.path) }
+    (mut out).reserve(entries.len)
+    for i in stable_order(keys) { (mut out).push(copy entries[i]) }
+}
+
+// A directory's entries on the side it is on: none for the other.
+fn children(
+    mut t: Trees,
+    side: List[oid.Oid],
+    keeping: bool,
+    mut good: bool,
+) -> List[object.TreeEntry] {
+    if side.len == 0 { return List[object.TreeEntry]() }
+    let data = tree_bytes(mut t, side[0])
+    if data.len == 0 {
+        good = false
+        return List[object.TreeEntry]()
+    }
+    if keeping { keep(mut t, side[0], data[0]) }
+    object.parse_tree(data[0], "sha1") else |_| {
+        good = false
+        List[object.TreeEntry]()
+    }
+}
+
+// Compare one directory's entries: files that differ go to old and new, and
+// directories that differ to pending.
+fn one_directory(
+    mut t: Trees,
+    next: Differing,
+    paths: List[List[byte]],
+    mut pending: List[Differing],
+    mut old: List[worktree.FlatEntry],
+    mut new: List[worktree.FlatEntry],
+) -> bool {
+    var good = true
+    let left = children(mut t, next.old, true, mut good)
+    if !good { return false }
+    let right = children(mut t, next.new, false, mut good)
+    if !good { return false }
+    for entry in left { if is_git(entry.name) { return false } }
+    for entry in right { if is_git(entry.name) { return false } }
+    var i = 0, j = 0
+    while i < left.len || j < right.len {
+        let order = if i == left.len {
+            1
+        } else if j == right.len {
+            -1
+        } else {
+            entry_order(left[i], right[j])
+        }
+        let has_old = order <= 0, has_new = order >= 0
+        let at_old = i, at_new = j
+        if has_old { i += 1 }
+        if has_new { j += 1 }
+        if has_old &&
+            has_new &&
+            left[at_old].mode == right[at_new].mode &&
+            oid.equal(left[at_old].id, right[at_new].id) {
+            continue
+        }
+        // Entries of one order are both directories, or neither is.
+        let mode = if has_old then left[at_old].mode else right[at_new].mode
+        let path = if has_old {
+            child_path(next.path, left[at_old].name)
+        } else {
+            child_path(next.path, right[at_new].name)
+        }
+        if mode == 0o40000 {
+            if !path_selected(path, paths) && !path_inside(paths, path) { continue }
+            let directory = Differing {
+                path: copy path,
+                old: if has_old then [copy left[at_old].id] else List[oid.Oid](),
+                new: if has_new then [copy right[at_new].id] else List[oid.Oid](),
+                depth: next.depth + 1,
+            }
+            (mut pending).push(copy directory)
+            continue
+        }
+        if has_old && file_wanted(path, left[at_old].mode, paths) {
+            let file = worktree.FlatEntry {
+                path: copy path,
+                mode: left[at_old].mode,
+                id: copy left[at_old].id,
+            }
+            (mut old).push(copy file)
+        }
+        if has_new && file_wanted(path, right[at_new].mode, paths) {
+            let file = worktree.FlatEntry {
+                path: copy path,
+                mode: right[at_new].mode,
+                id: copy right[at_new].id,
+            }
+            (mut new).push(copy file)
+        }
+    }
+    true
+}
+
+// As flattening chooses: a submodule is also taken for a path inside it.
+fn file_wanted(path: List[byte], mode: int, paths: List[List[byte]]) -> bool {
+    path_selected(path, paths) || mode == 0o160000 && path_inside(paths, path)
+}

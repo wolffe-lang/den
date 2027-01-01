@@ -388,6 +388,19 @@ fn sorted_union(mut paths: List[List[byte]], entries: List[worktree.FlatEntry]) 
     paths = merged
 }
 
+// The paths two sorted lists share.
+fn in_both(a: List[List[byte]], b: List[List[byte]]) -> List[List[byte]] {
+    var out = List[List[byte]]()
+    var i = 0, j = 0
+    while i < a.len && j < b.len {
+        let order = compare(a[i], b[j])
+        if order == 0 { (mut out).push(copy a[i]) }
+        if order <= 0 { i += 1 }
+        if order >= 0 { j += 1 }
+    }
+    out
+}
+
 fn loaded(
     ctx: worktree.Context,
     files: List[File],
@@ -421,6 +434,7 @@ pub fn combined(
     result: oid.Oid,
     options: Options,
     dense: bool,
+    mut t: Trees,
 ) -> List[byte] ! worktree.WorkErrors {
     if parents.len < 2 || parents.len > 30 {
         return Unsupported("combined diff of {parents.len} parents")
@@ -436,12 +450,24 @@ pub fn combined(
     // Commits only: no attributes come from the index (collect_known).
     let attributes = index.empty(2)?
     var attribute_cache = worktree.attribute_cache(ctx)?
-    let after = worktree.flatten_tree(ctx.repo, result)?
-    var trees = List[List[worktree.FlatEntry]]()
-    for parent in parents { (mut trees).push(worktree.flatten_tree(ctx.repo, parent)?) }
+    // What differs from each parent: a path to show is in every pair of lists.
+    let merged = object.read_object(ctx.repo, result, 1000000000)?
+    var after = List[worktree.FlatEntry](), sides_of = List[List[worktree.FlatEntry]]()
     var paths = List[List[byte]]()
-    sorted_union(mut paths, after)
-    for tree in trees { sorted_union(mut paths, tree) }
+    for n in 0..parents.len {
+        let parent = object.read_object(ctx.repo, parents[n], 1000000000)?
+        var old = List[worktree.FlatEntry](), new = List[worktree.FlatEntry]()
+        if !tree_pairs(mut t, parents[n], parent, result, merged, [], mut old, mut new) {
+            old = worktree.flatten_tree(ctx.repo, parents[n])?
+            new = worktree.flatten_tree(ctx.repo, result)?
+        }
+        var differ = List[List[byte]]()
+        sorted_union(mut differ, old)
+        sorted_union(mut differ, new)
+        paths = if n == 0 then differ else in_both(paths, differ)
+        if n == 0 { after = new }
+        (mut sides_of).push(old)
+    }
     let label = if dense then "cc" else "combined"
     var out = List[byte](), total = 0
     // A diagnostic built in a scratch region below is copied out of it (raised:
@@ -452,7 +478,7 @@ pub fn combined(
         let target = side_of(after, path)
         var sides = List[List[File]]()
         var everywhere = true
-        for tree in trees {
+        for tree in sides_of {
             let side = side_of(tree, path)
             if same_side(side, target) { everywhere = false }
             (mut sides).push(side)
