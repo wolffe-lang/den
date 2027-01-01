@@ -66,11 +66,12 @@ try:
   q=run([D,'verify-pack',idx],p);assert q['status']!=0 and q['state']==before
   q=run([D,'fsck','--full'],p);assert q['status']!=0 and q['state']==before
   cases.append({'case':mutation,'classification':'corruption-rejected'})
- for suffix,feature in [('.keep','pack .keep policy'),('.bitmap','pack bitmap'),('.mtimes','cruft packs')]:
+ for suffix,feature in [('.keep','pack .keep policy'),('.mtimes','cruft packs')]:
   p=root/('scope-'+suffix[1:]);shutil.copytree(good,p);(p/'.git/objects/pack'/(stem+suffix)).write_bytes(b'')
   refuse(p,['pack-objects','-q','.git/objects/pack/pack'],feature)
- p=root/'midx';shutil.copytree(good,p);(p/'.git/objects/pack/multi-pack-index').write_bytes(b'')
- refuse(p,['pack-objects','-q','.git/objects/pack/pack'],'multi-pack-index')
+ for name_,feature in (('multi-pack-index','fsck multi-pack-index diagnostics'),(stem+'.bitmap','fsck pack bitmap diagnostics')):
+  p=root/('listing-'+feature.split()[1]);shutil.copytree(good,p);(p/'.git/objects/pack'/name_).write_bytes(b'')
+  refuse(p,['fsck','--full'],feature)
  p=root/'config';shutil.copytree(src,p);ok([G,'config','pack.window','11'],p)
  refuse(p,['pack-objects','-q','.git/objects/pack/pack'],'pack-objects configuration pack.window')
  p=root/'foreign-temp';shutil.copytree(src,p)

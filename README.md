@@ -460,7 +460,7 @@ The SHA-1 store reads and writes loose objects and pack-v2/idx-v2 pairs.
 Binary object/tree names are preserved, but filesystem path arguments
 remain UTF-8 `str`; raw non-UTF-8 OS paths have named upstream limitations.
 SHA-256 IDs are representable, but SHA-256 repositories are refused before writes.
-GC expiry/reflog/ref-packing policy, on-disk thin packs, multi-pack-index, bitmaps, alternates, linked worktrees
+GC expiry/reflog/ref-packing policy, on-disk thin packs, alternates, linked worktrees
 and unstaged revision forms remain unsupported. Submodules are supported within the bounds under
 "Submodules" below.
 `log` accepts inclusions, `^REV` exclusions and two-/three-dot sets. `diff` treats
@@ -1019,9 +1019,9 @@ while it is inflated, reserved once, and a MiB of its stream. The index reader
 has no application-sized cap on index bytes or object count and no separate
 pack-count refusal. The format's 32-bit count and native offset-overflow
 checks remain.
-Directory enumeration still materializes its entry list and refuses beyond
-8,192 entries; a streaming standard-library directory iterator is required
-before that guard can go. Directory memory is not constant. The remaining
+Directory enumeration materializes its entry list, however long: its memory
+grows with the number of packs, and a constant one needs a streaming
+directory iterator in the standard library. The remaining
 whole-object, received-pack and command-inventory limits are separate and
 unchanged. Ordinary reads check the pack binding and selected entry; full
 verification scans the checksums again. No persistent verification cache is
@@ -1088,7 +1088,10 @@ pack before idx and syncs the directory.
 Ordinary failures clean owned temporaries. A repeated publication can restore a
 missing index after independently verifying the orphan pack against the new index.
 This is not a two-file transaction; the writer itself never prunes loose objects.
-GC, cruft packs, .keep policy, bitmaps and multi-pack-index remain unimplemented.
+A multi-pack-index and bitmaps, which Git's own maintenance writes, are passed over:
+each pack is read by its own index. `repack -d` removes them before the packs they
+name, and `fsck` checks their sums and that the packs are there, and refuses a damaged
+one by name. den writes neither. GC, cruft packs and .keep policy remain unimplemented.
 
 The writer gate checks 61 source fixtures in three modes, 15,207 object reads
 per native/release tier, and all-object Git verification after isolating the new
@@ -1281,8 +1284,8 @@ Deltas resolve depth-first from the whole objects, with the bodies on the
 walk's path bounded at 96 MiB (Git's `core.deltaBaseCacheLimit` default); a
 deeper subtree is revisited from its own reconstruction. Objects cap at
 512 MiB (`limit: a pack object larger than 536870912 bytes`), counts at
-400,000 and delta depth at 64. The reader no longer has a separate pack-count
-cap, but the 8,192-entry pack-directory guard remains as described above.
+400,000 and delta depth at 64. The reader has no cap on the number
+of packs or of files beside them.
 The fetch asks for no thin pack, so the received pack is self-contained. Its
 idx v2 and its reverse index (`.rev`, which Git writes by default) are written
 and installed with it: a clone keeps the pack, as Git does,

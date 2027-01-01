@@ -384,12 +384,9 @@ DAMAGE = (
 def width(root, den):
     repo = shutil.copytree(root / 'one', root / 'width')
     packs = repo / '.git/objects/pack'
-    for n in range(8192 - len(list(packs.iterdir()))):
+    for n in range(10000):
         (packs / f'pack-{n:040x}.rev').touch(exist_ok=False)
-    require(len(list(packs.iterdir())) == 8192, 'width boundary')
-    require(run(den, repo) == (0, b'', b''), 'refusal below the listing guard')
-    (packs / 'pack-extra.rev').touch(exist_ok=False)
-    refused(run(den, repo), 'limit: more than 8192 entries in objects/pack')
+    require(run(den, repo) == (0, b'', b''), 'refusal of a wide directory')
 
 
 def controls():

@@ -648,7 +648,7 @@ error, exit and repository state are compared directly. Single-file commit-graph
 validation and bounded missing/corrupt/type/root diagnostics are described
 below. Unmeasured diagnostic combinations, split/Bloom graphs, strict/configured fsck
 and alternate stores remain named. The main packed fsck and count-objects rows
-both require parity. Bitmaps, multi-pack-index, cruft packs,
+both require parity. A damaged bitmap or multi-pack-index, cruft packs,
 .keep policy and pack-objects thin/stdout or nondefault window/depth forms remain named.
 
 The writer gate uses 61 source fixtures (16 original, similarity, den-origin,
@@ -697,7 +697,7 @@ again before loose removal, then removes empty fanout directories. Dry-run outpu
 uses ascending prefixes and raw within-directory order. Its differential runs
 both tools on one immutable physical fixture, preserving exact output rather
 than sorting it. GC expiry, reflog expiry, ref-packing, server-info publication,
-incremental repack, `-A`, .keep/cruft/bitmap/multi-pack-index and transport policy
+incremental repack, `-A`, .keep/cruft and transport policy, and the writing of bitmaps and a multi-pack-index
 remain named; repack does not pretend to implement gc. Foreign temporaries and
 incomplete retirement records are preserved, never swept.
 
@@ -1159,9 +1159,8 @@ compressed entries at that plus a sixteenth and 64 KiB.
 Reconstruction charges cumulative encoded, inflated and target sizes against
 three objects' worth and allows 64 delta links. These remaining payload
 accounting bounds are neither Git format limits nor peak-RSS guarantees:
-owned copies and codec scratch add memory. Directory scanning still caps 8,192 entries because the standard
-library returns a whole entry list. This is a streaming-iterator prerequisite,
-not a claim of constant directory memory. No persistent verification cache is
+owned copies and codec scratch add memory. Directory scanning has no cap on entries. The standard
+library returns a whole entry list, so its memory grows with the directory. No persistent verification cache is
 used: full checks rescan checksums, while ordinary reads check the pack binding
 and selected entry. A regular pack can be visible before its index. Readers
 retry such a listing once, then search the indexed packs; abbreviation counts

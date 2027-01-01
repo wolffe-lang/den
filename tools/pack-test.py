@@ -130,9 +130,10 @@ r=repo('multi',pack,idx); d=r/'objects'/'pack'; (d/'pack-other.pack').write_byte
 check('multi-duplicate-prefix',r,last,name_id=oid('blob',last).hex()[:7])
 loose=r/'objects'/oid('blob',last).hex()[:2]; loose.mkdir(); (loose/oid('blob',last).hex()[2:]).write_bytes(zlib.compress(b'blob 9\0'+last))
 check('loose-prefix-dedup',r,last,name_id=oid('blob',last).hex()[:7]); check('loose-read',r,last)
-for marker,reason in [('multi-pack-index','multi-pack-index'),('pack-fixture.bitmap','pack bitmap')]:
-    rr=repo('unsupported-'+marker,pack,idx); (rr/'objects'/'pack'/marker).write_bytes(b'unsupported')
-    check(marker,rr,last,expected=reason)
+# What only lists objects is passed over, whole or not: the pack's own index is read (tools/midx-test.py has whole ones).
+for marker in ('multi-pack-index','pack-fixture.bitmap'):
+    rr=repo('beside-'+marker,pack,idx); (rr/'objects'/'pack'/marker).write_bytes(b'not one')
+    check(marker,rr,last)
 for suffix,reason in [('pack','pack missing companion'),('idx','pack missing index')]:
  rr=repo('missing-'+suffix,pack,idx); (rr/'objects/pack'/('pack-fixture.'+suffix)).unlink()
  check('missing-'+suffix,rr,last,expected=reason)
@@ -190,10 +191,10 @@ for name, mutate, must in [('same', lambda b: b, 'second blob 9 '), ('shorter', 
                            ('trailer', flip(-1), 'pack index binding'), ('entry', flip(-25), 'pack zlib limit')]:
     session_row('session-reread-' + name, repo('session-' + name, pack, idx), last, mutate, must=must)
 session_row('session-read', repo('session-read', pack, idx), middle, must='first blob')
-rr = repo('session-bitmap', pack, idx); (rr/'objects'/'pack'/'pack-fixture.bitmap').write_bytes(b'unsupported')
+rr = repo('session-no-index', pack, idx); (rr/'objects'/'pack'/'pack-fixture.idx').unlink()
 loose = rr/'objects'/oid('blob',last).hex()[:2]; loose.mkdir(); (loose/oid('blob',last).hex()[2:]).write_bytes(zlib.compress(b'blob 9\0'+last))
 session_row('session-unopened-loose', rr, last, must='first blob 9 ')
-session_row('session-unopened-packed', rr, base, must='pack bitmap')
+session_row('session-unopened-packed', rr, base, must='pack missing index')
 # den#101: a repository whose packs were opened once answers every read and
 # lookup as a fresh process does, through a pack changed under it, a pack
 # added after it opened, or its pack removed for another holding the object,

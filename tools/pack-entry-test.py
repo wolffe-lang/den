@@ -23,7 +23,7 @@ Then the sweep: one bit flipped at each byte of four entries' streams, a stored,
 the no-delta pack and an offset-delta entry in the delta pack, once with the entry's idx CRC re-signed and once
 with it left as it was. Each read of the damaged object must:
   - never end by a signal, nor run past its timeout;
-  - when Git refuses, be refused by den with a named refusal (`Unsupported(pack ...)` or a `limit:`);
+  - when Git refuses, be refused by den with a named refusal (`cannot read object NAME: pack ...` or `limit: ...`);
   - when den answers, answer as Git does, byte for byte;
   - when Git answers and den refuses, be refused as `pack entry CRC` (the CRC left as it was: a flipped bit the
     stream never reads) or as `pack object identity`, the two checks Git's read does not make.
@@ -77,7 +77,13 @@ EXPECTED = {
     'cut-at-end': 'pack zlib truncated',
     'size-400m': 'pack entry size or trailing bytes',
 }
-NAMED = (b'Unsupported(pack ', b'limit: ')
+
+
+def refused(name, why):
+    """How cat-file begins when it cannot read an object, and says why: in a pack, or past a limit."""
+    return f'fatal: cannot read object {name}: {why}'.encode()
+
+
 TIMEOUT = 30
 
 
@@ -334,8 +340,8 @@ def main():
         repo = install(plain_repo, plain_idx, 'case-' + name, pack, idx)
         damaged = plain.names[target]
         g, d = read(git, repo, damaged), read(den, repo, damaged)
-        want = ('Unsupported(' + EXPECTED[name] + ')').encode()
-        ok = g[0] != 0 and d[0] == g[0] and want in d[2]
+        want = refused(damaged, EXPECTED[name]) + b'\n'
+        ok = g[0] != 0 and d[0] == g[0] and want == d[2]
         row(f'entry-{name}-read', ok, f'git {g[0]} {g[2][-120:]!r} den {d[0]} {d[2][-160:]!r} want {want!r}')
         other = blob['fixed.txt'] if damaged != blob['fixed.txt'] else blob['stored.bin']
         g, d = read(git, repo, other), read(den, repo, other)
@@ -361,14 +367,14 @@ def main():
                     bad.append(f'{where}: den ended {d[0]} {d[2][-120:]!r}')
                 elif g[0] != 0 and d[0] == 0:
                     bad.append(f'{where}: Git refused, den answered')
-                elif d[0] != 0 and not any(n in d[2] for n in NAMED):
+                elif d[0] != 0 and not d[2].startswith((refused(name, 'pack '), refused(name, 'limit: '))):
                     bad.append(f'{where}: an unnamed refusal {d[2][-160:]!r}')
                 elif d[0] == 0 and d[1] != g[1]:
                     bad.append(f'{where}: den answered other bytes than Git')
                 elif g[0] == 0 and d[0] != 0:
-                    if b'Unsupported(pack entry CRC)' in d[2] and not resign:
+                    if d[2] == refused(name, 'pack entry CRC\n') and not resign:
                         counts['crc'] += 1
-                    elif b'Unsupported(pack object identity)' in d[2]:
+                    elif d[2] == refused(name, 'pack object identity\n'):
                         counts['identity'] += 1
                     else:
                         bad.append(f'{where}: Git answered, den refused {d[2][-160:]!r}')
@@ -476,7 +482,7 @@ def main():
         pack, idx = plain.rewrite(found[0], found[1], resign=False)
         repo = install(plain_repo, plain_idx, 'case-unused-bit', pack, idx)
         g, d = read(git, repo, plain.names[found[0]]), read(den, repo, plain.names[found[0]])
-        row('entry-unused-bit', g[0] == 0 and d[0] == 128 and b'Unsupported(pack entry CRC)' in d[2],
+        row('entry-unused-bit', g[0] == 0 and d[0] == 128 and d[2] == refused(plain.names[found[0]], 'pack entry CRC\n'),
             f'git {g[0]} den {d[0]} {d[2][-120:]!r}')
 
     # A false declared size in a pack whose entries run on past 8 MiB: the read reads at most a first window

@@ -262,6 +262,8 @@ fn cat_file(args: List[str]) -> int ! Errors {
             }
             return 128
         },
+        // Damage in a pack, or a form den does not read: the words say which.
+        Unsupported(what) => { eprint("fatal: cannot read object {name}: {what}"); return 128 },
         _ => { eprint("fatal: corrupt loose object {name}: {e}"); return 128 },
     }
     if option == "-t" {
