@@ -14,6 +14,7 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 fixture = runpy.run_path(str(ROOT / 'tools/commit-head-test.py'))
 git = fixture['git']
+git_argv = runpy.run_path(str(ROOT / 'tools/fixture-git.py'))['git_argv']
 args = argparse.ArgumentParser()
 args.add_argument('--tier', choices=('native', 'release'), required=True)
 tier = args.parse_args().tier
@@ -223,11 +224,42 @@ def guard(shape):
     row('guard-' + shape, ok, f'fallback={counts[0] > 0} exit={code} error={err!r}')
 
 
+def gone_tree():
+    """A tree the index's record names has gone from the store: it is made again, whole, beside the changed one."""
+    repo = out / 'gone-tree'
+    repo.mkdir()
+    git(repo, 'init', '-q', '-b', 'main')
+    for name in ('kept/a', 'changed/b'):
+        (repo / name).parent.mkdir()
+        (repo / name).write_text(name + '\n')
+        os.utime(repo / name, (1577836800, 1577836800))
+    git(repo, 'add', '.')
+    git(repo, 'commit', '-qm', 'base')
+    (repo / 'changed/b').write_text('another body\n')
+    git(repo, 'add', 'changed/b')
+    tree = git(repo, 'rev-parse', 'HEAD:kept').decode().strip()
+    (repo / '.git/objects' / tree[:2] / tree[2:]).unlink()
+    later = (repo / 'changed/b').stat().st_mtime_ns + 3_000_000_000
+    os.utime(repo / '.git/index', ns=(later, later))
+    backup = repo.parent / 'gone-tree-backup'
+    shutil.copytree(repo / '.git', backup)
+    seen = []
+    for tool in (os.environ['DEN_GIT'], den):
+        shutil.rmtree(repo / '.git')
+        shutil.copytree(backup, repo / '.git')
+        seen.append((fixture['observe'](repo, tool), state(repo), git(repo, 'ls-tree', '-r', '-t', 'HEAD'),
+                     subprocess.run(git_argv(os.environ['DEN_GIT'], 'fsck', '--full', '--strict'), cwd=repo,
+                                    capture_output=True).returncode))
+    row('gone-tree', seen[0] == seen[1] and seen[0][0]['status'] == 0 and tree.encode() in seen[1][2],
+        f'same={seen[0] == seen[1]} status={seen[1][0]["status"]}')
+
+
 active_rule('ident', 'ident at d/inner/a')
 active_rule('text', 'text at d/inner/a (CR-LF conversion)')
 for shape in ('symlink', 'file', 'missing'):
     replaced_parent(shape)
 for shape in ('regular', 'dangling', 'directory', 'indexed', 'denied'):
     guard(shape)
+gone_tree()
 warm()
 raise SystemExit(int(failed != 0))
