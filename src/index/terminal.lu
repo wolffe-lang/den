@@ -59,6 +59,11 @@ fn terminal_flush(mut out: TerminalOutput) -> () ! IndexErrors {
 }
 
 fn terminal_copy(mut out: TerminalOutput, data: List[byte], start: int) -> () ! IndexErrors {
+    // A name that fits is added byte by byte: a slice of it would be one more list.
+    if data.len - start <= 65536 - out.bytes.len {
+        for i in start..data.len { (mut out.bytes).push(data[i]) }
+        return
+    }
     var at = start
     while at < data.len {
         if out.bytes.len == 65536 { terminal_flush(mut out)? }
@@ -146,35 +151,44 @@ fn terminal_encode(
     var cursor = TerminalCursor { old: 0, edit: 0 }, previous = 0, at = 0
     // One empty list for every entry with no name before it to share a prefix with.
     let none = List[byte]()
-    loop {
-        let i = terminal_next(value, plan, mut cursor)
-        if i == 0 { break }
-        if i > 0 {
-            let doubt = terminal_doubt(value.entries[i - 1], young, mut at)
-            terminal_emit(
-                mut out,
-                value.entries[i - 1],
-                version,
-                previous,
-                none,
-                value,
-                plan,
-                doubt,
-            )?
-        } else {
-            let doubt = terminal_doubt(plan.entries[-1 - i], young, mut at)
-            terminal_emit(
-                mut out,
-                plan.entries[-1 - i],
-                version,
-                previous,
-                none,
-                value,
-                plan,
-                doubt,
-            )?
+    // What writing a window leaves behind goes with its stretch of entries.
+    var more = true
+    while more {
+        region stretch {
+            for _ in 0..1024 {
+                let i = terminal_next(value, plan, mut cursor)
+                if i == 0 {
+                    more = false
+                    break
+                }
+                if i > 0 {
+                    let doubt = terminal_doubt(value.entries[i - 1], young, mut at)
+                    terminal_emit(
+                        mut out,
+                        value.entries[i - 1],
+                        version,
+                        previous,
+                        none,
+                        value,
+                        plan,
+                        doubt,
+                    )?
+                } else {
+                    let doubt = terminal_doubt(plan.entries[-1 - i], young, mut at)
+                    terminal_emit(
+                        mut out,
+                        plan.entries[-1 - i],
+                        version,
+                        previous,
+                        none,
+                        value,
+                        plan,
+                        doubt,
+                    )?
+                }
+                previous = i
+            }
         }
-        previous = i
     }
     for extension in value.extensions {
         if out.bytes.len > 65536 - 8 { terminal_flush(mut out)? }
