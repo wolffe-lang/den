@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Receiving a large file takes time by its size
+
+- While a pushed pack arrived, den looked after every piece whether it was whole, and
+  each time inflated the file it was in again from its first byte. A file of four
+  times the size took twelve times as long. den now goes on from where it stopped.
+
 ### serving a few new commits no longer walks the whole history
 
 - For every fetch, den listed all that the client has, back to its first commit,
