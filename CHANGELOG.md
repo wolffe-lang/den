@@ -13,6 +13,11 @@
   message: a 17 MB one took nine copies and takes about six.
 - An object stored in 64 KiB or less that is itself over 1 MiB is read in one buffer.
   Reading one of 17 MB held five copies of it.
+- `merge` joins `-m` and `-F` in the order they are given. It dropped an `-m` that
+  came before an `-F`, and the merge was committed without it.
+- A merge that stops leaves the message in MERGE_MSG as it was given, as Git does;
+  den left it cleaned. It is cleaned when it is committed, as before.
+- `merge -F` and `commit --amend` no longer hold twelve copies of a long message.
 
 ### Receiving a large file takes time by its size
 
