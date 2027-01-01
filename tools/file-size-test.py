@@ -147,11 +147,11 @@ class Rows:
                              self.good(r, 'checkout', '-q', 'main')))
         self.same('message-amend', ['commit', '-q', '--amend', '--no-edit', '--allow-empty'],
                   lambda r: (file(r), self.good(r, 'commit', '-q', '--allow-empty', '-F', '.git/m')))
-        # Counted in copies of the message over what a short one takes: nine today, and a tenth is red.
+        # Counted in copies of the message over what a short one takes: five today, and a sixth is red.
         self.same('message-short', ['commit', '-q', '--allow-empty', '-F', '-'], data=b'subject\n')
         short = self.rows[-1]['den'][4]
         self.same('memory-message', ['commit', '-q', '--allow-empty', '-F', '.git/m'], file,
-                  below=short + len(text) * 19 // 2048)
+                  below=short + len(text) * 56 // 10240)
         # Lines that differ are stored in more than 64 KiB, and read back in one buffer: no copy of the message beside it.
         lines = (hashlib.sha256(str(i).encode()).hexdigest()[:16] for i in range(470000))
         mixed = ('subject\n\n' + ''.join(f'line {x} of the message\n' for x in lines)).encode()
