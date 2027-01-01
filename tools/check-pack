@@ -44,6 +44,8 @@ for tier in native release; do
     tools/env python3 -I tools/pack-header-width.py --den "target/$tier/den"
     tools/env python3 -I tools/pack-prefix-test.py --tier "$tier"
     tools/env python3 -I tools/read-scale-test.py --tier "$tier"
+    # Any number of packs is listed and read (den#559).
+    tools/env python3 -I tools/many-packs-test.py --tier "$tier"
     for name in history refs merge replay; do
         DEN_PACKED_FIXTURES=1 tools/env python3 -I "tools/$name-test.py" --tier "$tier"
     done
