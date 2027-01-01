@@ -18,12 +18,18 @@ pub error HeaderErrors = {invalid_header, invalid_oid, unsupported_format}
 /// Parse commit/tag framing without discarding unknown or multiline headers.
 pub fn parse_headers(data: List[byte]) -> Headers ! {invalid_header} {
     var fields = List[Header]()
+    let start = header_fields(data, mut fields)?
+    Headers { fields: fields, message: data[start..] }
+}
+
+// The headers of data into fields, and where its message starts.
+fn header_fields(data: List[byte], mut fields: List[Header]) -> int ! {invalid_header} {
     var pos = 0
     while pos < data.len {
         let start = pos
         while pos < data.len && data[pos] != 10 as byte { pos += 1 }
         if pos == data.len { return invalid_header }
-        if pos == start { return Headers { fields: fields, message: data[pos + 1..] } }
+        if pos == start { return pos + 1 }
         if data[start] == 32 as byte { return invalid_header }
         var sep = start
         while sep < pos && data[sep] != 32 as byte {
@@ -80,19 +86,29 @@ fn field_oid(field: Header, algorithm: str) -> oid.Oid ! HeaderErrors {
 /// Validate ordered required commit headers while preserving all extra fields.
 pub fn parse_commit(data: List[byte], algorithm: str) -> Headers ! HeaderErrors {
     let parsed = parse_headers(data)?
-    if parsed.fields.len < 3 || parsed.fields[0].key != "tree" { return invalid_header }
-    let _ = field_oid(parsed.fields[0], algorithm)?
+    commit_fields(parsed.fields, algorithm)?
+    parsed
+}
+
+/// parse_commit's checks and errors for a caller that wants nothing of the
+/// commit: its message, of any size, is not copied.
+pub fn check_commit(data: List[byte], algorithm: str) -> () ! HeaderErrors {
+    var fields = List[Header]()
+    let _ = header_fields(data, mut fields)?
+    commit_fields(fields, algorithm)?
+}
+
+fn commit_fields(fields: List[Header], algorithm: str) -> () ! HeaderErrors {
+    if fields.len < 3 || fields[0].key != "tree" { return invalid_header }
+    let _ = field_oid(fields[0], algorithm)?
     var i = 1
-    while i < parsed.fields.len && parsed.fields[i].key == "parent" {
-        let _ = field_oid(parsed.fields[i], algorithm)?
+    while i < fields.len && fields[i].key == "parent" {
+        let _ = field_oid(fields[i], algorithm)?
         i += 1
     }
-    if i + 1 >= parsed.fields.len ||
-        parsed.fields[i].key != "author" ||
-        parsed.fields[i + 1].key != "committer" {
+    if i + 1 >= fields.len || fields[i].key != "author" || fields[i + 1].key != "committer" {
         return invalid_header
     }
-    parsed
 }
 
 /// Build deterministic unsigned canonical headers; message bytes stay unchanged.
