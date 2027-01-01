@@ -254,9 +254,12 @@ fn dispatch(
     if value.amend && expected.commits.len == 0 { return Fatal("You have nothing to amend.") }
     validate_identity_environment()?
     hooks_empty(ctx)?
-    var previous = List[object.Headers]()
+    // The commit before, its message apart: an amend takes that up as its own.
+    var previous = List[object.Headers](), amended = List[byte]()
     if expected.commits.len == 1 {
-        (mut previous).push(read_commit(ctx.repo, expected.commits[0], value.amend)?)
+        let before = read_commit(ctx.repo, expected.commits[0], value.amend)?
+        amended = before.message
+        (mut previous).push(object.Headers { fields: before.fields, message: List[byte]() })
     }
     var parents = List[oid.Oid]()
     if value.amend {
@@ -446,7 +449,7 @@ fn dispatch(
     } else if value.messages.len > 0 {
         raw = commit_format.paragraphs(value.messages)?
     } else if value.amend {
-        raw = owned(previous[0].message)
+        raw = amended
     } else if merging || reverting || picking {
         raw = repository.read_bytes(
             "{ctx.repo.gitdir}/MERGE_MSG",
