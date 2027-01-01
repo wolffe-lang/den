@@ -40,44 +40,17 @@ pub struct Copier {
 // As many packs stay open at once, as indexes do (held_index_cap).
 fn held_pack_cap() -> int { 64 }
 
-// Where a pack of the session keeps the object, or a place of -1.
-fn locate(
-    mut s: Session,
-    raw: List[byte],
-    mut place: int,
-    mut offset: int,
-    mut crc: int,
-) -> () ! PackErrors {
-    let (i, slot) = session_place(mut s, raw)?
-    if i < 0 { return }
-    entry_words(s.indexes[i], slot, mut s.windows, mut offset, mut crc)?
-    if offset >= 12 && offset < s.ends[i] { place = i }
-}
-
-// An entry's offset and CRC as its index has them.
-fn entry_words(
-    index: Index,
-    slot: int,
-    mut windows: IndexWindows,
-    mut offset: int,
-    mut crc: int,
-) -> () ! PackErrors {
-    if hot(windows) && index.fd >= 0 {
-        let word = batch_position(index, 24 * index.count + 4 * slot, mut windows)?
-        offset = be32(windows.pages, word)
-        if offset >= 2147483648 { offset = slot_pack_offset(index, slot)? }
-        let sum = batch_position(index, 20 * index.count + 4 * slot, mut windows)?
-        crc = be32(windows.pages, sum)
-        return
-    }
-    offset = slot_pack_offset(index, slot)?
-    crc = slot_crc(index, slot)?
-}
-
 /// The places of the planned objects (names: 40 digits each) in the session's
 /// packs, which are opened now and stay open, so that a repack beside this
 /// command takes nothing away. mode is the writer's.
 pub fn copy_begin(mut s: Session, names: List[byte], mode: str) -> Copier {
+    copy_known(mut s, names, mode, places())
+}
+
+/// copy_begin with the places that are known already, of an earlier session of
+/// the same repository. Those in a pack this one has too are taken, and only
+/// the other objects are looked for.
+pub fn copy_known(mut s: Session, names: List[byte], mode: str, known: Places) -> Copier {
     let count = names.len / 40
     var c = Copier {
         names: List[byte](),
@@ -103,9 +76,6 @@ pub fn copy_begin(mut s: Session, names: List[byte], mode: str) -> Copier {
         begun: false,
     }
     (mut c.names).reserve(20 * count)
-    (mut c.source).reserve(count)
-    (mut c.from).reserve(count)
-    (mut c.crc).reserve(count)
     (mut c.at).reserve(count)
     (mut c.depth).reserve(count)
     for i in 0..count {
@@ -113,19 +83,10 @@ pub fn copy_begin(mut s: Session, names: List[byte], mode: str) -> Copier {
             let high = nibble(names[2 * k] as int), low = nibble(names[2 * k + 1] as int)
             (mut c.names).push((high * 16 + low) as byte)
         }
-        var place = -1, offset = 0, crc = 0
-        if s.loaded {
-            region one {
-                let raw = c.names[20 * i..20 * i + 20]
-                locate(mut s, raw, mut place, mut offset, mut crc) else |_| { place = -1 }
-            }
-        }
-        (mut c.source).push(place)
-        (mut c.from).push(offset)
-        (mut c.crc).push(crc)
         (mut c.at).push(-1)
         (mut c.depth).push(0)
     }
+    find_sources(mut c, mut s, names, known)
     by_source(mut c, s.paths.len)
     if c.order.len == 0 { return c }
     (mut c.stop).reserve(count)
@@ -144,6 +105,48 @@ pub fn copy_begin(mut s: Session, names: List[byte], mode: str) -> Copier {
         }
     }
     c
+}
+
+// source, from and crc: what is known, and the rest looked up together.
+fn find_sources(mut c: Copier, mut s: Session, names: List[byte], known: Places) {
+    let count = names.len / 40
+    (mut c.source).reserve(count)
+    (mut c.from).reserve(count)
+    (mut c.crc).reserve(count)
+    region finding {
+        // The number here of each pack the places name, or -1.
+        var here = List[int](), keys = List[int]()
+        for k in 0..known.packs.len / 20 {
+            var at = -1
+            for i in 0..s.indexes.len {
+                if at < 0 && same_at(known.packs, 20 * k, s.indexes[i].pack_sum) { at = i }
+            }
+            (mut here).push(at)
+        }
+        for i in 0..count {
+            var place = -1, offset = 0, crc = 0
+            if known.source.len == count && known.source[i] >= 0 {
+                place = here[known.source[i]]
+                if place >= 0 && known.from[i] < s.ends[place] {
+                    offset = known.from[i]
+                    crc = known.crc[i]
+                } else {
+                    place = -1
+                }
+            }
+            if place < 0 { (mut keys).push(i) }
+            (mut c.source).push(place)
+            (mut c.from).push(offset)
+            (mut c.crc).push(crc)
+        }
+        if s.loaded { locate_keys(mut s, names, mut keys, mut c.source, mut c.from, mut c.crc) }
+    }
+}
+
+// Whether the 20 bytes at a place in bytes are sum.
+fn same_at(bytes: List[byte], at: int, sum: List[byte]) -> bool {
+    for k in 0..20 { if bytes[at + k] != sum[k] { return false } }
+    true
 }
 
 // order and first, from source and from.
@@ -460,6 +463,19 @@ fn copy_one(mut c: Copier, mut w: Writer, fd: int, i: int) -> () ! PackErrors {
 // only for the entries copied, however many the pack has.
 fn entry_stops(mut c: Copier, index: Index, p: int, end: int) -> bool {
     let first = c.first[p], last = c.first[p + 1]
+    if last - first == index.count {
+        // Every entry of the pack is wanted: the next one is where each ends.
+        var after = end, k = last
+        while k > first {
+            k -= 1
+            let i = c.order[k]
+            if k + 1 < last && c.from[c.order[k + 1]] > c.from[i] {
+                after = c.from[c.order[k + 1]]
+            }
+            c.stop[i] = after
+        }
+        return true
+    }
     for k in first..last { c.stop[c.order[k]] = end }
     var windows = index_windows(), slot = 0, good = true
     while slot < index.count {
