@@ -163,7 +163,7 @@ def race_stat(git, binary, directory, seed, proof):
     require(child.returncode == 0 and not output and not err and not lock.exists(),
             ('late replacement', child.returncode, output, err))
     require(counts['dry_held'] == (0, 0, 0) and
-            (counts['scan'], counts['parse'], counts['serialize']) == (3, 2, 3), 'wrong passes')
+            (counts['scan'], counts['parse'], counts['serialize']) == (3, 2, 1), 'wrong passes')
     after = proof(repo, index.read_bytes())
     require(len(after) == 300 and after[-1]['path_hex'] == name.encode().hex() and
             after[-1]['own_worktree_stat'][5] == new and kept.read_bytes() == b'base 299\n' and
@@ -212,7 +212,7 @@ def check(git, binary, directory):
               oracle['equivalent'](expected, actual, 'index-stat-proven'))
         row(f'stash-apply-{case}-result', ok, (actual['status'], err[:250]))
         row(f'stash-apply-{case}-passes',
-            (counts['scan'], counts['parse'], counts['serialize']) == (3, 2, 3), counts)
+            (counts['scan'], counts['parse'], counts['serialize']) == (3, 2, 1), counts)
         if case == 'aligned':
             row('stash-apply-dry-path-searches', counts['dry'] == counts['dry_follow'] == 0, counts)
             row('stash-apply-real-path-searches', counts['real'] == 3 and counts['real_follow'] == 0, counts)
