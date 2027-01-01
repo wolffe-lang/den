@@ -331,6 +331,12 @@ index without its own trailing checksum (`load_read_index`), as Git reads one;
 verify-pack, fsck, installation and housekeeping keep it (`load_index`). An
 `Index` keeps the idx's name table as raw bytes (`names`); `name_hex` spells
 one name, and `slot_named` searches the raw names.
+den#501: two commits are compared tree beside tree (`diff.tree_pairs`): a directory is read only
+where its id differs, and entries equal in mode and id are passed over. A tree that cannot be read
+sends both through `flatten_loaded_tree_at`, which names the fault. `diff.Trees` is the reader of one
+command and the trees of the last comparison's old side, which a log's next commit has as its new
+one; `history` gives each commit's memory back (`patch_alone`), and the show of a merge keeps the
+paths that differ from every parent.
 `diff.collect` compares ids before it reads a body: endpoints are `Pending`
 (a body to read from the object store by id, from the worktree, or a
 gitlink's text), pairs with equal mode and id are dropped, and bodies are read
