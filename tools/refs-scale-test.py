@@ -123,14 +123,26 @@ class Rows:
         self.note(name, status != 0 and text != '' and 'limit' not in text and state(repo) == before,
                   status=status, err=text[:300], unchanged=state(repo) == before)
 
-    def peak(self, name, args, packed, kib):
-        """den's peak resident memory, started from a process that holds almost none."""
-        meter, report = self.out / 'minimal-parent', self.out / 'report'
-        if not meter.exists():
-            subprocess.run(['cc', '-O2', str(ROOT / 'tools/minimal-parent.c'), '-o', str(meter)], check=True)
-        run(meter, [report, self.den, *args], self.repo(packed))
-        status, held = report.read_text().split()[:2]
-        self.note(name, status == '0' and int(held) < kib, status=status, kib=int(held), below=kib)
+    def peak(self, name, args, packed, small, kib):
+        """What the refs of packed add to den's peak over those of small: KiB, the least of three runs of each.
+
+        A peak counts the pages of den's own file that are mapped in, and a native den has a larger file than an
+        optimized one. Those are in both runs, and the file is evicted before each (den#192)."""
+        parent, report = self.out / 'minimal-parent', self.out / 'report'
+        if not parent.exists():
+            subprocess.run(['cc', '-O2', str(ROOT / 'tools/minimal-parent.c'), '-o', str(parent)], check=True)
+        peaks, states = [], []
+        for refs in (small, packed):
+            held = []
+            for _ in range(3):
+                subprocess.run([str(parent), '--evict', str(report), self.den, *args], cwd=self.repo(refs), stdin=subprocess.DEVNULL,
+                               capture_output=True, timeout=900)
+                status, size = report.read_text().split()[:2]
+                states.append(status)
+                held.append(int(size))
+            peaks.append(min(held))
+        added = peaks[1] - peaks[0]
+        self.note(name, set(states) == {'0'} and added < kib, status=max(states), kib=peaks[1], small_kib=peaks[0], added=added, below=kib)
 
     def refs_of(self, repo):
         return good(self.git, ['for-each-ref', '--format=%(refname) %(objectname)'], repo)
@@ -138,7 +150,7 @@ class Rows:
     def between(self):
         """Two repositories: den clones, serves and receives what Git would."""
         packed = FULL + records(self.ids, 5000)
-        self.peak('decorate-5000-memory', ['log', '--oneline', '--decorate'], packed, 8192)
+        self.peak('decorate-5000-memory', ['log', '--oneline', '--decorate'], packed, FULL + records(self.ids, 3), 3072)
         self.same('decorate-5000', ['log', '--oneline', '--decorate'], packed)
         source = self.repo(packed)
         status, _, err = run(self.den, ['repack', '-a', '-n', '-q'], source)
@@ -272,10 +284,10 @@ class Rows:
         assert len(wide) > LIMIT, len(wide)
         self.same('tag-delete-16-mib', ['tag', '-d', '00042' + 'n' * 180], wide)
         self.same('tag-list-16-mib', ['tag'], wide)
-        self.peak('tag-list-memory', ['tag'], FULL + records(ids, 100001), 17408)
+        self.peak('tag-list-memory', ['tag'], FULL + records(ids, 100001), FULL + records(ids, 3), 12800)
         # A deletion writes while it reads: some 40 MB of packed-refs, and den holds a few windows of it.
-        self.peak('tag-delete-memory', ['tag', '-d', 't0200000'], FULL + records(ids, 400001), 5632)
-        self.peak('decorate-memory-100000', ['log', '--oneline', '--decorate'], FULL + records(ids, 100000), 40960)
+        self.peak('tag-delete-memory', ['tag', '-d', 't0200000'], FULL + records(ids, 400001), FULL + f'{commit} refs/tags/t0200000\n'.encode(), 1024)
+        self.peak('decorate-memory-100000', ['log', '--oneline', '--decorate'], FULL + records(ids, 100000), FULL + records(ids, 3), 40960)
         long = 'd/' * 300 + 'end'
         self.same('read-long-name', ['rev-parse', f'refs/tags/{long}'],
                   FULL + records(ids, 9, kind='tags/a') + f'{commit} refs/tags/{long}\n'.encode() + records(ids, 9))
