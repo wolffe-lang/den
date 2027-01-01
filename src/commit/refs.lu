@@ -168,7 +168,7 @@ pub fn publish_ref(
 fn check_commit(ctx: worktree.Context, id: oid.Oid) -> () ! CommitErrors {
     let stored = object.read_object(ctx.repo, id, 1000000000)?
     if stored.kind != "commit" { return invalid_header }
-    let _ = object.parse_commit(stored.data, "sha1")?
+    object.check_commit(stored.data, "sha1")?
 }
 
 /// publish_ref for a commit the caller has made durable already: one it wrote
