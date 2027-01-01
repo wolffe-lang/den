@@ -198,7 +198,7 @@ pub fn apply(ctx: worktree.Context, stash: oid.Oid, name: str) -> Outcome ! comm
     (mut ours).reserve(tx.value.entries.len)
     for entry in tx.value.entries {
         (mut ours).push(worktree.
-            FlatEntry { path: copy entry.path, mode: entry.stat[6], id: copy entry.id })
+            FlatEntry { path: copy entry.path, mode: entry.mode, id: copy entry.id })
     }
     var merged = List[worktree.FlatEntry](), messages = List[str]()
     var stages = List[index.Entry](), conflicts = List[str]()

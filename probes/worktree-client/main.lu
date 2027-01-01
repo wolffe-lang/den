@@ -31,12 +31,12 @@ fn fixture_tag(
     object.write_object(repo, "tag", body)?
 }
 
-// value broken in one way: a short stat list, entries out of order, a version
+// value broken in one way: an entry with no path, entries out of order, a version
 // no index has, a cache tree that names one entry too many, an extension den
 // does not know.
 fn broken(value: index.Index, kind: int) -> index.Index {
     var out = copy value
-    if kind == 0 { out.entries[0].stat = [0] }
+    if kind == 0 { out.entries[0].path = [] }
     if kind == 1 {
         let first = copy out.entries[0]
         out.entries[0] = copy out.entries[1]

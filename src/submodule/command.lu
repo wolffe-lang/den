@@ -114,7 +114,7 @@ fn populated(ctx: worktree.Context, sub: Sub) -> List[worktree.Context] ! worktr
 // status and init read .gitmodules only when there is a gitlink to map
 // (submodule rows: an invalid file with no gitlink is not an error there).
 fn has_gitlinks(ctx: worktree.Context) -> bool ! worktree.WorkErrors {
-    for entry in worktree.read_index(ctx)?.entries { if entry.stat[6] == 0o160000 { return true } }
+    for entry in worktree.read_index(ctx)?.entries { if entry.mode == 0o160000 { return true } }
     false
 }
 

@@ -189,7 +189,7 @@ fn planned_restore_attributes(
                     let entry = copy policy.fallback.entries[fallback]
                     planned_put(ctx, mut policy, bases[0], planned_data(reader, FlatEntry {
                             path: copy entry.path,
-                            mode: entry.stat[6],
+                            mode: entry.mode,
                             id: copy entry.id,
                         })?)?
                 }

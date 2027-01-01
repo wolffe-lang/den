@@ -1188,7 +1188,7 @@ exercised with small synthetic packs; no multi-gigabyte IO benchmark is claimed.
 ## Index and ignore consumer API
 
 The index module now owns full v2/v3/v4 records. `Index` contains version,
-entries and extensions; `Entry` contains the ten ordered u32 stat words,
+entries and extensions; `Entry` contains nine u32 stat words in place, the mode,
 algorithm-tagged OID, flags, extended flags and an owned raw byte path.
 `parse` checks framing, bounds, checksum, names/stages/order, padding and
 extensions. `serialize` preserves selected v3, while `serialize_for_write`

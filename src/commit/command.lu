@@ -11,10 +11,9 @@ use worktree
 fn owned_entries(entries: List[index.Entry]) -> List[index.Entry] {
     var out = List[index.Entry]()
     for entry in entries {
-        var words = List[int]()
-        for word in entry.stat { (mut words).push(word) }
         (mut out).push(index.Entry {
-            stat: words,
+            stat: copy entry.stat,
+            mode: entry.mode,
             id: owned_id(entry.id),
             flags: entry.flags,
             extended: entry.extended,
@@ -32,7 +31,7 @@ fn flat_index(value: index.Index) -> List[worktree.FlatEntry] ! CommitErrors {
         if entry.extended & 0x2000 != 0 { continue }
         (mut out).push(worktree.FlatEntry {
             path: owned(entry.path),
-            mode: entry.stat[6],
+            mode: entry.mode,
             id: owned_id(entry.id),
         })
     }

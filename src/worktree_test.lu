@@ -30,7 +30,8 @@ fn context() -> worktree.Context {
 fn entry(path: str, body: str, flags: int) -> index.Entry ! worktree.WorkErrors {
     index.Entry {
         path: bytes(path),
-        stat: [0, 0, 0, 0, 0, 0, 0o100644, 0, 0, 0],
+        stat: index.no_stat(),
+        mode: 0o100644,
         id: object.identify("blob", body.bytes())?,
         flags: flags,
         extended: 0,
@@ -140,7 +141,7 @@ fn main() -> int ! worktree.WorkErrors {
     )?
     assert(no_untracked.len == 1 && warnings.len == 1)
     var malformed_index = copy value
-    malformed_index.entries[0].stat = []
+    malformed_index.entries[0].path = []
     var bad_index = false
     let _ = worktree.compare_status_with_warnings(
         ctx,
@@ -211,14 +212,19 @@ fn main() -> int ! worktree.WorkErrors {
     )
     for word in [0, 1, 2, 3, 4, 5, 7, 8, 9] {
         var refreshed = copy cached.entries[0]
-        refreshed.stat[word] += 1
+        let was = index.stat_words(refreshed)
+        var words = List[int]()
+        for i in 0..10 {
+            if i != 6 { (mut words).push(if i == word then was[i] + 1 else was[i]) }
+        }
+        refreshed.stat = index.stat_of(words)
         let generic = index.replace_entry(cached, refreshed)?
         assert(equal(generic.extensions[0].data, assembly.cache))
         let staged_refresh = worktree.stage_entry(cached, refreshed)?
         assert(equal(staged_refresh.extensions[0].data, bytes("\0-1 0\n")))
     }
     var executable = copy cached.entries[0]
-    executable.stat[6] = 0o100755
+    executable.mode = 0o100755
     assert(equal(worktree.stage_entry(cached, executable)?.extensions[0].data, bytes("\0-1 0\n")))
     value.entries[0].flags = 0x8000
     let assumed = worktree.compare_status(ctx, value, snapshot.head_entries, snapshot.files)?
@@ -266,7 +272,7 @@ fn main() -> int ! worktree.WorkErrors {
     for (old_mode, new_mode) in [(0o100644, 0o100755), (0o100755, 0o100644), (0o120000, 0o120000)] {
         snapshot = copy exact_snapshot
         snapshot.head_entries[0].mode = old_mode
-        snapshot.index.entries[0].stat[6] = new_mode
+        snapshot.index.entries[0].mode = new_mode
         opts = options()
         opts.renames = true
         assert(equal(worktree.render_status(snapshot, opts)?, bytes("R  old -> new\n")))
@@ -287,7 +293,7 @@ fn main() -> int ! worktree.WorkErrors {
     for (old_mode, new_mode) in [(0o100644, 0o120000), (0o120000, 0o100644)] {
         snapshot = copy exact_snapshot
         snapshot.head_entries[0].mode = old_mode
-        snapshot.index.entries[0].stat[6] = new_mode
+        snapshot.index.entries[0].mode = new_mode
         opts = options()
         opts.renames = true
         assert(equal(worktree.render_status(snapshot, opts)?, bytes("A  new\nD  old\n")))
@@ -297,16 +303,16 @@ fn main() -> int ! worktree.WorkErrors {
     for (old_mode, new_mode) in [(0o100644, 0o100755), (0o100755, 0o100644)] {
         snapshot = copy exact_snapshot
         snapshot.head_entries[0].mode = old_mode
-        snapshot.index.entries[0].stat[6] = new_mode
+        snapshot.index.entries[0].mode = new_mode
         var changed_source = entry("old", "changed source", 0)?
-        changed_source.stat[6] = old_mode
+        changed_source.mode = old_mode
         (mut snapshot.index.entries).push(changed_source)
         snapshot.rows[1].x = "M"
         opts = options()
         opts.renames = true
         opts.copies = true
         assert(equal(worktree.render_status(snapshot, opts)?, bytes("C  old -> new\nM  old\n")))
-        snapshot.index.entries[0].stat[6] = 0o120000
+        snapshot.index.entries[0].mode = 0o120000
         assert(equal(worktree.render_status(snapshot, opts)?, bytes("A  new\nM  old\n")))
     }
     snapshot = copy exact_snapshot
@@ -319,7 +325,7 @@ fn main() -> int ! worktree.WorkErrors {
     // Inexact symlinks are ineligible and also need no object reads.
     opts.renames = true
     snapshot.head_entries[0].mode = 0o120000
-    snapshot.index.entries[0].stat[6] = 0o120000
+    snapshot.index.entries[0].mode = 0o120000
     assert(equal(worktree.render_status(snapshot, opts)?, bytes("A  new\nD  old\n")))
     snapshot = copy exact_snapshot
     opts = options()

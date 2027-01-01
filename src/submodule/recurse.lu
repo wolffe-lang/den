@@ -29,7 +29,7 @@ fn links_of(entries: List[worktree.FlatEntry]) -> List[Link] ! worktree.WorkErro
 fn index_links(ctx: worktree.Context) -> List[Link] ! worktree.WorkErrors {
     var out = List[Link]()
     for entry in worktree.read_index(ctx)?.entries {
-        if entry.stat[6] == 0o160000 && index.stage(entry) == 0 {
+        if entry.mode == 0o160000 && index.stage(entry) == 0 {
             (mut out).push(Link { path: bytes_text(entry.path)?, id: copy entry.id })
         }
     }

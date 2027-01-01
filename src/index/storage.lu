@@ -342,10 +342,10 @@ fn young_entries(gitdir: str, value: Index) -> List[Entry] {
     if record.len != 20 { return out }
     let second = record[14] & 4294967295
     for entry in value.entries {
-        if entry.stat[2] >= second &&
+        if entry.stat.mtime as int >= second &&
             stage(entry) == 0 &&
-            entry.stat[9] != 0 &&
-            entry.stat[6] != 0o160000 &&
+            entry.stat.size != 0 &&
+            entry.mode != 0o160000 &&
             entry.flags & 0x8000 == 0 &&
             entry.extended & 0x6000 == 0 {
             (mut out).push(copy entry)
@@ -369,9 +369,7 @@ fn doubt_young(mut value: Index, young: List[Entry]) {
             !oid.equal(value.entries[at].id, entry.id) {
             continue
         }
-        var same = true
-        for i in 0..10 { if value.entries[at].stat[i] != entry.stat[i] { same = false } }
-        if same { value.entries[at].stat[9] = 0 }
+        if same_stat(value.entries[at], entry) { value.entries[at].stat.size = 0 as u32 }
     }
 }
 
@@ -530,7 +528,7 @@ pub fn first_absent(entries: List[Entry], mut reader: object.Reader) -> int ! In
             ends[lead] += 1
         }
         for at in order {
-            if entries[at].extended & 0x2000 != 0 || entries[at].stat[6] == 0o160000 { continue }
+            if entries[at].extended & 0x2000 != 0 || entries[at].mode == 0o160000 { continue }
             let stored = object.contains(mut reader, entries[at].id) else |_| {
                 failed = at
                 true
@@ -578,7 +576,7 @@ pub fn write_trees(
 
 /// Git's line for a staged entry whose object is not stored.
 pub fn invalid_object_line(entry: Entry) -> str ! IndexErrors {
-    let mode = object.mode_text(entry.stat[6]) else |_| { return invalid_index }
+    let mode = object.mode_text(entry.mode) else |_| { return invalid_index }
     let name = str_from_utf8(entry.path) else |_| { return Unsupported("index path bytes") }
     "error: invalid object {mode} {oid.hex(entry.id)?} for '{name}'"
 }
@@ -595,22 +593,24 @@ fn stat_entry(
     // Presence mask: size/mode/uid/gid/dev/ino/mtime/ctime, not fabricated zeros.
     let required: int = 247507
     if record[3] & required != required { return Unsupported("incomplete index stat record") }
-    var words = List[int]()
-    (mut words).push(record[16] & 4294967295)
-    (mut words).push(record[17] & 4294967295)
-    (mut words).push(record[14] & 4294967295)
-    (mut words).push(record[15] & 4294967295)
-    (mut words).push(record[9] & 4294967295)
-    (mut words).push(record[10] & 4294967295)
-    (mut words).push(mode)
-    (mut words).push(record[6] & 4294967295)
-    (mut words).push(record[7] & 4294967295)
-    (mut words).push(record[1] & 4294967295)
+    let low: int = 4294967295
+    let stat = Stat {
+        ctime: (record[16] & low) as u32,
+        ctime_ns: (record[17] & low) as u32,
+        mtime: (record[14] & low) as u32,
+        mtime_ns: (record[15] & low) as u32,
+        dev: (record[9] & low) as u32,
+        ino: (record[10] & low) as u32,
+        uid: (record[6] & low) as u32,
+        gid: (record[7] & low) as u32,
+        size: (record[1] & low) as u32,
+    }
     var actual_flags = flags & 0xf000 | name_flags(path)
     if extended != 0 { actual_flags = actual_flags | 0x4000 }
     if flags < 0 || flags > 65535 { return invalid_index }
     let entry = Entry {
-        stat: words,
+        stat: stat,
+        mode: mode,
         id: copy id,
         flags: actual_flags,
         extended: extended,

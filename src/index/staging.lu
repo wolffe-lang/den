@@ -188,7 +188,7 @@ fn stage_extensions(
             var record = owned_path(path)
             (mut record).push(0 as byte)
             for slot in slots {
-                let mode = if slot < 0 then "0" else object.mode_text(old[slot].stat[6])?
+                let mode = if slot < 0 then "0" else object.mode_text(old[slot].mode)?
                 append(mut record, mode.bytes())
                 (mut record).push(0 as byte)
             }

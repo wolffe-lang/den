@@ -175,7 +175,7 @@ fn replay_path(
     if info.len != 20 || info[0] != 0 { return false }
     let filemode = config_bool(ctx, "core.filemode", true)?
     let symlinks = config_bool(ctx, "core.symlinks", true)?
-    let mode = entry_disk_mode(info, entry.stat[6], filemode, symlinks)
+    let mode = entry_disk_mode(info, entry.mode, filemode, symlinks)
     if !stat_matches(entry, info, mode) || !replay_nanos(entry, info) { return false }
     if !after { return stat_clean(entry, info, mode, written) }
     // A just-written file can be racy. The stat alone never proves it.
@@ -184,7 +184,8 @@ fn replay_path(
 }
 
 fn replay_nanos(entry: index.Entry, info: List[int]) -> bool {
-    entry.stat[1] == info[17] & 4294967295 && entry.stat[3] == info[15] & 4294967295
+    entry.stat.ctime_ns as int == info[17] & 4294967295 &&
+        entry.stat.mtime_ns as int == info[15] & 4294967295
 }
 
 fn replay_target(
@@ -220,8 +221,7 @@ fn replay_target(
             is_attributes_path(target[i].path)? {
             return false
         }
-        if value.entries[i].stat[6] == target[i].mode &&
-            oid.equal(value.entries[i].id, target[i].id) {
+        if value.entries[i].mode == target[i].mode && oid.equal(value.entries[i].id, target[i].id) {
             continue
         }
         region checking {
@@ -529,7 +529,7 @@ pub fn replay_commit_diff(ctx: Context, value: index.Index) -> ReplayCommitDiff 
         for e in value.entries {
             if index.stage(e) != 0 { return unmerged }
             if e.extended & 0x2000 != 0 { continue }
-            (mut after).push(FlatEntry { path: copy e.path, mode: e.stat[6], id: copy e.id })
+            (mut after).push(FlatEntry { path: copy e.path, mode: e.mode, id: copy e.id })
         }
         return ReplayCommitDiff { head: current, before: snapshot.head_entries, after: after }
     }
@@ -706,7 +706,7 @@ fn record_diff(
                             }
                         } else {
                             let pos = idx_items[xi].first
-                            if head_entries[hi].mode != value.entries[pos].stat[6] ||
+                            if head_entries[hi].mode != value.entries[pos].mode ||
                                 !oid.equal(head_entries[hi].id, value.entries[pos].id) {
                                 (mut local_before).push(FlatEntry {
                                     path: copy value.entries[pos].path,
@@ -715,7 +715,7 @@ fn record_diff(
                                 })
                                 (mut local_after).push(FlatEntry {
                                     path: copy value.entries[pos].path,
-                                    mode: value.entries[pos].stat[6],
+                                    mode: value.entries[pos].mode,
                                     id: copy value.entries[pos].id,
                                 })
                             }
@@ -745,7 +745,7 @@ fn record_diff(
                         for k in idx_items[xi].first..idx_items[xi].last {
                             (mut local_after).push(FlatEntry {
                                 path: copy value.entries[k].path,
-                                mode: value.entries[k].stat[6],
+                                mode: value.entries[k].mode,
                                 id: copy value.entries[k].id,
                             })
                         }

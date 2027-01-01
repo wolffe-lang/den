@@ -20,7 +20,7 @@ fn scans(root: str) -> () ! worktree.WorkErrors {
     let held = worktree.scan_index_held(ctx, parsed, true)?
     print("validations parsed-held={held.validations}")
     var changed = copy parsed
-    changed.entries[0].stat[0] = changed.entries[0].stat[0] + 1
+    changed.entries[0].stat.ctime = changed.entries[0].stat.ctime + 1 as u32
     let once = worktree.scan_index_held(ctx, changed, false)?
     print("validations changed={once.validations}")
     let plain = worktree.scan_index(ctx, parsed)?

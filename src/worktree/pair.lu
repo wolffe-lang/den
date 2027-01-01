@@ -90,11 +90,11 @@ pub fn paired_endpoints(
                     (mut pair.absent).push(copy node.path)
                 }
                 for i in span.first..span.last {
-                    if !paired_leaf_mode(value.entries[i].stat[6]) { return invalid_tree }
+                    if !paired_leaf_mode(value.entries[i].mode) { return invalid_tree }
                     (mut pair.target).push(FlatEntry {
                         path: copy value.entries[i].path,
                         id: copy value.entries[i].id,
-                        mode: value.entries[i].stat[6],
+                        mode: value.entries[i].mode,
                     })
                 }
                 continue

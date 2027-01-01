@@ -153,7 +153,7 @@ fn tree_from(
         if end == start { return false }
         if end == size {
             if value.entries[i].id.bytes.len != 20 { return false }
-            let mode = value.entries[i].stat[6]
+            let mode = value.entries[i].mode
             var shift = 15
             while shift > 0 && mode >> shift == 0 { shift -= 3 }
             while shift >= 0 {

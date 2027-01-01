@@ -77,8 +77,7 @@ fn terminal_doubt(entry: Entry, young: List[Entry], mut at: int) -> bool {
         !oid.equal(young[at].id, entry.id) {
         return false
     }
-    for i in 0..10 { if young[at].stat[i] != entry.stat[i] { return false } }
-    true
+    same_stat(young[at], entry)
 }
 
 fn terminal_entry(
@@ -90,7 +89,7 @@ fn terminal_entry(
 ) -> () ! IndexErrors {
     // Room for the fixed block and a v4 strip count. Paths can cross windows.
     if out.bytes.len > 65536 - 96 { terminal_flush(mut out)? }
-    for i in 0..10 { put_be(mut out.bytes, if i == 9 && doubt then 0 else entry.stat[i], 4) }
+    put_stat(mut out.bytes, entry, if doubt then 0 else entry.stat.size as int)
     append(mut out.bytes, entry.id.bytes)
     var flags = entry.flags & 0xb000 | name_flags(entry.path)
     let extended = entry.extended != 0

@@ -18,7 +18,7 @@ fn path_work(root: str) -> () ! worktree.WorkErrors {
     let symlinks = worktree.config_bool(ctx, "core.symlinks", true)?
     var verified = List[List[byte]](), work = worktree.path_work(), files = 0, clean = 0
     for entry in value.entries {
-        if index.stage(entry) != 0 || entry.stat[6] == 0o160000 { continue }
+        if index.stage(entry) != 0 || entry.mode == 0o160000 { continue }
         if entry.flags & 0x8000 != 0 || entry.extended & 0x4000 != 0 { continue }
         let seen = worktree.tracked_stat_counted(
             ctx,

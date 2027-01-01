@@ -28,7 +28,7 @@ fn submodules(ctx: worktree.Context, parsed: gitmodules.Parsed) -> List[Sub] ! w
     let value = worktree.read_index(ctx)?
     var out = List[Sub]()
     for entry in value.entries {
-        if entry.stat[6] != 0o160000 || index.stage(entry) != 0 { continue }
+        if entry.mode != 0o160000 || index.stage(entry) != 0 { continue }
         let path = bytes_text(entry.path)?
         let at = gitmodules.by_path(parsed, path)
         (mut out).push(Sub {

@@ -181,12 +181,12 @@ fn attributes_source(
     let at = index_at(value.entries, path)
     if at < 0 { return List[byte]() }
     let entry = copy value.entries[at]
-    if entry.stat[6] != 0o100644 && entry.stat[6] != 0o100755 {
+    if entry.mode != 0o100644 && entry.mode != 0o100755 {
         return Unsupported("worktree attributes: not a regular file")
     }
     planned_data(object.reader(ctx.repo), FlatEntry {
         path: copy entry.path,
-        mode: entry.stat[6],
+        mode: entry.mode,
         id: copy entry.id,
     })?
 }

@@ -709,7 +709,7 @@ fn index_table(value: index.Index, objects: List[index.TreeObject]) -> IndexTree
     for entry in value.entries {
         (mut out.entries).push(FlatEntry {
             path: copy entry.path,
-            mode: entry.stat[6],
+            mode: entry.mode,
             id: copy entry.id,
         })
     }

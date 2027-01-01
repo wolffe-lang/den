@@ -215,7 +215,7 @@ fn ls_files(args: List[str]) -> int ! Errors {
         if !path.starts_with(ctx.prefix) { continue }
         if patterns.len > 0 {
             var hit = false
-            let named = if entry.stat[6] == 0o160000 then "{path}/" else copy path
+            let named = if entry.mode == 0o160000 then "{path}/" else copy path
             for pattern in patterns {
                 if pattern == "" || matches(path, pattern) || named == pattern { hit = true }
             }
@@ -223,7 +223,7 @@ fn ls_files(args: List[str]) -> int ! Errors {
         }
         let name = quoted(path[ctx.prefix.len..], high, nul)?
         let line = if staged {
-            "{object.mode_text(entry.stat[6]) else |_| { return invalid }} {oid.hex(entry.id)?} {index.stage(entry)}\t{name}"
+            "{object.mode_text(entry.mode) else |_| { return invalid }} {oid.hex(entry.id)?} {index.stage(entry)}\t{name}"
         } else {
             name
         }

@@ -166,7 +166,7 @@ fn serialize_dir_span(
         } else {
             if entries[i].extended & 0x2000 == 0 {
                 (mut direct_files).push(i)
-                push_tree_mode(mut out, entries[i].stat[6])?
+                push_tree_mode(mut out, entries[i].mode)?
                 let end = entries[i].path.len
                 for j in start..end { (mut out).push(entries[i].path[j]) }
                 (mut out).push(0 as byte)
@@ -305,7 +305,7 @@ pub fn update_trees_same_paths(
                             for b in changed_ids[ci].bytes { (mut data).push(b) }
                             ci += 1
                         } else {
-                            push_tree_mode(mut data, base.entries[i].stat[6])?
+                            push_tree_mode(mut data, base.entries[i].mode)?
                             for j in frame.start..end { (mut data).push(base.entries[i].path[j]) }
                             (mut data).push(0 as byte)
                             for b in base.entries[i].id.bytes { (mut data).push(b) }

@@ -31,10 +31,88 @@ pub error IndexErrors = {
     cross_device,
 }
 
-/// Ten u32 stat words in on-disk order, owned oid/path, and both flag words.
+/// What an entry remembers of its file's metadata, each the low 32 bits of the
+/// file's own. They lie in the entry: a list of them would be one more allocation
+/// for every file of the index.
+pub struct Stat {
+    ctime: u32,
+    ctime_ns: u32,
+    mtime: u32,
+    mtime_ns: u32,
+    dev: u32,
+    ino: u32,
+    uid: u32,
+    gid: u32,
+    size: u32,
+}
+
+/// No metadata, as an entry has that no file was looked at for.
+pub fn no_stat() -> Stat { stat_of([0, 0, 0, 0, 0, 0, 0, 0, 0]) }
+
+/// Nine words in on-disk order, without the mode that stands among them there.
+pub fn stat_of(words: List[int]) -> Stat {
+    Stat {
+        ctime: words[0] as u32,
+        ctime_ns: words[1] as u32,
+        mtime: words[2] as u32,
+        mtime_ns: words[3] as u32,
+        dev: words[4] as u32,
+        ino: words[5] as u32,
+        uid: words[6] as u32,
+        gid: words[7] as u32,
+        size: words[8] as u32,
+    }
+}
+
+/// An entry's ten words in on-disk order, the mode the seventh.
+pub fn stat_words(entry: Entry) -> List[int] {
+    [
+        entry.stat.ctime as int,
+        entry.stat.ctime_ns as int,
+        entry.stat.mtime as int,
+        entry.stat.mtime_ns as int,
+        entry.stat.dev as int,
+        entry.stat.ino as int,
+        entry.mode,
+        entry.stat.uid as int,
+        entry.stat.gid as int,
+        entry.stat.size as int,
+    ]
+}
+
+/// Whether two entries have the same ten words.
+pub fn same_stat(a: Entry, b: Entry) -> bool {
+    a.stat.ctime == b.stat.ctime &&
+        a.stat.ctime_ns == b.stat.ctime_ns &&
+        a.stat.mtime == b.stat.mtime &&
+        a.stat.mtime_ns == b.stat.mtime_ns &&
+        a.stat.dev == b.stat.dev &&
+        a.stat.ino == b.stat.ino &&
+        a.mode == b.mode &&
+        a.stat.uid == b.stat.uid &&
+        a.stat.gid == b.stat.gid &&
+        a.stat.size == b.stat.size
+}
+
+// The ten words in on-disk order, with size in place of the entry's own.
+fn put_stat(mut out: List[byte], entry: Entry, size: int) {
+    put_be(mut out, entry.stat.ctime as int, 4)
+    put_be(mut out, entry.stat.ctime_ns as int, 4)
+    put_be(mut out, entry.stat.mtime as int, 4)
+    put_be(mut out, entry.stat.mtime_ns as int, 4)
+    put_be(mut out, entry.stat.dev as int, 4)
+    put_be(mut out, entry.stat.ino as int, 4)
+    put_be(mut out, entry.mode, 4)
+    put_be(mut out, entry.stat.uid as int, 4)
+    put_be(mut out, entry.stat.gid as int, 4)
+    put_be(mut out, size, 4)
+}
+
+/// A file's metadata and mode, owned oid/path, and both flag words.
 /// flags includes assume-valid, extended, stage and the on-disk name length.
 pub struct Entry {
-    stat: List[int],
+    stat: Stat,
+    mode: int,
     id: oid.Oid,
     flags: int,
     extended: int,
@@ -150,12 +228,7 @@ fn name_flags(path: List[byte]) -> int {
 }
 
 fn validate_entry(entry: Entry) -> () ! IndexErrors {
-    if entry.stat.len != 10 { return invalid_index }
-    for i in 0..10 {
-        let word = entry.stat[i]
-        if word < 0 || word > 4294967295 { return invalid_index }
-    }
-    let mode = entry.stat[6]
+    let mode = entry.mode
     if mode != 0o100644 && mode != 0o100755 && mode != 0o120000 && mode != 0o160000 {
         if mode == 0o40000 { return Unsupported("index sparse directory") }
         return invalid_tree
@@ -268,18 +341,17 @@ fn parse_entry(
     let w8 = be4(data, pos + 32)
     let w9 = be4(data, pos + 36)
     let flags = be2(data, pos + 60)
-    var words = List[int]()
-    (mut words).reserve(10)
-    (mut words).push(w0)
-    (mut words).push(w1)
-    (mut words).push(w2)
-    (mut words).push(w3)
-    (mut words).push(w4)
-    (mut words).push(w5)
-    (mut words).push(mode)
-    (mut words).push(w7)
-    (mut words).push(w8)
-    (mut words).push(w9)
+    let stat = Stat {
+        ctime: w0 as u32,
+        ctime_ns: w1 as u32,
+        mtime: w2 as u32,
+        mtime_ns: w3 as u32,
+        dev: w4 as u32,
+        ino: w5 as u32,
+        uid: w7 as u32,
+        gid: w8 as u32,
+        size: w9 as u32,
+    }
     let id = oid.Oid { algorithm: "sha1", bytes: data[pos + 40..pos + 60] }
     pos += 62
     var extended = 0
@@ -394,8 +466,15 @@ fn parse_entry(
             if prev_stage >= cur_stage || prev_stage == 0 { run.ok = false }
         }
     }
-    // The entry moves into the list: a plain push would copy its three lists.
-    let entry = Entry { stat: words, id: id, flags: flags, extended: extended, path: path }
+    // The entry moves into the list: a plain push would copy its two lists.
+    let entry = Entry {
+        stat: stat,
+        mode: mode,
+        id: id,
+        flags: flags,
+        extended: extended,
+        path: path,
+    }
     (mut result.entries).push(take entry)
 }
 
@@ -459,7 +538,7 @@ pub fn serialize_counted(value: Index, mut parses: int) -> List[byte] ! IndexErr
     var previous = List[byte]()
     for entry in value.entries {
         let start = out.len
-        for word in entry.stat { put_be(mut out, word, 4) }
+        put_stat(mut out, entry, entry.stat.size as int)
         append(mut out, entry.id.bytes)
         var flags = entry.flags & 0xf000 | name_flags(entry.path)
         if entry.extended != 0 { flags = flags | 0x4000 }
@@ -551,7 +630,7 @@ pub fn parse_v2(data: List[byte]) -> List[object.TreeEntry] ! IndexErrors {
             if b == 47 as byte { return Unsupported("nested index entries (vc03)") }
         }
         (mut entries).push(object.
-            TreeEntry { mode: entry.stat[6], name: copy entry.path, id: copy entry.id })
+            TreeEntry { mode: entry.mode, name: copy entry.path, id: copy entry.id })
     }
     let _ = object.build_tree(entries, "sha1")?
     entries

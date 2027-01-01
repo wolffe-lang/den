@@ -83,12 +83,13 @@ pub fn put_replacement(
     }
     if stage(next) != 0 { return unmerged }
     validate_entry(value.entries[at])?
-    if value.entries[at].stat[6] != next.stat[6] ||
+    if value.entries[at].mode != next.mode ||
         !oid.equal(value.entries[at].id, next.id) ||
         value.entries[at].extended & 0x2000 != next.extended & 0x2000 {
         changes.marks[at] = 1 as byte
     }
-    for j in 0..10 { value.entries[at].stat[j] = next.stat[j] }
+    value.entries[at].stat = copy next.stat
+    value.entries[at].mode = next.mode
     for j in 0..20 { value.entries[at].id.bytes[j] = next.id.bytes[j] }
     value.entries[at].flags = next.flags
     value.entries[at].extended = next.extended

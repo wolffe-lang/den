@@ -106,7 +106,7 @@ pub fn subproject_text(id: oid.Oid, dirty: bool) -> List[byte] ! WorkErrors {
 pub fn gitlink_at(value: index.Index, path: List[byte]) -> int {
     var at = index_lower(value.entries, path)
     while at < value.entries.len && compare(value.entries[at].path, path) == 0 {
-        if value.entries[at].stat[6] == 0o160000 && index.stage(value.entries[at]) == 0 {
+        if value.entries[at].mode == 0o160000 && index.stage(value.entries[at]) == 0 {
             return at
         }
         at += 1

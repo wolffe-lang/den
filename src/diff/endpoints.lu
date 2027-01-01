@@ -58,12 +58,12 @@ fn from_worktree_ignoring(
     var parsed = List[gitmodules.Parsed]()
     for entry in value.entries {
         if index.stage(entry) != 0 { return Unsupported("diff unmerged index") }
-        if entry.stat[6] == 0o160000 {
+        if entry.mode == 0o160000 {
             if !fs.is_dir("{ctx.root}/{text(entry.path)?}") { continue }
             if parsed.len == 0 { (mut parsed).push(worktree.modules(ctx)?) }
             let setting = worktree.ignore_for(ctx, parsed[0], text(entry.path)?, ignore_option)
             if setting == "all" {
-                (mut out).push(blob(ctx, worktree.FlatEntry { path: copy entry.path, mode: entry.stat[6], id: copy entry.id })?)
+                (mut out).push(blob(ctx, worktree.FlatEntry { path: copy entry.path, mode: entry.mode, id: copy entry.id })?)
                 continue
             }
             let state = worktree.submodule_state(
@@ -83,7 +83,7 @@ fn from_worktree_ignoring(
         }
         if entry.flags & 0x8000 != 0 || entry.extended & 0x4000 != 0 {
             let file = blob(ctx, worktree.
-                FlatEntry { path: copy entry.path, mode: entry.stat[6], id: copy entry.id })?
+                FlatEntry { path: copy entry.path, mode: entry.mode, id: copy entry.id })?
             total += file.data.len
             if total > 134217728 { return Fatal(bodies_bound()) }
             (mut out).push(file)
@@ -579,10 +579,10 @@ fn pending_index(
 ) -> List[Pending] ! worktree.WorkErrors {
     var out = List[Pending]()
     for entry in value.entries {
-        if !selected(entry.path, entry.stat[6], specs)? { continue }
+        if !selected(entry.path, entry.mode, specs)? { continue }
         if index.stage(entry) != 0 { return Unsupported("diff unmerged index") }
         if entry.extended & 0x2000 != 0 { continue }
-        (mut out).push(pending_entry(ctx, worktree.FlatEntry { path: copy entry.path, mode: entry.stat[6], id: copy entry.id })?)
+        (mut out).push(pending_entry(ctx, worktree.FlatEntry { path: copy entry.path, mode: entry.mode, id: copy entry.id })?)
     }
     out
 }
@@ -595,7 +595,7 @@ fn ordinary_index(value: index.Index) -> bool {
         if index.stage(entry) != 0 ||
             entry.extended != 0 ||
             entry.flags & 0x8000 != 0 ||
-            entry.stat[6] == 0o160000 {
+            entry.mode == 0o160000 {
             return false
         }
     }
@@ -632,9 +632,9 @@ fn pending_worktree(
     for entry in value.entries {
         at += 1
         // A path not asked for is not looked at.
-        if !selected(entry.path, entry.stat[6], specs)? { continue }
+        if !selected(entry.path, entry.mode, specs)? { continue }
         if index.stage(entry) != 0 { return Unsupported("diff unmerged index") }
-        if entry.stat[6] == 0o160000 {
+        if entry.mode == 0o160000 {
             if !fs.is_dir("{ctx.root}/{text(entry.path)?}") { continue }
             if parsed.len == 0 { (mut parsed).push(worktree.modules(ctx)?) }
             let setting = worktree.ignore_for(ctx, parsed[0], text(entry.path)?, ignore_option)
@@ -642,7 +642,7 @@ fn pending_worktree(
                 (mut out).push(Pending {
                     file: blob(ctx, worktree.FlatEntry {
                         path: copy entry.path,
-                        mode: entry.stat[6],
+                        mode: entry.mode,
                         id: copy entry.id,
                     })?,
                     source: 0,
@@ -670,7 +670,7 @@ fn pending_worktree(
             continue
         }
         if entry.flags & 0x8000 != 0 || entry.extended & 0x4000 != 0 {
-            (mut out).push(pending_entry(ctx, worktree.FlatEntry { path: copy entry.path, mode: entry.stat[6], id: copy entry.id })?)
+            (mut out).push(pending_entry(ctx, worktree.FlatEntry { path: copy entry.path, mode: entry.mode, id: copy entry.id })?)
             continue
         }
         // A stat-clean entry is its blob, unread whatever its attributes
@@ -686,7 +686,7 @@ fn pending_worktree(
         if paired {
             (mut before).push(pending_entry(ctx, worktree.FlatEntry {
                     path: copy entry.path,
-                    mode: entry.stat[6],
+                    mode: entry.mode,
                     id: copy entry.id,
                 })?)
         }

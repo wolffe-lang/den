@@ -22,10 +22,11 @@ fn main() -> int ! index.IndexErrors {
     let path = "file".bytes()
     let entry = index.entry_from_stat(record, path, id, 0o100755, 0, 0)?
     let expected = [4294967295, 456, 6, 123, 4, 5, 0o100755, 2, 3, 1]
-    for i in 0..10 { assert(entry.stat[i] == expected[i]) }
+    let words = index.stat_words(entry)
+    for i in 0..10 { assert(words[i] == expected[i]) }
     record[0] = 3
     let link = index.entry_from_lstat(record, path, id, 0, 0)?
-    assert(link.stat[6] == 0o120000)
+    assert(link.mode == 0o120000)
     print("PASS bounded low-u32 stat mapping and symlink mode")
     0
 }

@@ -66,7 +66,7 @@ def _mark_prior_read(tree):
     extra = '''    if args.len == 2 && args[0] == "--probe-read-prior" {
         let value = index.read(ctx.repo, 1000000000)?
         var prior = copy value.entries[0], path = copy value.entries[0].path
-        if args[1] == "bad-mode" { prior.stat[6] = 0 }
+        if args[1] == "bad-mode" { prior.mode = 0 }
         if args[1] == "bad-name" { prior.path = [0 as byte] }
         if args[1] == "long-v2" {
             path = List[byte]()

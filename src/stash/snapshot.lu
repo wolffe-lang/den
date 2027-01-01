@@ -260,7 +260,7 @@ fn construct_checked(
                 replacement.id = object.write_object(ctx.repo, "blob", snapshot.files[i].data)?
                 worktree.count_object_write(mut observer, mut writes)
             }
-            replacement.stat[6] = snapshot.files[i].mode
+            replacement.mode = snapshot.files[i].mode
             (mut work.entries).push(replacement)
         }
         at += count + 1

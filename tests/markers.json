@@ -27,7 +27,7 @@
    ["move_command", "if args.len == 2 && args[0] == \"--probe-read-prior\" {"],
    ["move_command", "let value = index.read(ctx.repo, 1000000000)?"],
    ["move_command", "var prior = copy value.entries[0], path = copy value.entries[0].path"],
-   ["move_command", "if args[1] == \"bad-mode\" { prior.stat[6] = 0 }"],
+   ["move_command", "if args[1] == \"bad-mode\" { prior.mode = 0 }"],
    ["move_command", "if args[1] == \"bad-name\" { prior.path = [0 as byte] }"],
    ["move_command", "if args[1] == \"long-v2\" {"],
    ["move_command", "path = List[byte]()"],

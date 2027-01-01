@@ -120,7 +120,7 @@ fn status_command(
             if row.sub != 0 { return Unsupported("status --porcelain=v2 of a submodule") }
         }
         for entry in snapshot.index.entries {
-            if entry.stat[6] == 0o160000 {
+            if entry.mode == 0o160000 {
                 return Unsupported("status --porcelain=v2 of a submodule")
             }
         }
@@ -210,7 +210,7 @@ fn refreshable(prior: index.Entry) -> bool {
 fn read_unchanged(file: FileState, prior: index.Entry) -> bool {
     (file.kind == 0 || file.kind == 3) &&
         file.stat.len > 0 &&
-        file.mode == prior.stat[6] &&
+        file.mode == prior.mode &&
         oid.equal(file.id, prior.id)
 }
 
@@ -228,15 +228,13 @@ fn refreshed_entry(file: FileState, prior: index.Entry) -> index.Entry ! WorkErr
             prior.extended,
         )?
     }
-    next.stat[6] = prior.stat[6]
+    next.mode = prior.mode
     next
 }
 
 /// Whether two entries' ten stat words are the same.
 fn same_stat(a: index.Entry, b: index.Entry) -> bool {
-    if a.stat.len != 10 || b.stat.len != 10 { return false }
-    for i in 0..10 { if a.stat[i] != b.stat[i] { return false } }
-    true
+    index.same_stat(a, b)
 }
 
 /// Whether the locked index's entry is the one the scan read: path, id, flags

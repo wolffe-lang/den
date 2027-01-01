@@ -40,7 +40,7 @@ fn closure_roots(repo: repository.Repo) -> (Map[str, bool], Map[str, str]) ! obj
             expected[name] = "tree"
         }
         for entry in value.entries {
-            if entry.stat[6] != 0o160000 {
+            if entry.mode != 0o160000 {
                 let name = oid.hex(entry.id)?
                 if (expected[name] else "blob") != "blob" {
                     return Unsupported("repack root type conflict")

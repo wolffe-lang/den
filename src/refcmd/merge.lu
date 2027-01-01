@@ -380,7 +380,7 @@ fn aligned_replay_changes(
             is_attr_path_bytes(files[i].path) {
             return false
         }
-        if base.entries[i].stat[6] != mode || !oid.equal(base.entries[i].id, files[i].id) {
+        if base.entries[i].mode != mode || !oid.equal(base.entries[i].id, files[i].id) {
             (mut changed).push(i)
             (mut targets).push(worktree.FlatEntry {
                 path: copy files[i].path,
@@ -517,7 +517,7 @@ fn tree_objects(
                     aligned = false
                     break
                 }
-                if base.entries[i].stat[6] != mode || !oid.equal(base.entries[i].id, files[i].id) {
+                if base.entries[i].mode != mode || !oid.equal(base.entries[i].id, files[i].id) {
                     (mut changed_pos).push(i)
                     (mut changed_modes).push(mode)
                     (mut changed_ids).push(copy files[i].id)

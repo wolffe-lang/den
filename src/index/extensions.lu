@@ -1137,7 +1137,7 @@ pub fn replace_entry(value: Index, entry: Entry) -> Index ! IndexErrors {
     var tree_changed = true
     for previous in value.entries {
         if byte_compare(previous.path, entry.path) == 0 && stage(previous) == stage(entry) {
-            tree_changed = previous.stat[6] != entry.stat[6] ||
+            tree_changed = previous.mode != entry.mode ||
                 !oid.equal(previous.id, entry.id) ||
                 previous.extended & 0x2000 != entry.extended & 0x2000
         }

@@ -152,7 +152,7 @@ fn renames(snapshot: Snapshot, options: StatusOptions) -> List[StatusRow] ! Work
             let added = index_at(snapshot.index.entries, rows[i].path)
             if added < 0 { continue }
             let entry = copy snapshot.index.entries[added]
-            (mut after).push(rename_candidate(entry.path, entry.stat[6], entry.id, false))
+            (mut after).push(rename_candidate(entry.path, entry.mode, entry.id, false))
             (mut destination_rows).push(i)
         } else if options.copies && (rows[i].x == "M" || rows[i].x == "T") {
             let old = flat_at(snapshot.head_entries, rows[i].path)

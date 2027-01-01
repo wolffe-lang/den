@@ -30,7 +30,7 @@ pub struct RestoreOptions {
 }
 
 fn same_entry(entry: index.Entry, old: FlatEntry) -> bool {
-    entry.stat[6] == old.mode && oid.equal(entry.id, old.id)
+    entry.mode == old.mode && oid.equal(entry.id, old.id)
 }
 
 fn clean_parents(ctx: Context, path: List[byte]) {
@@ -161,7 +161,7 @@ fn remove_checked(
                 },
                 _ => { return io },
             }
-            if there && entry.stat[6] == 0o160000 {
+            if there && entry.mode == 0o160000 {
                 let info = fs_lstat(absolute(ctx, path)?) else |e| match e {
                     not_found => { List[int]() },
                     denied => { return denied },
@@ -202,13 +202,13 @@ fn remove_checked(
                 }
                 on_disk = seen.present
                 same_disk = seen.present &&
-                    entry.stat[6] == seen.state.mode &&
+                    entry.mode == seen.state.mode &&
                     oid.equal(entry.id, seen.state.id)
             }
             // A submodule is locally modified when its HEAD moved or its
             // worktree has modified or untracked content (submodule probe 2,
             // rm-dirty, and the work rows).
-            if entry.stat[6] == 0o160000 && on_disk {
+            if entry.mode == 0o160000 && on_disk {
                 let state = submodule_state(ctx, text(path)?, entry.id, "")?
                 same_disk = oid.equal(state.head, entry.id) && !state.modified && !state.untracked
             }
@@ -243,7 +243,7 @@ fn remove_checked(
     for path in targets {
         if !options.dry_run {
             let at = index_at(value.entries, path)
-            let gitlink = at >= 0 && value.entries[at].stat[6] == 0o160000
+            let gitlink = at >= 0 && value.entries[at].mode == 0o160000
             if !options.cached {
                 if gitlink {
                     remove_submodule_worktree(ctx, path)?
@@ -385,7 +385,8 @@ fn cached_entry(entry: FlatEntry, prior: List[index.Entry]) -> index.Entry {
     if prior.len == 1 && same_entry(prior[0], entry) { return copy prior[0] }
     index.Entry {
         path: owned_bytes(entry.path),
-        stat: [0, 0, 0, 0, 0, 0, entry.mode, 0, 0, 0],
+        stat: index.no_stat(),
+        mode: entry.mode,
         id: copy entry.id,
         flags: 0,
         extended: 0,
@@ -441,7 +442,7 @@ fn restore_one(
         if options.worktree {
             let file = read_file(ctx, entry.path, [copy replacement])?
             replacement = entry_for(file, [copy replacement], add_options())?
-            replacement.stat[6] = entry.mode
+            replacement.mode = entry.mode
         }
         if old < 0 { return [replacement] }
         index.put_replacement(mut edits, mut value, replacement)?
@@ -506,7 +507,7 @@ fn restore_checked(
         for entry in value.entries {
             if !selected(entry.path, paths) { continue }
             if index.stage(entry) != 0 { return unmerged }
-            if index.stage(entry) == 0 { (mut source).push(FlatEntry { path: copy entry.path, mode: entry.stat[6], id: copy entry.id }) }
+            if index.stage(entry) == 0 { (mut source).push(FlatEntry { path: copy entry.path, mode: entry.mode, id: copy entry.id }) }
         }
     }
     var targets = List[List[byte]]()
@@ -558,7 +559,7 @@ fn restore_checked(
         let text_check = text_path_policy(ctx, path, value, mut text_cache)?
         if text_check && options.worktree {
             let old = index_at(value.entries, path)
-            if old < 0 || value.entries[old].stat[6] != 0o120000 {
+            if old < 0 || value.entries[old].mode != 0o120000 {
                 let named = fs_lstat(absolute(ctx, path)?) else |e| match e {
                     not_found => { List[int]() },
                     denied => { return denied },
@@ -905,7 +906,7 @@ fn source_look(
     var tracked = false, place = place_under(value.entries, source, -1)
     while place >= 0 {
         if index.stage(value.entries[place]) != 0 { return unmerged }
-        if value.entries[place].stat[6] == 0o160000 { return Unsupported("submodule move") }
+        if value.entries[place].mode == 0o160000 { return Unsupported("submodule move") }
         if value.entries[place].path.len == source.len {
             if whole {
                 return Fatal("Directory {text(source)?} is in index and no submodule?")
@@ -1119,10 +1120,10 @@ fn entry_under(entry: index.Entry, plan: MovePlan) -> index.Entry {
 fn moved_entry(ctx: Context, entry: index.Entry, plan: MovePlan) -> index.Entry ! WorkErrors {
     var moved = entry_under(entry, plan)
     let file = read_file(ctx, moved.path, [copy moved])?
-    if file.mode == moved.stat[6] && oid.equal(file.id, moved.id) {
+    if file.mode == moved.mode && oid.equal(file.id, moved.id) {
         return entry_for(file, [copy moved], add_options())?
     }
-    if hidden_by_time(ctx, moved, file.stat, file.mode) { moved.stat[9] = 0 }
+    if hidden_by_time(ctx, moved, file.stat, file.mode) { moved.stat.size = 0 as u32 }
     moved
 }
 
@@ -1132,13 +1133,13 @@ fn moved_entry(ctx: Context, entry: index.Entry, plan: MovePlan) -> index.Entry 
 // get a later time.
 fn hidden_by_time(ctx: Context, entry: index.Entry, record: List[int], mode: int) -> bool {
     let written = index_time(ctx)
-    (written[0] < 0 || entry.stat[2] >= written[0]) && stat_matches(entry, record, mode)
+    (written[0] < 0 || entry.stat.mtime as int >= written[0]) && stat_matches(entry, record, mode)
 }
 
 // hidden_by_time for a file that could not be read.
 fn unread_hidden(ctx: Context, entry: index.Entry) -> bool ! WorkErrors {
     let record = fs_lstat(absolute(ctx, entry.path)?) else |_| { return false }
-    hidden_by_time(ctx, entry, record, entry.stat[6])
+    hidden_by_time(ctx, entry, record, entry.mode)
 }
 
 /// Execute prevalidated renames and refresh each moved entry's own metadata.
@@ -1180,7 +1181,7 @@ fn rename_paths(
             }
             if failed {
                 (mut kept).push(entry_under(value.entries[at], plan))
-                if unread_hidden(ctx, kept[0]) else true { kept[0].stat[9] = 0 }
+                if unread_hidden(ctx, kept[0]) else true { kept[0].stat.size = 0 as u32 }
                 if !(still_there(ctx, kept[0].path) else |_| { true }) { continue }
             }
             index.omit(mut changes, value, value.entries[at].path)?

@@ -105,16 +105,15 @@ fn read_into(
         }
         if before[4] & 0o100 != 0 { mode = 0o100755 }
         if !config_bool(ctx, "core.filemode", true)? {
-            mode = if prior.len == 1 &&
-                (prior[0].stat[6] == 0o100644 || prior[0].stat[6] == 0o100755) {
-                prior[0].stat[6]
+            mode = if prior.len == 1 && (prior[0].mode == 0o100644 || prior[0].mode == 0o100755) {
+                prior[0].mode
             } else {
                 0o100644
             }
         }
         if !config_bool(ctx, "core.symlinks", true)? &&
             prior.len == 1 &&
-            prior[0].stat[6] == 0o120000 {
+            prior[0].mode == 0o120000 {
             mode = 0o120000
         }
     } else {
@@ -336,12 +335,12 @@ pub fn tracked_stat_counted(
         return Tracked { state: unread(entry, mut work), present: false, clean: false }
     }
     parents_verified(ctx, entry.path, mut verified, mut work)?
-    if info[0] == 0 || link_judged(info, entry.stat[6], symlinks) {
+    if info[0] == 0 || link_judged(info, entry.mode, symlinks) {
         let kind = info[0]
         let mode = if kind == 3 {
             0o120000
         } else {
-            entry_disk_mode(info, entry.stat[6], filemode, symlinks)
+            entry_disk_mode(info, entry.mode, filemode, symlinks)
         }
         if stat_clean(entry, info, mode, written) {
             work.bytes += entry.path.len
@@ -391,7 +390,7 @@ pub fn tracked_checked(
     mut identity: List[AttributeCache],
 ) -> Tracked ! WorkErrors {
     var text_check = false
-    if entry.stat[6] == 0o100644 || entry.stat[6] == 0o100755 {
+    if entry.mode == 0o100644 || entry.mode == 0o100755 {
         let modes = path_modes(ctx, entry.path, value, mut directories)?
         // Identity-breaking metadata refuses before the body is read.
         if modes[1] && fs.is_file("{ctx.root}/{text(entry.path)?}") {
@@ -433,7 +432,7 @@ pub fn head_flat(
         (mut out).reserve(value.entries.len)
         for entry in value.entries {
             // The entry's own copies move into the list: a plain push would copy them again.
-            let flat = FlatEntry { path: copy entry.path, mode: entry.stat[6], id: copy entry.id }
+            let flat = FlatEntry { path: copy entry.path, mode: entry.mode, id: copy entry.id }
             (mut out).push(take flat)
         }
         return out
@@ -483,7 +482,7 @@ pub fn index_time(ctx: Context) -> List[int] {
 
 /// read_file's mode policy for a regular file, from the lstat permission bits.
 fn disk_mode(record: List[int], prior: List[index.Entry], filemode: bool, symlinks: bool) -> int {
-    entry_disk_mode(record, if prior.len == 1 then prior[0].stat[6] else -1, filemode, symlinks)
+    entry_disk_mode(record, if prior.len == 1 then prior[0].mode else -1, filemode, symlinks)
 }
 
 /// disk_mode given the stage-zero entry's mode, or -1 when there is none.
@@ -513,25 +512,25 @@ fn stat_clean(entry: index.Entry, record: List[int], mode: int, written: List[in
     if written[0] < 0 || !stat_matches(entry, record, mode) { return false }
     // Racy by whole seconds: even an earlier nanosecond in the same second
     // needs a read (tools/diff-racy-test.py).
-    entry.stat[2] < written[0]
+    written[0] > entry.stat.mtime as int
 }
 
 /// The metadata part of stat_clean, without the index timestamp. After a
 /// racy read finds different content, commit must not let an index rewrite
 /// turn this same metadata into a trusted match.
 pub fn stat_matches(entry: index.Entry, record: List[int], mode: int) -> bool {
-    if record.len != 20 || entry.stat.len != 10 { return false }
+    if record.len != 20 { return false }
     let required: int = 247507
     if record[3] & required != required { return false }
     let m: int = 4294967295
-    if entry.stat[6] != mode ||
-        entry.stat[0] != record[16] & m ||
-        entry.stat[2] != record[14] & m ||
-        entry.stat[4] != record[9] & m ||
-        entry.stat[5] != record[10] & m ||
-        entry.stat[7] != record[6] & m ||
-        entry.stat[8] != record[7] & m ||
-        entry.stat[9] != record[1] & m {
+    if entry.mode != mode ||
+        entry.stat.ctime as int != record[16] & m ||
+        entry.stat.mtime as int != record[14] & m ||
+        entry.stat.dev as int != record[9] & m ||
+        entry.stat.ino as int != record[10] & m ||
+        entry.stat.uid as int != record[6] & m ||
+        entry.stat.gid as int != record[7] & m ||
+        entry.stat.size as int != record[1] & m {
         return false
     }
     true
@@ -709,9 +708,6 @@ pub fn walk_submodules_observed(
     // One identity resolver for the walk, created only in a directory whose
     // attribute sources hold identity-breaking metadata.
     var identity_caches = List[AttributeCache]()
-    for entry in value.entries {
-        if entry.stat.len != 10 { return invalid_index }
-    }
     var parsed = List[gitmodules.Parsed]()
     // A caller holding an index timestamp (even an unknown [-1, -1])
     // needs ids only. Body consumers pass no timestamp and always read.
@@ -894,13 +890,13 @@ pub fn walk_submodules_observed(
                     if at >= 0 {
                         // A gitlink is refused after the region: an error
                         // value built in it could not outlive it.
-                        if value.entries[at].stat[6] == 0o160000 {
+                        if value.entries[at].mode == 0o160000 {
                             submodule = true
                         } else if index.stage(value.entries[at]) == 0 {
                             staged = at
                         }
                     }
-                    let prior_mode = if staged >= 0 then value.entries[staged].stat[6] else -1
+                    let prior_mode = if staged >= 0 then value.entries[staged].mode else -1
                     mode = if kind == 0 {
                         entry_disk_mode(record, prior_mode, filemode, symlinks)
                     } else {
@@ -942,7 +938,7 @@ pub fn walk_submodules_observed(
                     (mut keys).push(2 * tracked_at + 1)
                     (mut files).push(FileState {
                         path: owned_bytes(path),
-                        mode: value.entries[tracked_at].stat[6],
+                        mode: value.entries[tracked_at].mode,
                         id: copy value.entries[tracked_at].id,
                         data: List[byte](),
                         stat: List[int](),
@@ -1585,7 +1581,7 @@ pub fn status_rows(
             (mut rows).push(status_row(value.entries[staged].path, x, y))
             continue
         }
-        let mode = value.entries[staged].stat[6]
+        let mode = value.entries[staged].mode
         let intent = value.entries[staged].extended & 0x2000 != 0
         let x = if intent {
             " "
@@ -1791,7 +1787,7 @@ fn refresh_candidate(value: index.Index, written: List[int]) -> bool ! WorkError
     if written.len != 2 || written[0] < 0 || value.entries.len > 1000000 { return false }
     let length = ".gitattributes".len
     for entry in value.entries {
-        let prior = entry.stat[6]
+        let prior = entry.mode
         if index.stage(entry) != 0 ||
             entry.flags & 0x8000 != 0 ||
             entry.extended != 0 ||
@@ -1855,7 +1851,7 @@ fn refresh_positions(
             let path = absolute(ctx, value.entries[pos].path)?
             let info = refresh_stat(path, mut work)?
             if info.len != 20 || info[0] != 0 { return false }
-            let mode = entry_disk_mode(info, value.entries[pos].stat[6], filemode, symlinks)
+            let mode = entry_disk_mode(info, value.entries[pos].mode, filemode, symlinks)
             if exact && !replay_nanos(value.entries[pos], info) { return false }
             if !stat_clean(value.entries[pos], info, mode, written) { (mut misses).push(pos) }
         }

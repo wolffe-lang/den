@@ -27,7 +27,7 @@ fn v2_score(snapshot: Snapshot, row: StatusRow) -> int ! WorkErrors {
     let before = snapshot.head_entries[old], after = snapshot.index.entries[added]
     if oid.equal(before.id, after.id) { return 100 }
     var source = rename_candidate(before.path, before.mode, before.id, false)
-    var target = rename_candidate(after.path, after.stat[6], after.id, false)
+    var target = rename_candidate(after.path, after.mode, after.id, false)
     source.data = rename_body(snapshot.context, before.id)?
     target.data = rename_body(snapshot.context, after.id)?
     let pairs = rename.pair([source], [target], rename.defaults())?
@@ -73,7 +73,7 @@ pub fn render_status_v2(snapshot: Snapshot, options: StatusOptions) -> List[byte
                 if compare(entry.path, row.path) != 0 { continue }
                 let stage = index.stage(entry)
                 if stage > 0 {
-                    modes[stage - 1] = v2_mode(entry.stat[6])?
+                    modes[stage - 1] = v2_mode(entry.mode)?
                     names[stage - 1] = oid.hex(entry.id)?
                 }
             }
@@ -93,7 +93,7 @@ pub fn render_status_v2(snapshot: Snapshot, options: StatusOptions) -> List[byte
             let im = if added < 0 || intent {
                 "000000"
             } else {
-                v2_mode(snapshot.index.entries[added].stat[6])?
+                v2_mode(snapshot.index.entries[added].mode)?
             }
             let hn = if old < 0 then v2_name([])? else oid.hex(snapshot.head_entries[old].id)?
             let name = if added < 0 || intent {

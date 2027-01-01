@@ -7,7 +7,8 @@ use worktree
 fn entry(path: str, flags: int) -> index.Entry ! worktree.WorkErrors {
     index.Entry {
         path: path.bytes(),
-        stat: [0, 0, 0, 0, 0, 0, 0o100644, 0, 0, 0],
+        stat: index.no_stat(),
+        mode: 0o100644,
         id: object.identify("blob", [])?,
         flags: flags,
         extended: 0,

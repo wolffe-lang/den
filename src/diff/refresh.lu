@@ -17,13 +17,12 @@ fn fresh_stat(file: worktree.FileState, prior: index.Entry) -> index.Entry ! wor
             prior.extended,
         )?
     }
-    fresh.stat[6] = prior.stat[6]
+    fresh.mode = prior.mode
     fresh
 }
 
 fn stat_differs(a: index.Entry, b: index.Entry) -> bool {
-    for i in 0..10 { if a.stat[i] != b.stat[i] { return true } }
-    false
+    !index.same_stat(a, b)
 }
 
 /// Whether the locked index's entry is the one collect compared (path, id,
@@ -33,10 +32,7 @@ fn same_entry(a: index.Entry, b: index.Entry) -> bool {
         oid.equal(a.id, b.id) &&
         a.flags == b.flags &&
         a.extended == b.extended &&
-        a.stat.len == 10 &&
-        b.stat.len == 10 &&
-        !stat_differs(a, b) &&
-        a.stat[6] == b.stat[6]
+        !stat_differs(a, b)
 }
 
 /// An entry's worktree state as refresh reads it, for an entry collect did not
@@ -57,7 +53,7 @@ fn current(
     // A changed entry is read with its CR-LF guard where a text rule may
     // apply: a body Git would clean is left unrefreshed.
     var text_check = false
-    if prior.stat[6] == 0o100644 || prior.stat[6] == 0o100755 {
+    if prior.mode == 0o100644 || prior.mode == 0o100755 {
         let modes = worktree.path_modes(ctx, prior.path, value, mut directories)?
         text_check = modes[0] || modes[1]
     }
@@ -88,7 +84,7 @@ fn state_of(
 /// would be written, and no other entry need be looked at.
 fn stat_only(hashed: List[Hashed]) -> bool {
     for file in hashed {
-        if file.state.mode == file.entry.stat[6] && oid.equal(file.state.id, file.entry.id) {
+        if file.state.mode == file.entry.mode && oid.equal(file.state.id, file.entry.id) {
             return true
         }
     }
@@ -153,12 +149,12 @@ fn refresh_known(
                 ) else |_| {
                     continue
                 }
-                if file.mode != prior.stat[6] || !oid.equal(file.id, prior.id) { continue }
+                if file.mode != prior.mode || !oid.equal(file.id, prior.id) { continue }
                 let fresh = fresh_stat(file, prior)?
                 if stat_differs(fresh, prior) {
                     // A selected stat-only path triggers update-index --refresh for
                     // all unchanged entries, not only the selected pathspec subset.
-                    if selected(prior.path, prior.stat[6], specs)? { triggered = true }
+                    if selected(prior.path, prior.mode, specs)? { triggered = true }
                     tx.value.entries[at] = copy fresh
                 }
             }
@@ -185,7 +181,7 @@ fn stat_only_names(
         if index.stage(prior) != 0 ||
             prior.flags & 0x8000 != 0 ||
             prior.extended & 0x6000 != 0 ||
-            !selected(prior.path, prior.stat[6], specs)? {
+            !selected(prior.path, prior.mode, specs)? {
             continue
         }
         var present = false
@@ -194,7 +190,7 @@ fn stat_only_names(
         let file = worktree.read_file(ctx, prior.path, [copy prior]) else |_| { continue }
         if stat_differs(fresh_stat(file, prior)?, prior) {
             let old = blob(ctx, worktree.
-                FlatEntry { path: copy prior.path, mode: prior.stat[6], id: copy prior.id })?
+                FlatEntry { path: copy prior.path, mode: prior.mode, id: copy prior.id })?
             let new = File {
                 path: copy file.path,
                 mode: file.mode,

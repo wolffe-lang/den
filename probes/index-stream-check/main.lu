@@ -38,7 +38,7 @@ fn reference(data: List[byte]) -> Seen {
         return out
     }
     for entry in value.entries {
-        if entry.stat[6] == 0o160000 { continue }
+        if entry.mode == 0o160000 { continue }
         for b in entry.id.bytes { (mut out.ids).push(b) }
     }
     for id in trees { for b in id.bytes { (mut out.cached).push(b) } }
@@ -121,7 +121,8 @@ fn entries(count: int, long_at: int, extended: bool) -> List[index.Entry] ! inde
             more = 0x4000
         }
         (mut out).push(index.Entry {
-            stat: [1, 2, 3, 4, 5, 6, mode, 7, 8, i],
+            stat: index.stat_of([1, 2, 3, 4, 5, 6, 7, 8, i]),
+            mode: mode,
             id: object.identify("blob", "{i}".bytes())?,
             flags: flags,
             extended: more,

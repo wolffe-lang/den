@@ -44,7 +44,7 @@ fn inspect(value: index.Index) -> () ! index.IndexErrors {
     print("version {value.version}")
     for entry in value.entries {
         var fields = ""
-        for word in entry.stat { fields += " {word}" }
+        for word in index.stat_words(entry) { fields += " {word}" }
         print(
             "entry {bytes_hex(entry.path)} {index.stage(entry)} {entry.flags} {entry.extended} {oid.hex(entry.id)?}{fields}",
         )
@@ -127,7 +127,8 @@ fn add(args: List[str]) -> () ! index.IndexErrors {
     var entry = index.fresh_entry(file.fd, args[4].bytes(), id, mode, flags, extended)?
     if extended & 0x2000 != 0 {
         // Git add -N carries no stat cache, but does retain the canonical mode.
-        entry.stat = [0, 0, 0, 0, 0, 0, mode, 0, 0, 0]
+        entry.stat = index.no_stat()
+        entry.mode = mode
     }
     tx.value = index.replace_entry(tx.value, entry)?
     index.commit(mut tx)?
@@ -154,7 +155,8 @@ fn trees_compares(files: int) -> () ! index.IndexErrors {
                     let text = "d{padded(d, 3)}/s{s}/f{padded(d + 1000 * k, 5)}.txt"
                     let path = text.bytes()
                     (mut value.entries).push(index.Entry {
-                        stat: [0, 0, 0, 0, 0, 0, 0o100644, 0, 0, 0],
+                        stat: index.no_stat(),
+                        mode: 0o100644,
                         id: copy blob,
                         flags: path.len,
                         extended: 0,
@@ -191,9 +193,9 @@ fn fields_as(a: index.Index, b: index.Index) -> str {
     let na = a.entries.len, nb = b.entries.len
     if na != nb { return "no: entries {na} against {nb}" }
     for i in 0..na {
-        if a.entries[i].stat.len != b.entries[i].stat.len { return "no: entry {i} stat" }
-        for k in 0..a.entries[i].stat.len {
-            if a.entries[i].stat[k] != b.entries[i].stat[k] { return "no: entry {i} stat word {k}" }
+        let wa = index.stat_words(a.entries[i]), wb = index.stat_words(b.entries[i])
+        for k in 0..10 {
+            if wa[k] != wb[k] { return "no: entry {i} stat word {k}" }
         }
         if a.entries[i].id.algorithm != b.entries[i].id.algorithm ||
             bytes_hex(a.entries[i].id.bytes) != bytes_hex(b.entries[i].id.bytes) {
@@ -476,7 +478,7 @@ fn work(args: List[str]) -> int ! index.IndexErrors {
             0,
             0,
         )?
-        for word in entry.stat { print("{word}") }
+        for word in index.stat_words(entry) { print("{word}") }
     } else if args[0] == "lstat" {
         if args.len != 2 { return invalid }
         let entry = index.entry_from_lstat(
@@ -486,7 +488,7 @@ fn work(args: List[str]) -> int ! index.IndexErrors {
             0,
             0,
         )?
-        for word in entry.stat { print("{word}") }
+        for word in index.stat_words(entry) { print("{word}") }
     } else {
         return invalid
     }

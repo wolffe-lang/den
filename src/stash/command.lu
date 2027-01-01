@@ -84,7 +84,7 @@ fn no_gitlinks(ctx: worktree.Context) -> () ! commit.CommitErrors {
 fn held_without_gitlinks(ctx: worktree.Context) -> index.Held ! commit.CommitErrors {
     let held = worktree.read_index_held(ctx)?
     for entry in held.value.entries {
-        if entry.stat[6] == 0o160000 { return Unsupported("stash with a gitlink") }
+        if entry.mode == 0o160000 { return Unsupported("stash with a gitlink") }
     }
     held
 }

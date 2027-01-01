@@ -27,15 +27,15 @@ pub fn abort_merge(
         let at = index_at(value.entries, path), next = flat_at(target, path)
         if at < 0 { continue }
         let entry = copy value.entries[at]
-        if next >= 0 && entry.stat[6] == target[next].mode && oid.equal(entry.id, target[next].id) {
+        if next >= 0 && entry.mode == target[next].mode && oid.equal(entry.id, target[next].id) {
             continue
         }
         let disk = file_at(snapshot.files, path)
         if disk < 0 { continue }
         let fresh = entry_for(snapshot.files[disk], [copy entry], add_options())?
-        var same = true
-        for i in 0..10 { if entry.stat[i] != fresh.stat[i] { same = false } }
-        if !same { return Failure("Entry '{text(path)?}' not uptodate. Cannot merge.") }
+        if !index.same_stat(entry, fresh) {
+            return Failure("Entry '{text(path)?}' not uptodate. Cannot merge.")
+        }
     }
     var reader = object.reader_batch(ctx.repo)
     defer object.release(mut reader)
@@ -45,7 +45,7 @@ pub fn abort_merge(
         if next < 0 { if at >= 0 { remove_file(ctx, path)? }; continue }
         if !unresolved &&
             at >= 0 &&
-            value.entries[at].stat[6] == target[next].mode &&
+            value.entries[at].mode == target[next].mode &&
             oid.equal(value.entries[at].id, target[next].id) {
             continue
         }
@@ -60,7 +60,7 @@ pub fn abort_merge(
         }
         if at >= 0 &&
             index.stage(value.entries[at]) == 0 &&
-            value.entries[at].stat[6] == desired.mode &&
+            value.entries[at].mode == desired.mode &&
             oid.equal(value.entries[at].id, desired.id) {
             (mut entries).push(copy value.entries[at])
             continue

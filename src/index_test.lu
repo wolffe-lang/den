@@ -19,7 +19,10 @@ fn fixture(path: List[byte], stage: int) -> index.Entry ! index.IndexErrors {
     var owned = List[byte]()
     for b in path { (mut owned).push(b) }
     index.Entry {
-        stat: [4294967295, 999999999, 2147483648, 123456789, 123, 456, 0o100644, 789, 1234, 42],
+        stat: index.stat_of(
+            [4294967295, 999999999, 2147483648, 123456789, 123, 456, 789, 1234, 42],
+        ),
+        mode: 0o100644,
         id: object.identify("blob", "body".bytes())?,
         flags: stage * 4096,
         extended: 0,
@@ -78,8 +81,8 @@ fn main() -> int ! index.IndexErrors {
         let encoded = index.serialize(value)?
         let decoded = index.parse(encoded)?
         assert(decoded.version == version && decoded.entries.len == 4)
-        assert(decoded.entries[0].stat[0] == 4294967295)
-        assert(decoded.entries[0].stat[2] == 2147483648)
+        assert(decoded.entries[0].stat.ctime as int == 4294967295)
+        assert(decoded.entries[0].stat.mtime as int == 2147483648)
         assert(decoded.entries[3].path[0] == 255 as byte)
         assert(same(encoded, index.serialize(decoded)?))
         for length in 0..encoded.len {
@@ -174,10 +177,7 @@ fn main() -> int ! index.IndexErrors {
         assert(refused_value(invalid))
     }
     var invalid = copy flat
-    invalid.entries[0].stat = [0]
-    assert(refused_value(invalid))
-    invalid = copy flat
-    invalid.entries[0].stat[9] = -1
+    invalid.entries[0].mode = 0o100600
     assert(refused_value(invalid))
     invalid = copy flat
     invalid.entries[0].path = [97 as byte, 0 as byte, 98 as byte]
@@ -237,7 +237,7 @@ fn main() -> int ! index.IndexErrors {
     assert(same(invalidated.extensions[0].data, expected))
     assert(same(cached.extensions[0].data, cache))
     var stat_only = copy cached.entries[0]
-    stat_only.stat[9] = 99
+    stat_only.stat.size = 99 as u32
     stat_only.flags = stat_only.flags | 0x8000
     let refreshed = index.replace_entry(cached, stat_only)?
     assert(same(refreshed.extensions[0].data, cache))
@@ -349,7 +349,8 @@ fn main() -> int ! index.IndexErrors {
     ]
     let fresh = index.entry_from_stat(stat, "fresh".bytes(), id, 0o100755, 0x8000, 0)?
     let expected_stat = [4294967295, 987654321, 10, 123456789, 8, 9, 0o100755, 6, 7, 5]
-    for i in 0..10 { assert(fresh.stat[i] == expected_stat[i]) }
+    let fresh_stat = index.stat_words(fresh)
+    for i in 0..10 { assert(fresh_stat[i] == expected_stat[i]) }
     var missing = copy stat
     missing[3] = 1048575 - 1024
     var refused = false
@@ -361,7 +362,7 @@ fn main() -> int ! index.IndexErrors {
     missing = copy stat
     missing[0] = 3
     let link = index.entry_from_lstat(missing, "link".bytes(), id, 0, 0)?
-    assert(link.stat[6] == 0o120000)
+    assert(link.mode == 0o120000)
     refused = false
     let _ = index.entry_from_lstat(stat, "link".bytes(), id, 0, 0) else |_| {
         refused = true
@@ -378,9 +379,9 @@ fn main() -> int ! index.IndexErrors {
     var conflicted = copy base
     for n in 1..=3 { conflicted = index.replace_entry(conflicted, fixture("c".bytes(), n)?)? }
     conflicted = index.record_undo(conflicted, "c".bytes())?
-    conflicted.entries[4].stat[6] = 0o100755
+    conflicted.entries[4].mode = 0o100755
     var restaged = fixture("a".bytes(), 0)?
-    restaged.stat[9] = 43
+    restaged.stat.size = 43 as u32
     let edits = [
         restaged,
         fixture("b/new".bytes(), 0)?,
@@ -462,7 +463,7 @@ fn check_replacements(start: index.Index) -> () ! index.IndexErrors {
     actual = copy start
     changes = index.replacements(actual)?
     var refreshed = fixture("b/x".bytes(), 0)?
-    refreshed.stat[9] = 19
+    refreshed.stat.size = 19 as u32
     refreshed.flags = 0x8000
     index.put_replacement(mut changes, mut actual, refreshed)?
     index.finish_replacements(mut changes, mut actual)?
@@ -470,7 +471,7 @@ fn check_replacements(start: index.Index) -> () ! index.IndexErrors {
     assert(same(index.serialize(actual)?, index.serialize(expected)?))
     changes = index.replacements(actual)?
     var mode = fixture("b/y".bytes(), 0)?
-    mode.stat[6] = 0o100755
+    mode.mode = 0o100755
     var content = fixture("k/m".bytes(), 0)?
     content.id = object.identify("blob", "new".bytes())?
     var intent = fixture("a".bytes(), 0)?
