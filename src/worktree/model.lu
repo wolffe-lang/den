@@ -621,7 +621,7 @@ fn tree_id(repo: repository.Repo, id: oid.Oid) -> oid.Oid ! WorkErrors {
             }
             if stored.kind != "commit" && stored.kind != "tag" { return invalid_tree }
             let headers = if stored.kind == "commit" {
-                object.parse_commit(stored.data, "sha1")?
+                object.commit_headers(stored.data, "sha1")?
             } else {
                 object.parse_tag(stored.data, "sha1")?
             }
