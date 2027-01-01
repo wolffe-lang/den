@@ -9,6 +9,7 @@ output are the same, and so are the files and objects left behind.
   config-*   a configuration of 1.1 MB, in 11,000 values and in one
   message-*  a message of 17 MB given to commit, amend, tag and merge
   log-*      100,002 records in the reflogs of HEAD and of the stash
+  loose-*    an object that is stored small and is large, whole and damaged
   memory-*   den's peak resident memory follows the size of the file
 """
 import argparse
@@ -20,10 +21,12 @@ import runpy
 import shutil
 import subprocess
 import sys
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = runpy.run_path(str(ROOT / 'tools/fixture-git.py'))
 ZERO = '0' * 40
+WORDS = dict(id='bad_oid', checksum='checksum', short='truncated', trailing='trailing')
 
 
 class Rows:
@@ -82,6 +85,36 @@ class Rows:
         ok = seen[0][:3] == seen[1][:3] and (below is None or seen[1][4] < below)
         self.note(name, ok, git=seen[0], den=seen[1])
 
+    def loose(self):
+        """17 MB in some 20 KB. A damaged one is refused in the words den has for a small one."""
+        body = b'one line, again and again\n' * 680000
+        raw = b'blob %d\0' % len(body) + body
+        oid = hashlib.sha1(raw).hexdigest()
+        whole = zlib.compress(raw, 9)
+        assert len(whole) < 65536 and len(body) > 1 << 24
+
+        def stored(data, name=oid):
+            def put(repo):
+                path = repo / '.git/objects' / name[:2] / name[2:]
+                path.parent.mkdir(exist_ok=True)
+                path.write_bytes(data)
+            return put
+        self.same('loose-whole', ['cat-file', '-p', oid], stored(whole))
+        self.same('memory-loose', ['cat-file', '-p', oid], stored(whole), below=self.rows[0]['den'][4] + len(body) * 5 // 2048)
+        other = 'ab' * 20
+        long, short = (b'blob %d\0' % (len(body) + n) + body for n in (1, -1))
+        for name, data, at in (
+                ('id', whole, other), ('checksum', whole[:-1] + bytes([whole[-1] ^ 1]), oid), ('short', whole[:-400], oid),
+                ('trailing', whole + b'x', oid), ('size-over', zlib.compress(long, 9), hashlib.sha1(long).hexdigest()),
+                ('size-under', zlib.compress(short, 9), hashlib.sha1(short).hexdigest())):
+            repo = self.out / 'copy'
+            shutil.rmtree(repo, ignore_errors=True)
+            shutil.copytree(self.seed, repo)
+            stored(data, at)(repo)
+            status, out, err, _ = self.run(self.den, ['cat-file', '-p', at], repo)
+            want = f'fatal: corrupt loose object {at}: {WORDS.get(name, "bad_size")}\n'
+            self.note(f'loose-{name}', (status, out, err.decode()) == (128, b'', want), status=status, bytes=len(out), err=err.decode()[:300], want=want)
+
     def all(self):
         def values(repo):
             with (repo / '.git/config').open('a') as f:
@@ -136,6 +169,7 @@ class Rows:
         for label, name in (('low', 'HEAD@{3}'), ('past', 'HEAD@{10001}'), ('oldest', 'HEAD@{100001}'), ('branch', 'main@{50000}')):
             self.same(f'log-{label}', ['rev-parse', name], logs)
         self.same('log-stash-list', ['stash', 'list'], logs)
+        self.loose()
 
 
 def main():
