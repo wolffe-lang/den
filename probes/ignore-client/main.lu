@@ -8,7 +8,17 @@ use repository
 // query-z/query-n/query-plain use the corresponding output mode.
 // Query paths must already be canonical and relative to WORKTREE. 'tracked'
 // explicitly tests the caller's index bypass; omission is --no-index behavior.
-error ProbeErrors = {invalid, denied, io, limit, Unsupported(str), not_found, exists, unsupported}
+error ProbeErrors = {
+    invalid,
+    denied,
+    io,
+    limit,
+    Unsupported(str),
+    Fatal(str),
+    not_found,
+    exists,
+    unsupported,
+}
 
 // Adopted: the measured verbose command reports a matched negation as
 // status 0, despite EXIT STATUS prose saying "ignored". Plain mode reports 1.
