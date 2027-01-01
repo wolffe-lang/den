@@ -3,19 +3,14 @@
 // Bracket expressions use the page's fnmatch(3), FNM_PATHNAME reference.
 // No Git implementation, matcher source, hooks or templates consulted.
 
-/// Compiled byte atom. Treat as opaque; obtain rules through parse().
-/// Kinds: literal, ?, *, **, **/, bracket. No recursive matching occurs.
-pub struct Atom {
-    kind: int,
-    value: byte,
-    members: List[byte],
-}
-
 /// A rule owns all octets. base is a canonical worktree-relative directory,
 /// empty at the root. pattern retains !, escapes and a final directory slash,
 /// after insignificant trailing spaces are removed; original is the input line
-/// before that removal (excluding CR/LF, including the BOM and any NUL tail). Pattern
-/// stops at the first NUL in its physical line. Neither is UTF-8 decoded.
+/// before that removal (excluding CR/LF, including the BOM and any NUL tail), and
+/// empty where it is pattern itself. Pattern stops at the first NUL in its
+/// physical line. Neither is UTF-8 decoded. from and to enclose the glob in
+/// pattern; shape and code are compile's, and code is empty where the bytes
+/// of the glob serve as they are.
 pub struct Rule {
     source: str,
     line: int,
@@ -26,7 +21,10 @@ pub struct Rule {
     directory_only: bool,
     anchored: bool,
     valid: bool,
-    atoms: List[Atom],
+    from: int,
+    to: int,
+    shape: int,
+    code: List[byte],
 }
 
 /// No match is explicit, rather than encoded as a fictitious source/line.
@@ -122,7 +120,7 @@ fn known_class(name: List[byte]) -> bool {
 
 // Expand one bracket into a 256-byte membership table once, not per query.
 // The first ] and first/last - are literal. Backslash quotes a member.
-fn bracket(pattern: List[byte], start: int, fold: bool) -> (Atom, int, bool) {
+fn bracket(pattern: List[byte], start: int, fold: bool) -> (List[byte], int, bool) {
     var members = List[byte]()
     for _ in 0..256 { (mut members).push(0 as byte) }
     var pos = start + 1
@@ -148,7 +146,7 @@ fn bracket(pattern: List[byte], start: int, fold: bool) -> (Atom, int, bool) {
                 end += 1
             }
             if end + 1 >= pattern.len || !known_class(pattern[begin..end]) {
-                return (Atom { kind: 5, value: 0 as byte, members: members }, pattern.len, false)
+                return (members, pattern.len, false)
             }
             let name = pattern[begin..end]
             for n in 0..256 {
@@ -192,26 +190,44 @@ fn bracket(pattern: List[byte], start: int, fold: bool) -> (Atom, int, bool) {
     }
     // FNM_PATHNAME applies even to slash explicitly present inside a bracket.
     members[47] = 0 as byte
-    (Atom { kind: 5, value: 0 as byte, members: members }, pos, closed)
+    (members, pos, closed)
 }
 
-fn compile(pattern: List[byte], fold: bool) -> (List[Atom], bool) {
-    var atoms = List[Atom]()
+fn folded(b: byte, fold: bool) -> byte {
+    if fold && b >= 65 as byte && b <= 90 as byte then (b as int + 32) as byte else b
+}
+
+// 0 for a pattern of plain bytes, 1 for one star before plain bytes, else 2.
+fn shape_of(pattern: List[byte]) -> int {
+    var shape = 0
+    for i in 0..pattern.len {
+        let b = pattern[i]
+        if b == 42 as byte && i == 0 {
+            shape = 1
+        } else if b == 42 as byte || b == 63 as byte || b == 91 as byte || b == 92 as byte {
+            return 2
+        }
+    }
+    shape
+}
+
+// Shapes 0 and 1 need their plain bytes alone, and no copy of them unless they
+// are folded. A program is a list of steps, a kind and what belongs to it: 0 a byte and its value, 1 ?, 2 *, 3 **, 4 **/,
+// 5 a bracket and its 256 members. No recursive matching occurs.
+fn compile(pattern: List[byte], shape: int, fold: bool) -> (List[byte], bool) {
+    var code = List[byte]()
+    if shape < 2 {
+        if fold { for b in pattern[shape..] { (mut code).push(folded(b, fold)) } }
+        return (code, true)
+    }
     var pos = 0
     while pos < pattern.len {
         let b = pattern[pos]
         if b == 92 as byte {
             pos += 1
-            if pos == pattern.len { return (atoms, false) }
-            (mut atoms).push(Atom {
-                kind: 0,
-                value: if fold && pattern[pos] >= 65 as byte && pattern[pos] <= 90 as byte {
-                    (pattern[pos] as int + 32) as byte
-                } else {
-                    pattern[pos]
-                },
-                members: [],
-            })
+            if pos == pattern.len { return (code, false) }
+            (mut code).push(0 as byte)
+            (mut code).push(folded(pattern[pos], fold))
             pos += 1
         } else if b == 42 as byte {
             let begin = pos
@@ -230,29 +246,23 @@ fn compile(pattern: List[byte], fold: bool) -> (List[Atom], bool) {
                     kind = 3
                 }
             }
-            (mut atoms).push(Atom { kind: kind, value: 0 as byte, members: [] })
+            (mut code).push(kind as byte)
         } else if b == 63 as byte {
-            (mut atoms).push(Atom { kind: 1, value: 0 as byte, members: [] })
+            (mut code).push(1 as byte)
             pos += 1
         } else if b == 91 as byte {
-            let (atom, next, valid) = bracket(pattern, pos, fold)
-            if !valid { return (atoms, false) }
-            (mut atoms).push(atom)
+            let (members, next, valid) = bracket(pattern, pos, fold)
+            if !valid { return (code, false) }
+            (mut code).push(5 as byte)
+            for member in members { (mut code).push(member) }
             pos = next
         } else {
-            (mut atoms).push(Atom {
-                kind: 0,
-                value: if fold && b >= 65 as byte && b <= 90 as byte {
-                    (b as int + 32) as byte
-                } else {
-                    b
-                },
-                members: [],
-            })
+            (mut code).push(0 as byte)
+            (mut code).push(folded(b, fold))
             pos += 1
         }
     }
-    (atoms, true)
+    (code, true)
 }
 
 // An odd run of backslashes immediately before this byte quotes it.
@@ -268,9 +278,22 @@ fn escaped(data: List[byte], pos: int) -> bool {
 /// the pattern on that physical line, not the file or its source line count.
 /// Measured by the Git 2.56.0 oracle (ignore-oracle-initial.json, file\0junk).
 pub fn parse(source: str, base: List[byte], data: List[byte]) -> List[Rule] ! {invalid} {
-
-    if base.len > 0 && !valid_path(base) { return invalid }
     var rules = List[Rule]()
+    parse_into(source, base, data, mut rules)?
+    rules
+}
+
+fn parse_into(source: str, base: List[byte], data: List[byte], mut rules: List[Rule]) -> () ! {
+    invalid,
+} {
+    if base.len > 0 && !valid_path(base) { return invalid }
+    // Room for all at once: a list that grows leaves what it outgrew behind.
+    var count = 0, fresh = true
+    for b in data {
+        if fresh && b != 35 as byte && b != 10 as byte && b != 13 as byte { count += 1 }
+        fresh = b == 10 as byte
+    }
+    (mut rules).reserve(rules.len + count)
     var start = 0
     var line = 1
     if data.len >= 3 && data[0] == 239 as byte && data[1] == 187 as byte && data[2] == 191 as byte {
@@ -282,12 +305,12 @@ pub fn parse(source: str, base: List[byte], data: List[byte]) -> List[Rule] ! {i
         var physical_end = pos
         if physical_end > start && data[physical_end - 1] == 13 as byte { physical_end -= 1 }
         let physical_start = if line == 1 then 0 else start
-        let original = data[physical_start..physical_end]
         var end = start
         while end < physical_end && data[end] != 0 as byte { end += 1 }
         while end > start && data[end - 1] == 32 as byte && !escaped(data, end - 1) { end -= 1 }
         if end > start && data[start] != 35 as byte {
-            let pattern = data[start..end]
+            let pattern_end = end
+            let whole = physical_start == start && physical_end == end
             var begin = start
             let negated = data[begin] == 33 as byte
             if negated { begin += 1 }
@@ -299,26 +322,32 @@ pub fn parse(source: str, base: List[byte], data: List[byte]) -> List[Rule] ! {i
             var anchored = begin < end && data[begin] == 47 as byte
             if anchored { begin += 1 }
             for i in begin..end { if data[i] == 47 as byte { anchored = true } }
-            let (atoms, valid) = compile(data[begin..end], false)
-            (mut rules).push(Rule {
-                source: source,
-                line: line,
-                base: own_bytes(base),
-                pattern: pattern,
-                original: original,
-                negated: negated,
-                directory_only: directory_only,
-                anchored: anchored,
-                valid: valid && begin < end,
-                atoms: atoms,
-            })
+            region held {
+                let shape = shape_of(data[begin..end])
+                let (code, valid) = compile(data[begin..end], shape, false)
+                let rule = Rule {
+                    source: source,
+                    line: line,
+                    base: own_bytes(base),
+                    pattern: own_bytes(data[start..pattern_end]),
+                    original: if whole then [] else own_bytes(data[physical_start..physical_end]),
+                    negated: negated,
+                    directory_only: directory_only,
+                    anchored: anchored,
+                    valid: valid && begin < end,
+                    from: begin - start,
+                    to: end - start,
+                    shape: shape,
+                    code: code,
+                }
+                (mut rules).push(copy rule)
+            }
         }
         if pos == data.len { break }
         pos += 1
         start = pos
         line += 1
     }
-    rules
 }
 
 /// Compile one already lexed attribute pattern, without ignore-file comment,
@@ -335,51 +364,57 @@ pub fn attribute_rule(source: str, base: List[byte], pattern: List[byte], fold: 
     var anchored = begin < end && pattern[begin] == 47 as byte
     if anchored { begin += 1 }
     for i in begin..end { if pattern[i] == 47 as byte { anchored = true } }
-    let (atoms, valid) = compile(pattern[begin..end], fold)
+    let shape = shape_of(pattern[begin..end])
+    let (code, valid) = compile(pattern[begin..end], shape, fold)
     Rule {
         source: source,
         line: 1,
         base: own_bytes(base),
         pattern: own_bytes(pattern),
-        original: own_bytes(pattern),
+        original: [],
         negated: false,
         directory_only: directory_only,
         anchored: anchored,
         valid: valid && begin < end,
-        atoms: atoms,
+        from: begin,
+        to: end,
+        shape: shape,
+        code: code,
     }
 }
 
-// Two rows, reused in place. O(atoms * pathname bytes) time, O(pathname bytes)
+// Two rows, reused in place. O(steps * pathname bytes) time, O(pathname bytes)
 // scratch. **/ is a prefix closure whose nonempty endpoints must be slashes;
 // no wildcard retries or recursive backtracking can grow exponentially.
-fn glob(atoms: List[Atom], text: List[byte]) -> bool {
+fn glob(code: List[byte], text: List[byte]) -> bool {
     var rows = List[bool]()
     let width = text.len + 1
     for _ in 0..width { (mut rows).push(false); (mut rows).push(false) }
     rows[0] = true
     var previous = 0
     var current = width
-    for atom in atoms {
+    var at = 0
+    while at < code.len {
+        let kind = code[at] as int
+        let held = at + 1
+        at += if kind == 0 then 2 else if kind == 5 then 257 else 1
         for j in 0..width { rows[current + j] = false }
         var seen = rows[previous]
-        if atom.kind == 2 || atom.kind == 3 || atom.kind == 4 {
-            rows[current] = rows[previous]
-        }
+        if kind == 2 || kind == 3 || kind == 4 { rows[current] = rows[previous] }
         for j in 1..width {
             let b = text[j - 1]
-            if atom.kind == 0 {
-                rows[current + j] = rows[previous + j - 1] && b == atom.value
-            } else if atom.kind == 1 {
+            if kind == 0 {
+                rows[current + j] = rows[previous + j - 1] && b == code[held]
+            } else if kind == 1 {
                 rows[current + j] = rows[previous + j - 1] && b != 47 as byte
-            } else if atom.kind == 2 || atom.kind == 3 {
+            } else if kind == 2 || kind == 3 {
                 rows[current + j] = rows[previous + j] ||
-                    rows[current + j - 1] && (atom.kind == 3 || b != 47 as byte)
-            } else if atom.kind == 4 {
+                    rows[current + j - 1] && (kind == 3 || b != 47 as byte)
+            } else if kind == 4 {
                 rows[current + j] = rows[previous + j] || seen && b == 47 as byte
                 seen = seen || rows[previous + j]
-            } else if atom.kind == 5 {
-                rows[current + j] = rows[previous + j - 1] && atom.members[b as int] == 1 as byte
+            } else if kind == 5 {
+                rows[current + j] = rows[previous + j - 1] && code[held + b as int] == 1 as byte
             }
         }
         let old = previous
@@ -387,6 +422,24 @@ fn glob(atoms: List[Atom], text: List[byte]) -> bool {
         current = old
     }
     rows[previous + text.len]
+}
+
+// Whether path from begin on ends in the bytes first..last of plain, and what
+// stands before them there has no slash; with whole, that nothing stands before
+// them. It takes positions, for a slice would be a copy at every rule.
+fn ends_plain(
+    plain: List[byte],
+    first: int,
+    last: int,
+    path: List[byte],
+    begin: int,
+    whole: bool,
+) -> bool {
+    let from = path.len - (last - first)
+    if from < begin || whole && from != begin { return false }
+    for i in first..last { if path[from + i - first] != plain[i] { return false } }
+    for i in begin..from { if path[i] == 47 as byte { return false } }
+    true
 }
 
 // Exact node only. An ancestor's exclusion is handled separately, before
@@ -404,7 +457,14 @@ fn rule_matches(rule: Rule, path: List[byte], is_dir: bool) -> bool {
         while pos > begin && path[pos - 1] != 47 as byte { pos -= 1 }
         begin = pos
     }
-    region attempt { glob(rule.atoms, path[begin..]) }
+    if rule.shape < 2 {
+        let whole = rule.shape == 0
+        if rule.code.len > 0 {
+            return ends_plain(rule.code, 0, rule.code.len, path, begin, whole)
+        }
+        return ends_plain(rule.pattern, rule.from + rule.shape, rule.to, path, begin, whole)
+    }
+    region attempt { glob(rule.code, path[begin..]) }
 }
 
 /// Test one rule against one node (not its ancestors), for diagnostic clients.
@@ -413,22 +473,31 @@ pub fn matches(rule: Rule, path: List[byte], is_dir: bool) -> bool ! {invalid} {
     rule_matches(rule, path, is_dir)
 }
 
-fn decision(rules: List[Rule], path: List[byte], is_dir: bool) -> Match {
-    var result = unmatched()
-    for rule in rules {
-        if rule_matches(rule, path, is_dir) {
-            result = Match {
-                matched: true,
-                source: rule.source,
-                line: rule.line,
-                pattern: copy rule.pattern,
-                original: copy rule.original,
-                negated: rule.negated,
-                ignored: !rule.negated,
-            }
-        }
+// The last rule that matches decides, or -1.
+fn last_match(rules: List[Rule], path: List[byte], is_dir: bool) -> int {
+    var at = rules.len
+    while at > 0 {
+        at -= 1
+        if rule_matches(rules[at], path, is_dir) { return at }
     }
-    result
+    -1
+}
+
+fn decided(rule: Rule) -> Match {
+    Match {
+        matched: true,
+        source: copy rule.source,
+        line: rule.line,
+        pattern: copy rule.pattern,
+        original: if rule.original.len == 0 then copy rule.pattern else copy rule.original,
+        negated: rule.negated,
+        ignored: !rule.negated,
+    }
+}
+
+fn decision(rules: List[Rule], path: List[byte], is_dir: bool) -> Match {
+    let at = last_match(rules, path, is_dir)
+    if at < 0 then unmatched() else decided(rules[at])
 }
 
 /// Pure untracked query. Supply rules in increasing precedence: global,

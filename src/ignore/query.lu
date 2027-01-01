@@ -6,14 +6,14 @@ use repository
 
 /// Invalid paths and resource caps are explicit. Missing optional ignore files
 /// are ordinary absence; permission and other IO failures are not hidden.
-pub error IgnoreErrors = {invalid, denied, io, limit, Unsupported(str)}
+pub error IgnoreErrors = {invalid, denied, io, limit, Unsupported(str), Fatal(str)}
 
 // Keep one caller-owned list for a whole operation. The full diagnostic is
 // stable for a source and therefore also serves as its deduplication key.
 fn warn_symlink(source: str, mut warnings: List[str]) {
     let message = "warning: unable to access '{source}': Too many levels of symbolic links"
     for previous in warnings { if previous == message { return } }
-    (mut warnings).push(message)
+    (mut warnings).push(copy message)
 }
 
 // den#80, measured: an ignore file that cannot be looked up or opened for
@@ -21,7 +21,16 @@ fn warn_symlink(source: str, mut warnings: List[str]) {
 fn warn_denied(source: str, mut warnings: List[str]) {
     let message = "warning: unable to access '{source}': Permission denied"
     for previous in warnings { if previous == message { return } }
-    (mut warnings).push(message)
+    (mut warnings).push(copy message)
+}
+
+// Git's own bound. A .gitignore past it has no rules, and Git goes on.
+fn too_large(source: str, nofollow: bool, mut warnings: List[str]) -> () ! IgnoreErrors {
+    let message = "warning: ignoring excessively large pattern file: {source}"
+    var known = false
+    for previous in warnings { if previous == message { known = true } }
+    if !known { (mut warnings).push(copy message) }
+    if !nofollow { return Fatal("cannot use {source} as an exclude file") }
 }
 
 fn append_file(
@@ -68,20 +77,26 @@ fn append_file(
     defer fs.close(take f) else |_| {}
     let info = fs_fstat_record(f.fd) else |_| { return io }
     if info[0] != 0 { return }
-    // Inclusive cap, checked again as a file can grow after the stat.
-    if info[1] > 16777216 { return limit }
-    var data = List[byte]()
-    loop {
-        region chunk {
-            let bytes = fs.read_chunk(mut f, 65536) else |e| match e {
-                eof => { break },
-                io => { return io },
+    // The bound is looked at again as a file can grow after the stat.
+    var large = info[1] >= 104857600
+    if !large {
+        region reading {
+            var data = List[byte]()
+            (mut data).reserve(info[1])
+            loop {
+                region chunk {
+                    let bytes = fs.read_chunk(mut f, 65536) else |e| match e {
+                        eof => { break },
+                        io => { return io },
+                    }
+                    if bytes.len >= 104857600 - data.len { large = true; break }
+                    for b in bytes { (mut data).push(b) }
+                }
             }
-            if bytes.len > 16777216 - data.len { return limit }
-            for b in bytes { (mut data).push(b) }
+            if !large { parse_into(source, base.bytes(), data, mut rules)? }
         }
     }
-    for rule in parse(source, base.bytes(), data)? { (mut rules).push(copy rule) }
+    if large { too_large(source, nofollow, mut warnings)? }
 }
 
 /// Effective global ignore pathname. An explicitly empty core.excludesFile
@@ -135,7 +150,8 @@ fn display_info(gitdir: str, worktree: str) -> str {
 /// A symlink .gitignore is never followed. Excluded parents terminate the
 /// traversal before child .gitignore files are opened. Other ancestor symlinks
 /// are refused, not traversed. No caches or filesystem writes are performed.
-/// Optional files are capped individually at 16 MiB, with an explicit limit.
+/// A .gitignore of 104,857,600 bytes or more is left out with a warning, and
+/// the global or info file of that size is fatal, as in Git.
 /// Compatibility wrapper: nonfatal source warnings are discarded; use
 /// query_with_warnings when the caller needs Git-compatible diagnostics.
 pub fn query(
@@ -159,53 +175,8 @@ pub fn query_with_warnings(
     is_dir: bool,
     mut warnings: List[str],
 ) -> Match ! IgnoreErrors {
-    if !valid_path(path.bytes()) { return invalid }
-    let root = fs.realpath(worktree) else |e| match e {
-        not_found => { return invalid },
-        io => { return io },
-    }
-    var rules = List[Rule]()
-    let global = excludes_file(repo)?
-    if global != "" {
-        let lookup = if global.starts_with("/") then global else "{root}/{global}"
-        append_file(lookup, global, "", false, mut rules, mut warnings)?
-    }
-    append_file(
-        "{repo.gitdir}/info/exclude",
-        display_info(repo.gitdir, root),
-        "",
-        false,
-        mut rules,
-        mut warnings,
-    )?
-    append_file("{root}/.gitignore", ".gitignore", "", true, mut rules, mut warnings)?
-    for pos in 0..path.len {
-        if path.bytes()[pos] != 47 as byte { continue }
-        // pos is a slash byte and hence also a valid UTF-8 boundary.
-        let parent = path[0..pos]
-        let result = decision(rules, parent.bytes(), true)
-        if result.ignored { return result }
-        let kind = fs.lstat("{root}/{parent}") else |e| match e {
-            not_found => {
-                // Every deeper physical ancestor is absent too, but patterns
-                // already loaded can still describe this hypothetical path.
-                return evaluate(rules, path.bytes(), is_dir, false)?
-            },
-            denied => { return denied },
-            io => { return io },
-        }
-        if kind.kind == 3 { return Unsupported("ignore query beyond symlink") }
-        if kind.kind != 1 { return invalid }
-        append_file(
-            "{root}/{parent}/.gitignore",
-            "{parent}/.gitignore",
-            parent,
-            true,
-            mut rules,
-            mut warnings,
-        )?
-    }
-    decision(rules, path.bytes(), is_dir)
+    var loaded = cache()
+    query_cached(repo, worktree, mut loaded, path, is_dir, mut warnings)?
 }
 
 /// Explicit tracked-file boundary. tracked=true performs no filesystem IO and
@@ -236,27 +207,39 @@ pub fn query_tracked_with_warnings(
     query_with_warnings(repo, worktree, path, is_dir, mut warnings)?
 }
 
-/// query_with_warnings for many paths of one operation over one worktree:
-/// the realpath, the global/info/root sources and each ancestor's cumulative
-/// rules load once, on first use. Decisions and warnings (which dedupe) are
-/// query_with_warnings' own; only the repeated reads are gone.
+/// query_with_warnings for many paths of one operation over one worktree: the
+/// realpath, the global, info and root sources and each directory's own file
+/// are read once, on first use. A query goes through them where they lie.
+// Every store into it is a byte, a number or a copy made where it lies, so
+// that a caller may free what one query took.
 pub struct Cache {
-    root: str,
+    root: List[byte],
     ready: bool,
     base: List[Rule],
-    dirs: List[str],
+    dirs: Map[str, int],
     dir_rules: List[List[Rule]],
 }
 
 /// An empty cache; it loads on the first query_cached.
 pub fn cache() -> Cache {
     Cache {
-        root: "",
+        root: List[byte](),
         ready: false,
         base: List[Rule](),
-        dirs: List[str](),
+        dirs: Map[str, int](),
         dir_rules: List[List[Rule]](),
     }
+}
+
+// The rules of the directories in chain, the deepest first, then base.
+fn layered(c: Cache, chain: List[int], path: List[byte], is_dir: bool) -> Match {
+    var at = chain.len
+    while at > 0 {
+        at -= 1
+        let found = last_match(c.dir_rules[chain[at]], path, is_dir)
+        if found >= 0 { return decided(c.dir_rules[chain[at]][found]) }
+    }
+    decision(c.base, path, is_dir)
 }
 
 /// query_with_warnings through cache, which must serve one repo and worktree.
@@ -270,52 +253,66 @@ pub fn query_cached(
 ) -> Match ! IgnoreErrors {
     if !valid_path(path.bytes()) { return invalid }
     if !c.ready {
-        c.root = fs.realpath(worktree) else |e| match e {
+        let real = fs.realpath(worktree) else |e| match e {
             not_found => { return invalid },
             io => { return io },
         }
+        (mut c.root).truncate(0)
+        for b in real.bytes() { (mut c.root).push(b) }
         let global = excludes_file(repo)?
         if global != "" {
-            let lookup = if global.starts_with("/") then global else "{c.root}/{global}"
+            let lookup = if global.starts_with("/") then global else "{real}/{global}"
             append_file(lookup, global, "", false, mut c.base, mut warnings)?
         }
         append_file(
             "{repo.gitdir}/info/exclude",
-            display_info(repo.gitdir, c.root),
+            display_info(repo.gitdir, real),
             "",
             false,
             mut c.base,
             mut warnings,
         )?
-        append_file("{c.root}/.gitignore", ".gitignore", "", true, mut c.base, mut warnings)?
+        append_file("{real}/.gitignore", ".gitignore", "", true, mut c.base, mut warnings)?
         c.ready = true
     }
-    var rules = copy c.base
+    let root = str_from_utf8(c.root) else |_| { return invalid }
+    var chain = List[int](), absent = false
     for pos in 0..path.len {
         if path.bytes()[pos] != 47 as byte { continue }
+        // pos is a slash byte and hence also a valid UTF-8 boundary.
         let parent = path[0..pos]
-        let result = decision(rules, parent.bytes(), true)
+        let result = layered(c, chain, parent.bytes(), true)
         if result.ignored { return result }
-        var known = -1
-        for k in 0..c.dirs.len { if c.dirs[k] == parent { known = k; break } }
-        if known >= 0 { rules = copy c.dir_rules[known]; continue }
-        let kind = fs.lstat("{c.root}/{parent}") else |e| match e {
-            not_found => { return evaluate(rules, path.bytes(), is_dir, false)? },
+        // Below a missing directory nothing is there, but the patterns read so
+        // far can still describe this hypothetical path.
+        if absent { continue }
+        let known = c.dirs[parent] else -1
+        if known >= 0 {
+            (mut chain).push(known)
+            continue
+        }
+        let kind = fs.lstat("{root}/{parent}") else |e| match e {
+            not_found => {
+                absent = true
+                continue
+            },
             denied => { return denied },
             io => { return io },
         }
         if kind.kind == 3 { return Unsupported("ignore query beyond symlink") }
         if kind.kind != 1 { return invalid }
+        var own = List[Rule]()
         append_file(
-            "{c.root}/{parent}/.gitignore",
+            "{root}/{parent}/.gitignore",
             "{parent}/.gitignore",
             parent,
             true,
-            mut rules,
+            mut own,
             mut warnings,
         )?
-        (mut c.dirs).push(copy parent)
-        (mut c.dir_rules).push(copy rules)
+        (mut chain).push(c.dir_rules.len)
+        c.dirs[copy parent] = c.dir_rules.len
+        (mut c.dir_rules).push(copy own)
     }
-    decision(rules, path.bytes(), is_dir)
+    layered(c, chain, path.bytes(), is_dir)
 }
