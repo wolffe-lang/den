@@ -9,6 +9,18 @@ fn equal(a: List[byte], b: List[byte]) -> bool {
     true
 }
 
+// What parse_commit and check_commit each answer, "" when they accept: always the same.
+fn answer(data: List[byte]) -> str {
+    var parsed = "", checked = ""
+    let _ = object.parse_commit(data, "sha1") else |e| {
+        parsed = "{e}"
+        object.Headers { fields: [], message: [] }
+    }
+    object.check_commit(data, "sha1") else |e| { checked = "{e}" }
+    assert(parsed == checked)
+    checked
+}
+
 fn main() -> int ! {
     invalid_tree,
     duplicate_name,
@@ -52,6 +64,25 @@ fn main() -> int ! {
             unknown.bytes(),
         ),
     )
+    assert(answer(commit) == "" && answer(unknown.bytes()) == "")
+    let id = oid.hex(tree)?
+    let end = "author A <a> 0 +0000\ncommitter A <a> 0 +0000\n\nmessage"
+    assert(answer("tree {id}\nparent {id}\n{end}".bytes()) == "")
+    assert(answer("tree {id[0..39]}\n{end}".bytes()) == "invalid_oid")
+    assert(answer("tree {id}\nparent {id[0..39]}\n{end}".bytes()) == "invalid_oid")
+    assert(answer("tree {id}\n more\n{end}".bytes()) == "invalid_oid")
+    for damaged in [
+        "",
+        "\n",
+        "tree {id}\n",
+        "tree {id}\nauthor A <a> 0 +0000\n\n",
+        "tree {id}\ncommitter A <a> 0 +0000\nauthor A <a> 0 +0000\n\n",
+        "parent {id}\n{end}",
+        "tree\n{end}",
+        "tree {id}\n{end[0..40]}",
+    ] {
+        assert(answer(damaged.bytes()) == "invalid_header")
+    }
     let tag = object.build_tag(blob, "blob", "t", "A <a> 0 +0000", [0 as byte, 255 as byte])?
     assert(equal(object.build_headers(object.parse_tag(tag, "sha1")?)?, tag))
     var refused = false
