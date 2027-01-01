@@ -1,0 +1,49 @@
+//! Warnings a command gives once, however often it comes upon their cause.
+//!
+//! As in fsync, the process environment holds what was said, since no other
+//! state outlives a call. Each process a den process starts has a mark of its
+//! own, so a child never takes its parent's warnings for its own.
+
+use hash
+
+fn age() -> str { "DEN_WARNED" }
+
+fn said() -> str { "DEN_WARNED_COUNT" }
+
+fn quiet() -> str { "DEN_WARNED_QUIET" }
+
+/// A process starts: nothing is said yet.
+pub fn start() {
+    region starting {
+        let parent = env_get(age()) else { "" }
+        env_set(age(), "{parent}x") else |_| {}
+        env_set(said(), "0") else |_| {}
+        env_set(quiet(), "") else |_| {}
+    }
+}
+
+/// From here on nothing is said: the command reads what Git would not.
+pub fn hush() { env_set(quiet(), "1") else |_| {} }
+
+/// Whether this is the first time the process says words. Past a thousand
+/// different ones they are no longer noted, and one may be said again: the
+/// environment goes to every child and has to stay small.
+pub fn first(words: List[byte]) -> bool {
+    region asking {
+        let hushed = env_get(quiet()) else { "" }
+        if hushed != "" { return false }
+        var name = "DEN_WARNED_"
+        let mark = env_get(age()) else { "" }
+        name = "{name}{mark}"
+        for b in hash.sum1(words) { name = "{name}_{b as int}" }
+        let before = env_get(name) else { "" }
+        if before != "" { return false }
+        let noted = env_get(said()) else { "0" }
+        let count = noted.to_int() else 0
+        if count < 1000 {
+            env_set(name, "1") else |_| {}
+            env_set(said(), "{count + 1}") else |_| {}
+        }
+    }
+    true
+}
