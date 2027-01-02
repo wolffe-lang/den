@@ -801,6 +801,46 @@ def family_fetch(h):
         merge_row('tag-light', ['v1'], ['--no-edit', '-q'], diverge('o'))
         merge_row('diverged', ['topic'], ['--ff-only', '-q'], diverge('o'))
         merge_row('conflict', ['topic'], ['--no-edit', '-q'], diverge('t'))
+
+        # pull URL [BRANCH]: the fetch above, then FETCH_HEAD under pull's policy.
+        def pull_row(case, *argv, at=None, config=(), ours=None, dirty=None):
+            def setup(tool):
+                if at:
+                    h.git_out(w, 'reset', '-q', '--hard', at)
+                if ours:
+                    h.commit(w, ours, 'ours\n', 'ours')
+                for key, value in config:
+                    h.git_out(w, 'config', key, value)
+                if dirty:
+                    (w / dirty).write_text('dirty\n')
+            h.compare('pull-url-%s-%s' % (case, transport),
+                      [(['pull', *argv], w), (['log', '-1', '--format=%P%n%B'], w), (['status', '--porcelain'], w)],
+                      paths, [w], setup, pristine)
+
+        pull_row('ff', url, 'topic', at='v1')
+        pull_row('ff-head', url, at='v1')
+        pull_row('ff-quiet', '-q', url, 'topic', at='v1')
+        pull_row('ff-only-forward', '--ff-only', url, 'topic', at='v1')
+        pull_row('ff-rebase', '--rebase', url, 'topic', at='v1')
+        pull_row('ff-no-ff', '--no-ff', url, 'topic', at='v1')
+        pull_row('up-to-date', url, 'main')
+        pull_row('missing', url, 'nope')
+        pull_row('diverged-unset', url, 'topic')
+        pull_row('diverged-ff-only', '--ff-only', url, 'topic')
+        pull_row('diverged-merge', '--no-rebase', url, 'topic')
+        pull_row('diverged-no-ff', '--no-ff', url, 'topic')
+        pull_row('diverged-ff', '--ff', url, 'topic')
+        pull_row('diverged-rebase', '--rebase', url, 'topic')
+        pull_row('diverged-config-merge', url, 'topic', config=[('pull.rebase', 'false')])
+        pull_row('diverged-config-rebase', url, 'topic', config=[('pull.rebase', 'true')])
+        pull_row('diverged-config-ff-only', url, 'topic', config=[('pull.ff', 'only')])
+        pull_row('head-diverged', '--no-rebase', url, ours='o')
+        pull_row('conflict', '--no-rebase', url, 'topic', ours='t')
+        pull_row('dirty-untracked', url, 'topic', at='v1', dirty='t')
+        pull_row('dirty-overwritten', url, 'main', at='v1', dirty='f')
+        pull_row('dirty-elsewhere', url, 'topic', at='v1', dirty='f')
+        # A true merge over an unstaged edit is refused by merge itself (den#560).
+        pull_row('dirty-rebase', '--rebase', url, 'topic', dirty='f')
         shutil.rmtree(pristine, ignore_errors=True)
 
 
