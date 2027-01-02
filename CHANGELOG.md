@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### a change on one side and a deletion on the other is a conflict to resolve
+
+- `merge`, `cherry-pick` and `revert` refused by name when one side changed a file
+  that the other deleted. They now stop with a conflict as Git does: the changed
+  file stays in the work tree, without markers, and the index holds the base and
+  the side that is left.
+- A single file moved without an edit now merges when the other side only edits
+  other files. Other moves are still refused before anything is written.
+
 ### compressed objects are read through a table
 
 - Compressed objects were decoded one bit at a time. They are now decoded through
