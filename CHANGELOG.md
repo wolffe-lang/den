@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### comparing two commits reads only the directories that differ
+
+- `diff A B`, `show` and `log --stat` listed every file of both commits before they
+  compared them, and a log kept each commit's lists to its end. Both trees are now
+  walked side by side, and a directory is read only where it differs.
+- A missing or damaged directory that is the same in both commits is no longer
+  noticed by these commands, as with Git. `fsck` still finds it.
+
 ### serving many small objects reads the index of a pack once
 
 - To serve a clone, or to push, den looked every file up twice in the order of its
