@@ -1,4 +1,5 @@
-// git-fetch(1) REMOTE REFSPEC... for a configured remote (den#70): each
+// git-fetch(1) REPOSITORY [REFSPEC...] for a URL or a configured remote
+// (den#70, den#579), and a configured remote's own refspecs: each
 // refspec's source matched against the remote's refs (a full name, a short
 // one by gitrevisions(7)'s <refname> order, or a one-star glob), negative
 // refspecs excluding glob matches, `tag NAME`, `+` and -f; the destinations
@@ -6,6 +7,7 @@
 // explicit entry for merge; tags followed into the fetched history; the
 // opportunistic remote-tracking update through the remote's configured
 // refspec; Git's report and exit status.
+use std.fs
 use object
 use observe
 use oid
@@ -144,6 +146,59 @@ fn mapped_of(
     ""
 }
 
+// git-fetch(1)'s for-merge sources under the configured refspecs: the current
+// branch's merge refs when its remote is this one, else the first refspec's
+// when that is not a pattern. The merge refs the refspecs do not select are
+// added, and the for-merge entries moved first.
+fn merge_first(
+    repo: repository.Repo,
+    name: str,
+    specs: List[FetchSpec],
+    advertised: List[wire.Ref],
+    mut mapped: List[Mapped],
+    mut wanted: List[str],
+) -> int ! object.StoreErrors {
+    let branch = remote.current_branch(repo)?
+    var merges = List[str]()
+    let merging = branch != "" && (repo.config["branch.{branch}.remote"] else "") == name
+    if merging {
+        for entry in repository.configuration(repo.gitdir)? {
+            if entry.key == "branch.{branch}.merge" { (mut merges).push(copy entry.value) }
+        }
+    }
+    var chosen = List[str]()
+    if merges.len > 0 {
+        for merge in merges {
+            let found = remote_named(advertised, merge)
+            if found.name == "" { continue }
+            (mut chosen).push(copy found.name)
+            var listed = false
+            for item in mapped { if item.source == found.name { listed = true } }
+            if !listed {
+                (mut wanted).push(copy found.name)
+                (mut mapped).push(Mapped {
+                    force: false,
+                    source: copy found.name,
+                    id: copy found.id,
+                    destination: "",
+                })
+            }
+        }
+    } else if specs.len > 0 && !specs[0].source.contains("*") && mapped.len > 0 {
+        (mut chosen).push(copy mapped[0].source)
+    }
+    var first = List[Mapped](), rest = List[Mapped]()
+    for item in mapped {
+        var hit = false
+        for source in chosen { if source == item.source { hit = true } }
+        if hit { (mut first).push(copy item) } else { (mut rest).push(copy item) }
+    }
+    let count = first.len
+    for item in rest { (mut first).push(copy item) }
+    for i in 0..first.len { mapped[i] = copy first[i] }
+    count
+}
+
 fn description(source: str) -> str {
     if source.starts_with("refs/heads/") { return "branch '{source[11..]}' of " }
     if source.starts_with("refs/tags/") { return "tag '{source[10..]}' of " }
@@ -159,10 +214,14 @@ fn explicit_fetch(
     force: bool,
     action: str,
     upload: str,
+    own_specs: bool,
     mut observer: observe.Observer,
 ) -> int ! object.StoreErrors {
-    let specs = specs_of(operands)?
-    let url = remote.url(repo, name, false)?
+    let named = (repo.config["remote.{name}.url"] else "") != ""
+    // A URL or path given where a remote's name goes; with no refspec, its HEAD.
+    let direct = !named && (name.contains("://") || transport.ssh_form(name) || fs.exists(name))
+    let url = if direct then copy name else remote.url(repo, name, false)?
+    let specs = specs_of(if operands.len == 0 && !own_specs then ["HEAD"] else copy operands)?
     let program = if upload == "" {
         repo.config["remote.{name}.uploadpack"] else ""
     } else {
@@ -171,21 +230,35 @@ fn explicit_fetch(
     let service_state = override_service("DEN_UPLOAD_PACK", program)?
     defer restore_service(take service_state)
     let configured = repo.config["remote.{name}.fetch"] else ""
-    let tracking = configured == "+refs/heads/*:refs/remotes/{name}/*" ||
-        configured == "refs/heads/*:refs/remotes/{name}/*"
-    if configured != "" && !tracking {
-        return Unsupported("explicit fetch with a nondefault configured refspec")
+    let tracking = !own_specs &&
+        (
+            configured == "+refs/heads/*:refs/remotes/{name}/*" ||
+                configured == "refs/heads/*:refs/remotes/{name}/*"
+        )
+    if configured != "" && !tracking && !own_specs {
+        return Unsupported(
+            "fetch {name} REFSPEC: remote.{name}.fetch is not the branch wildcard; fetch {name} or a URL",
+        )
     }
     let identity = remote.reflog_identity(repo)?
     write_fetch_head(repo, "")?
     observe.event(mut observer, observe.preparing(), 0, -1, 0)
     let advertised = listed(url, repo.config, [])?
     var mapped = List[Mapped](), wanted = List[str]()
-    let missing = mapped_of(specs, advertised, mut mapped, mut wanted)
+    // A remote with no refspec and nothing to merge fetches its HEAD.
+    var missing = mapped_of(specs, advertised, mut mapped, mut wanted)
     if missing != "" {
         observe.clear(mut observer)
         eprint("fatal: couldn't find remote ref {missing}")
         return 128
+    }
+    var merged = 0
+    if own_specs {
+        merged = merge_first(repo, name, specs, advertised, mut mapped, mut wanted)?
+        if specs.len == 0 && mapped.len == 0 {
+            missing = mapped_of(specs_of(["HEAD"])?, advertised, mut mapped, mut wanted)
+            merged = mapped.len
+        }
     }
     if (repo.config["core.bare"] else "false") != "true" {
         let head = str_from_utf8(repository.read_bytes("{repo.gitdir}/HEAD", 4096)?) else |_| {
@@ -209,9 +282,11 @@ fn explicit_fetch(
         }
     }
     var rows = List[TransportRow](), later = List[TransportRow](), fetch_head = "", rejected = false
-    var stores = false
+    var stores = false, at = 0
     for item in mapped {
-        fetch_head = "{fetch_head}{item.id}\t\t{description(item.source)}{fetch_url(url)}\n"
+        let marker = if own_specs && at >= merged then "not-for-merge" else ""
+        at += 1
+        fetch_head = "{fetch_head}{item.id}\t{marker}\t{description(item.source)}{fetch_url(url)}\n"
         let short = short_ref(item.source)
         let kind = if item.source.starts_with("refs/heads/") || item.source == "HEAD" {
             "branch"
@@ -258,6 +333,7 @@ fn explicit_fetch(
         fetch_head = "{fetch_head}{followed}"
     }
     for row in later { (mut rows).push(row) }
+    if own_specs && transport.local_path(url) { local_remote_head(repo, name, url, mut observer)? }
     write_fetch_head(repo, fetch_head)?
     if !quiet {
         // A report with a rejection is printed without padding the summary
@@ -349,6 +425,13 @@ fn explicit_operands(args: List[str]) -> List[str] {
     if operands.len < 2 then List[str]() else operands[1..]
 }
 
+// The fetch options den does not take, named with a form that works.
+fn refused_option(args: List[str], option: str) -> str {
+    var typed = "den"
+    for arg in args { typed = "{typed} {arg}" }
+    "{typed}: option {option} is not supported; try: den fetch [-q] [-f] REPOSITORY [REFSPEC...]"
+}
+
 fn explicit_fetch_args(
     args: List[str],
     mut observer: observe.Observer,
@@ -371,7 +454,7 @@ fn explicit_fetch_args(
         } else if arg == "--prune" || arg == "-p" {
             return Unsupported("fetch --prune with an explicit refspec")
         } else if arg.starts_with("-") {
-            return Unsupported("explicit fetch option {arg}")
+            return Unsupported(refused_option(args, arg))
         } else if name == "" {
             name = copy arg
         } else {
@@ -379,7 +462,55 @@ fn explicit_fetch_args(
         }
     }
     let repo = repository.discover(".")?
-    explicit_fetch(repo, name, operands, quiet, force, action, upload, mut observer)?
+    explicit_fetch(repo, name, operands, quiet, force, action, upload, false, mut observer)?
+}
+
+// A configured remote whose refspecs are not the one branch wildcard, or
+// that has none: fetched by them. -1 when this is not such a fetch.
+fn own_refspec_fetch(args: List[str], mut observer: observe.Observer) -> int ! object.StoreErrors {
+    var name = "", quiet = false, prune = false, action = "fetch", upload = ""
+    for arg in args[1..] {
+        action = "{action} {arg}"
+        if arg == "-q" || arg == "--quiet" {
+            quiet = true
+        } else if arg.starts_with("--upload-pack=") {
+            upload = arg[14..]
+        } else if arg == "--prune" || arg == "-p" {
+            prune = true
+        } else if arg == "--no-prune" {
+            prune = false
+        } else if arg.starts_with("-") || name != "" {
+            return -1
+        } else {
+            name = copy arg
+        }
+    }
+    let repo = repository.discover(".") else |_| { return -1 }
+    let given = name != ""
+    if !given { name = remote.default_name(repo, false)? }
+    if (repo.config["remote.{name}.url"] else "") == "" {
+        // git-fetch(1) with no remote at all does nothing.
+        var remotes = false
+        for (key, _) in repo.config.pairs() {
+            if key.starts_with("remote.") && key.ends_with(".url") { remotes = true }
+        }
+        if given || remotes { return -1 }
+        write_fetch_head(repo, "")?
+        return 0
+    }
+    var specs = List[str]()
+    for entry in repository.configuration(repo.gitdir)? {
+        if entry.key == "remote.{name}.fetch" { (mut specs).push(copy entry.value) }
+    }
+    if specs.len == 1 &&
+        (
+            specs[0] == "+refs/heads/*:refs/remotes/{name}/*" ||
+                specs[0] == "refs/heads/*:refs/remotes/{name}/*"
+        ) {
+        return -1
+    }
+    if prune { return Unsupported("fetch --prune with configured refspecs of your own") }
+    explicit_fetch(repo, name, specs, quiet, false, action, upload, true, mut observer)?
 }
 
 /// `den fetch [-q] [-f] REMOTE REFSPEC...`; returns the exit status.
@@ -391,17 +522,21 @@ pub fn explicit_fetch_command(args: List[str]) -> int {
 /// The result and failures of `explicit_fetch_command`, with caller-owned observation.
 pub fn explicit_fetch_command_observed(args: List[str], mut observer: observe.Observer) -> int {
     explicit_fetch_args(args, mut observer) else |e| match e {
-        Unsupported(message) => {
-            observe.clear(mut observer)
-            if startup_diagnostic(message) || limit_diagnostic(message) { return 128 }
-            observe.clear(mut observer)
-            eprint("den: wire: Unsupported({transport.redact(message)})")
-            2
-        },
-        _ => {
-            observe.clear(mut observer)
-            eprint("den: wire: {transport.redact("{e}")}")
-            2
-        },
+        Unsupported(message) => explicit_refused(message, mut observer),
+        _ => explicit_failed("{e}", mut observer),
     }
+}
+
+fn explicit_refused(message: str, mut observer: observe.Observer) -> int {
+    observe.clear(mut observer)
+    if startup_diagnostic(message) || limit_diagnostic(message) { return 128 }
+    observe.clear(mut observer)
+    eprint("den: wire: Unsupported({transport.redact(message)})")
+    2
+}
+
+fn explicit_failed(error: str, mut observer: observe.Observer) -> int {
+    observe.clear(mut observer)
+    eprint("den: wire: {transport.redact(error)}")
+    2
 }

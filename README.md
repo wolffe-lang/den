@@ -70,7 +70,7 @@ and the matching oracle builds) left the tree after commit 3281f37 and stays in 
 | Area | Commands and supported surface |
 |---|---|
 | Objects | `init`, `hash-object`, `cat-file -p/-t/-s`, `mktree`, `commit-tree`, `mktag` |
-| Wire | `clone [-q] [--bare] URL [DIRECTORY]`; explicit `fetch -q URL SRC:DST`; configured/default `fetch [--prune]`, `fetch [-q] [-f] REMOTE REFSPEC...`, `pull` merge/rebase and `push`, `push -u`, short push destinations placed as Git places them, plain/explicit `--force-with-lease`, `--force` and `--atomic`; `ls-remote` with `--heads`/`--branches`, `--tags`, `--refs`, `--symref`, `--exit-code` and patterns; `upload-pack`, bare `receive-pack`, and one-session loopback `daemon` within the limits below |
+| Wire | `clone [-q] [--bare] URL [DIRECTORY]`; `fetch [-q] [-f] URL [REFSPEC...]`; `merge FETCH_HEAD`; configured/default `fetch [--prune]`, `fetch [-q] [-f] REMOTE REFSPEC...`, `pull` merge/rebase and `push`, `push -u`, short push destinations placed as Git places them, plain/explicit `--force-with-lease`, `--force` and `--atomic`; `ls-remote` with `--heads`/`--branches`, `--tags`, `--refs`, `--symref`, `--exit-code` and patterns; `upload-pack`, bare `receive-pack`, and one-session loopback `daemon` within the limits below |
 | Packs | `pack-objects` from stdin object IDs to `objects/pack/pack`, OFS/REF deltas or no deltas; `verify-pack [-v]`; `count-objects [-v]`; bounded `fsck --full`, with Git's author/committer diagnostics; `repack -a -n [-q] [-d] [-k]` and `prune-packed [-n] [-q]` within the limits below |
 | Index | `write-tree` over nested index v2/v3/v4 entries; exclusive `index.lock` writes, stat fields, flags and TREE cache updates |
 | Config / ignore | `config --get`, set/`--add`/`--unset`/`--unset-all`/`--replace-all` with local/global/file destinations; bounded `remote add/remove/rename/-v/get-url/set-url` and `branch --set-upstream-to`; `check-ignore` with provenance, negation, tracked-file bypass and `--no-index` |
@@ -1223,10 +1223,9 @@ which a failed clone empties again and keeps; anything else at that path refuses
 with Git's diagnostic. A clone of an empty repository prints Git's warning.
 Clone's operand errors (none, or more than two) are named refusals. Normal
 checkout uses the existing verified worktree/index transaction; bare clone
-preserves the selected HEAD and branch/tag refs. Fetch by URL accepts one fully
-qualified source/destination refspec, with `+` or `--force` for deliberate
-rewrites. Fetch of a configured remote takes explicit refspecs as git-fetch(1)
-does: full or short sources, one-star globs, negative refspecs, `tag NAME`, a
+preserves the selected HEAD and branch/tag refs. Fetch takes a URL or a
+configured remote, and then refspecs as git-fetch(1) does (none from a URL is its
+`HEAD`): full or short sources, one-star globs, negative refspecs, `tag NAME`, a
 short destination under `refs/heads/`, none at all (FETCH_HEAD only), Git's
 fast-forward and tag-clobber rejections, the opportunistic remote-tracking
 update and followed tags; `--prune` with explicit refspecs is a named refusal.

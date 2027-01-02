@@ -20,6 +20,15 @@
 - A loose object is searched for matches less hard than before. It is up to a sixth
   larger, about the size Git gives it; packs are what they were.
 
+### fetch from a URL, and by a remote's own refspecs
+
+- `fetch URL`, `fetch URL BRANCH` and `fetch URL SRC:DST`, with or without `-q`,
+  write `FETCH_HEAD`, the refs named and the report as Git does (den#579). Before,
+  only `fetch -q URL SRC:DST` was taken over a transport.
+- `fetch REMOTE` and `fetch` follow refspecs other than the branch wildcard, and
+  fetch `HEAD` from a remote that has none.
+- `merge FETCH_HEAD` merges what was fetched, with Git's message.
+
 ### serving a few new commits no longer walks the whole history
 
 - For every fetch, den listed all that the client has, back to its first commit,

@@ -723,6 +723,84 @@ def family_fetch(h):
             h.git_out(w, 'tag', '-f', 'v1', main)
         row('tag-clobber', 'origin', 'refs/tags/v1:refs/tags/v1', prepare=clobber)
         row('tag-clobber-forced', 'origin', '+refs/tags/v1:refs/tags/v1', prepare=clobber)
+
+        # den#579: a fetch from a URL, and the configured refspecs.
+        url = h.url(transport, remote)
+        row('url-branch', url, 'topic')
+        row('url-full', url, 'refs/heads/topic')
+        row('url-head', url)
+        row('url-head-named', url, 'HEAD')
+        row('url-tag', url, 'v1')
+        row('url-annotated', url, 'v2')
+        row('url-two', url, 'main', 'topic')
+        row('url-src-colon', url, 'topic:')
+        row('url-dst', url, 'topic:refs/scratch/u')
+        row('url-mixed', url, 'main', 'refs/heads/topic:refs/scratch/u')
+        row('url-quiet', '-q', url)
+        row('url-quiet-branch', '-q', url, 'topic')
+        row('url-quiet-dst', '-q', url, 'topic:refs/scratch/u')
+        row('url-missing', url, 'nope')
+        if transport == 'ssh':
+            # git-fetch(1) records a URL without the user it names.
+            row('url-user', url.replace('ssh://', 'ssh://who@'), 'topic')
+        row('url-non-fast-forward', url, 'refs/heads/topic:refs/scratch/topic', prepare=seed_behind)
+        row('url-forced', url, '+refs/heads/topic:refs/scratch/topic', prepare=seed_behind)
+
+        def refspecs(*specs):
+            def prepare():
+                h.git_out(w, 'config', '--unset-all', 'remote.origin.fetch')
+                for spec in specs:
+                    h.git_out(w, 'config', '--add', 'remote.origin.fetch', spec)
+            return prepare
+        custom = refspecs('+refs/heads/topic:refs/remotes/origin/topic', 'refs/heads/main:refs/scratch/main')
+        row('configured-two', 'origin', prepare=custom)
+        row('configured-two-bare', prepare=custom)
+        row('configured-quiet', '-q', 'origin', prepare=custom)
+        row('configured-exact', 'origin', prepare=refspecs('+refs/heads/topic:refs/remotes/origin/topic'))
+        row('configured-glob', 'origin', prepare=refspecs('+refs/heads/*:refs/mirror/*'))
+        row('configured-negative', 'origin',
+            prepare=refspecs('+refs/heads/*:refs/mirror/*', '^refs/heads/topic'))
+
+        def no_refspec():
+            h.git_out(w, 'config', '--unset-all', 'remote.origin.fetch')
+        row('configured-none', 'origin', prepare=no_refspec)
+
+        def tracking(branch):
+            def prepare():
+                h.git_out(w, 'checkout', '-q', '-B', 'local', 'origin/main')
+                h.git_out(w, 'config', 'branch.local.remote', 'origin')
+                h.git_out(w, 'config', 'branch.local.merge', 'refs/heads/' + branch)
+            return prepare
+        for branch in ('main', 'topic'):
+            def both(branch=branch):
+                custom()
+                tracking(branch)()
+            row('configured-merge-' + branch, 'origin', prepare=both)
+
+        def no_remote():
+            h.git_out(w, 'remote', 'remove', 'origin')
+        row('configured-no-remote', prepare=no_remote)
+
+        # FETCH_HEAD as a merge operand, after each tool's own fetch.
+        def merge_row(case, fetched, merge, prepare=None):
+            def setup(tool):
+                if prepare:
+                    prepare()
+            h.compare('fetch-merge-%s-%s' % (case, transport),
+                      [(['fetch', '-q', url, *fetched], w), (['merge', *merge, 'FETCH_HEAD'], w),
+                       (['log', '-1', '--format=%P%n%B'], w), (['rev-parse', 'FETCH_HEAD'], w)],
+                      paths, [w], setup, pristine)
+
+        def diverge(path):
+            def prepare():
+                h.commit(w, path, 'ours\n', 'ours')
+            return prepare
+        merge_row('ff', ['topic'], ['--ff-only', '-q'])
+        merge_row('true', ['topic'], ['--no-edit', '-q'], diverge('o'))
+        merge_row('head', [], ['--no-edit', '-q'], diverge('o'))
+        merge_row('tag-light', ['v1'], ['--no-edit', '-q'], diverge('o'))
+        merge_row('diverged', ['topic'], ['--ff-only', '-q'], diverge('o'))
+        merge_row('conflict', ['topic'], ['--no-edit', '-q'], diverge('t'))
         shutil.rmtree(pristine, ignore_errors=True)
 
 

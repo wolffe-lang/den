@@ -747,6 +747,32 @@ fn paired_merge(
     [PairedMerge { trees: trees, stat: stat }]
 }
 
+// FETCH_HEAD's records to merge, those not marked not-for-merge: for each the
+// id and then what was fetched, as git-merge(1) names it.
+fn for_merge(ctx: worktree.Context) -> List[str] ! commit.CommitErrors {
+    let bytes = repository.read_bytes("{ctx.repo.gitdir}/FETCH_HEAD", 16777216) else |e| match e {
+        not_found => {
+            return Fatal("could not open '.git/FETCH_HEAD' for reading: No such file or directory")
+        },
+        denied => { return denied },
+        io => { return io },
+        invalid => { return invalid },
+        exists => { return exists },
+        unsupported => { return unsupported },
+        limit => { return limit },
+        Unsupported(reason) => { return Unsupported(reason) },
+    }
+    var out = List[str]()
+    for line in str_from_utf8(bytes)?.split("\n") {
+        let fields = line.split("\t")
+        if fields.len >= 3 && fields[1] == "" {
+            (mut out).push(copy fields[0])
+            (mut out).push(line[fields[0].len + 2..])
+        }
+    }
+    out
+}
+
 fn merge_command(args: List[str]) -> int ! commit.CommitErrors {
     var work = merge_work()
     merge_command_with(args, "", "", no_bases(), mut work)?
@@ -852,6 +878,18 @@ fn merge_command_with(
         }
     }
     if name == "" { return Unsupported("merge upstream selection") }
+    var fetched = ""
+    if name == "FETCH_HEAD" {
+        let records = for_merge(ctx)?
+        if records.len == 0 { print("Already up to date."); return 0 }
+        if records.len > 2 {
+            return Unsupported(
+                "merge FETCH_HEAD with {records.len / 2} branches (octopus); merge one by name",
+            )
+        }
+        name = copy records[0]
+        fetched = "Merge {records[1]}"
+    }
     let action = if reflog == "" then "merge {name}" else copy reflog
     let display_name = if label == "" then copy name else copy label
     if fs.exists("{ctx.repo.gitdir}/MERGE_HEAD") {
@@ -1269,7 +1307,9 @@ fn merge_command_with(
     }
     if !supplied_message {
         message = "Merge commit '{name}'"
-        if name.starts_with("refs/heads/") && refs.valid(name) ||
+        if fetched != "" {
+            message = fetched
+        } else if name.starts_with("refs/heads/") && refs.valid(name) ||
             name.starts_with("heads/") && refs.valid("refs/{name}") {
             message = "Merge branch '{name}'"
         } else if name.starts_with("refs/tags/") && refs.valid(name) ||
