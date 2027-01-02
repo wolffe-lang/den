@@ -200,6 +200,10 @@ COPIES = {
     'fetch-70-mb': (2.8, 3.5, 3.5, 3.5),
     'clone-70-mb': (3.9, 2.5, 3.8, 2.5),
 }
+# den's server takes less on Linux for these two, where macOS's figure would let a copy more go by.
+if sys.platform == 'linux':
+    COPIES['push-17-mb'] = (3.4, 6.2, 5.3, 5.3)
+    COPIES['push-70-mb'] = (3.5, 4.5, 3.5, 2.9)
 
 
 def main():
