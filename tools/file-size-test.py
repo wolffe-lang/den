@@ -83,7 +83,51 @@ class Rows:
             status, out, err, peak = self.run(tool, args, repo, data)
             seen.append([status, hashlib.sha256(out).hexdigest(), self.state(repo), err.decode()[:300], peak])
         ok = seen[0][:3] == seen[1][:3] and (below is None or seen[1][4] < below)
+        if below is not None:
+            print(f'HELD {name} den_kib={seen[1][4]} below={below} git_kib={seen[0][4]}', flush=True)
         self.note(name, ok, git=seen[0], den=seen[1])
+
+    def merges(self):
+        """The bytes a merge leaves in MERGE_MSG and in its commit, for short messages of every ending."""
+        def sides(message, clash):
+            def make(repo):
+                (repo / '.git/m').write_bytes(message)
+                for branch, text in (('other', 'b\n'), ('main', 'c\n')):
+                    self.good(repo, 'checkout', '-q', *(['-b'] if branch == 'other' else []), branch)
+                    (repo / ('a' if clash else branch)).write_text(text)
+                    self.good(repo, 'add', '-A')
+                    self.good(repo, 'commit', '-qm', branch)
+            return make
+        kinds = dict(line=b'one\n', open=b'one\n\ntwo  ', blank=b'\n\none\n\n\n\ntwo\n\n', empty=b'', spaces=b'  \n\n', latin=b'caf\xe9\n')
+        forms = [('file', ['-F', '.git/m']), ('file-then-m', ['-F', '.git/m', '-m', 'more']), ('m-then-file', ['-m', 'more', '-F', '.git/m']),
+                 ('file-then-file', ['-F', '.git/m', '-F', '.git/m']), ('m-then-m', ['-m', 'more', '-m', 'text'])]
+        cases = [(f'{kind}-{how}', message, how == 'clash', ['merge', '-q', *extra, '-F', '.git/m', 'other'])
+                 for kind, message in kinds.items()
+                 for how, extra in (('commit', []), ('clash', []), ('stopped', ['--no-commit']), ('squash', ['--squash']))]
+        cases += [(f'{name}-{how}', b'one\n', how == 'clash', ['merge', '-q', *args, 'other']) for name, args in forms[1:] for how in ('commit', 'clash')]
+        # commit reads what the stopped merge left, and cleans it then.
+        cases += [(f'{kind}-finished', kinds[kind], False, ['merge', '-q', '--no-commit', '-F', '.git/m', 'other']) for kind in ('line', 'open', 'blank')]
+        for name, message, clash, args in cases:
+            how = name.split('-')[-1]
+            seen = []
+            for tool in (self.git, self.den):
+                repo = self.out / 'copy'
+                shutil.rmtree(repo, ignore_errors=True)
+                shutil.copytree(self.seed, repo)
+                sides(message, clash)(repo)
+                status, out, err, _ = self.run(tool, args, repo)
+                if how == 'finished':
+                    status, out, err, _ = self.run(tool, ['commit', '-q', '--no-edit'], repo)
+                files = {n: (repo / '.git' / n).read_bytes().hex() if (repo / '.git' / n).exists() else None
+                         for n in ('MERGE_MSG', 'MERGE_MODE', 'MERGE_HEAD', 'SQUASH_MSG')}
+                seen.append([status, files, self.good(repo, 'cat-file', 'commit', 'HEAD').decode('latin1')])
+                seen[-1].append(err.decode('utf8', 'replace')[:200])
+            if name.startswith('latin'):
+                # Git repairs such a message. den refuses it before it changes anything.
+                ok = seen[1][0] == 128 and not any(seen[1][1].values()) and seen[1][3] == 'fatal: utf8\n'
+            else:
+                ok = seen[0][:3] == seen[1][:3]
+            self.note(f'merge-{name}', ok, git=seen[0], den=seen[1])
 
     def loose(self):
         """17 MB in some 20 KB. A damaged one is refused in the words den has for a small one."""
@@ -100,7 +144,7 @@ class Rows:
                 path.write_bytes(data)
             return put
         self.same('loose-whole', ['cat-file', '-p', oid], stored(whole))
-        self.same('memory-loose', ['cat-file', '-p', oid], stored(whole), below=self.rows[0]['den'][4] + len(body) * 5 // 2048)
+        self.same('memory-loose', ['cat-file', '-p', oid], stored(whole), below=self.short + len(body) * 5 // 2048)
         other = 'ab' * 20
         long, short = (b'blob %d\0' % (len(body) + n) + body for n in (1, -1))
         for name, data, at in (
@@ -132,6 +176,9 @@ class Rows:
         self.same('config-set-one-value', ['config', 'x.y', 'w' * 120000], one)
         self.same('config-remote', ['remote', 'add', 'origin', 'https://example.invalid/r'], values)
         self.same('memory-config', ['config', '--get', 'x.k5'], values, below=49152)
+        # A bound is counted in copies of the message over what a short one takes, half a copy above today's.
+        self.same('message-short', ['commit', '-q', '--allow-empty', '-F', '-'], data=b'subject\n')
+        short = self.short = self.rows[-1]['den'][4]
         text = ('subject\n\n' + 'a line of the body of this message\n' * 500000).encode()
         assert len(text) > 16777216
 
@@ -144,19 +191,18 @@ class Rows:
         self.same('message-tag', ['tag', '-a', '-F', '.git/m', 'v1'], file)
         self.same('message-merge', ['merge', '-q', '--no-ff', '-F', '.git/m', 'other'],
                   lambda r: (file(r), self.good(r, 'checkout', '-q', '-b', 'other'), self.good(r, 'commit', '-q', '--allow-empty', '-m', 'o'),
-                             self.good(r, 'checkout', '-q', 'main')))
+                             self.good(r, 'checkout', '-q', 'main')), below=short + len(text) * 47 // 10240)
         self.same('message-amend', ['commit', '-q', '--amend', '--no-edit', '--allow-empty'],
-                  lambda r: (file(r), self.good(r, 'commit', '-q', '--allow-empty', '-F', '.git/m')))
-        # Counted in copies of the message over what a short one takes: five today, and a sixth is red.
-        self.same('message-short', ['commit', '-q', '--allow-empty', '-F', '-'], data=b'subject\n')
-        short = self.rows[-1]['den'][4]
+                  lambda r: (file(r), self.good(r, 'commit', '-q', '--allow-empty', '-F', '.git/m')),
+                  below=short + len(text) * 55 // 10240)
+        self.merges()
         self.same('memory-message', ['commit', '-q', '--allow-empty', '-F', '.git/m'], file,
-                  below=short + len(text) * 56 // 10240)
+                  below=short + len(text) * 47 // 10240)
         # Lines that differ are stored in more than 64 KiB, and read back in one buffer: no copy of the message beside it.
         lines = (hashlib.sha256(str(i).encode()).hexdigest()[:16] for i in range(470000))
         mixed = ('subject\n\n' + ''.join(f'line {x} of the message\n' for x in lines)).encode()
         self.same('memory-message-mixed', ['commit', '-q', '--allow-empty', '-F', '.git/m'],
-                  lambda r: (r / '.git/m').write_bytes(mixed), below=short + len(mixed) * 67 // 10240)
+                  lambda r: (r / '.git/m').write_bytes(mixed), below=short + len(mixed) * 57 // 10240)
         head, first = (self.good(self.seed, 'rev-parse', n).decode().strip() for n in ('HEAD', 'side'))
         who = 'Fixture <fixture@example.invalid> 1700000000 +0000'
 

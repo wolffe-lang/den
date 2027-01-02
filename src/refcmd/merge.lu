@@ -47,6 +47,29 @@ fn state_file(ctx: worktree.Context, name: str, data: List[byte]) -> () ! commit
     fs_write_chunk(fd, data)?
 }
 
+// MERGE_MSG: the first count bytes of a message, written in pieces, and then rest.
+fn message_file(
+    ctx: worktree.Context,
+    message: List[byte],
+    count: int,
+    rest: str,
+) -> () ! commit.CommitErrors {
+    let path = refs.administrative(ctx.repo, "MERGE_MSG", false)?
+    let fd = fs_open_mode(path, 1)?
+    defer fs_close(fd) else |_| {}
+    var at = 0
+    while at < count {
+        let end = if count - at > 65536 then at + 65536 else count
+        region piece { fs_write_chunk(fd, message[at..end])? }
+        at = end
+    }
+    fs_write_chunk(fd, rest.bytes())?
+}
+
+fn add_message(mut message: List[byte], text: str) {
+    for b in text.bytes() { (mut message).push(b) }
+}
+
 fn merge_cleanup(ctx: worktree.Context) {
     for name in ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE"] {
         let path = refs.administrative(ctx.repo, name, false) else |_| { continue }
@@ -776,7 +799,7 @@ fn merge_command_with(
         return Unsupported("merge.ff={configured_ff}")
     }
     var name = "",
-        message = "",
+        message = List[byte](),
         supplied_message = false,
         no_ff = configured_ff == "false",
         ff_only = configured_ff == "only",
@@ -816,8 +839,8 @@ fn merge_command_with(
             supplied_message = true
             if at == args.len { return Unsupported("merge missing message") }
             if arg == "-m" {
-                if message != "" { message += "\n\n" }
-                message += args[at]
+                if message.len > 0 { add_message(mut message, "\n\n") }
+                add_message(mut message, args[at])
             } else {
                 let path = args[at]
                 let bytes = repository.read_bytes(path, repository.whole_file()) else |e| match e {
@@ -830,7 +853,21 @@ fn merge_command_with(
                     unsupported => { return unsupported },
                     limit => { return limit },
                 }
-                message = str_from_utf8(bytes)?
+                // Checked as text in a region: a second copy is not kept.
+                var broken = false
+                region decoding {
+                    let _ = str_from_utf8(bytes) else |_| {
+                        broken = true
+                        ""
+                    }
+                }
+                if broken { let _ = str_from_utf8(bytes)? }
+                if message.len > 0 {
+                    (mut message).push(10 as byte)
+                    for b in bytes { (mut message).push(b) }
+                } else {
+                    message = bytes
+                }
             }
             at += 1
             noedit = true
@@ -1260,39 +1297,39 @@ fn merge_command_with(
         print("Squash commit -- not updating HEAD")
     }
     if !supplied_message {
-        message = "Merge commit '{name}'"
+        var words = "Merge commit '{name}'"
         if name.starts_with("refs/heads/") && refs.valid(name) ||
             name.starts_with("heads/") && refs.valid("refs/{name}") {
-            message = "Merge branch '{name}'"
+            words = "Merge branch '{name}'"
         } else if name.starts_with("refs/tags/") && refs.valid(name) ||
             name.starts_with("tags/") && refs.valid("refs/{name}") {
-            message = "Merge tag '{name}'"
+            words = "Merge tag '{name}'"
         } else if refs.valid("refs/heads/{name}") &&
             refs.optional(ctx.repo, "refs/heads/{name}")?.len > 0 {
-            message = "Merge branch '{name}'"
+            words = "Merge branch '{name}'"
         } else if refs.valid("refs/tags/{name}") &&
             refs.optional(ctx.repo, "refs/tags/{name}")?.len > 0 {
-            message = "Merge tag '{name}'"
+            words = "Merge tag '{name}'"
         }
         if head.detached {
-            message += " into HEAD"
+            words += " into HEAD"
         } else if head.branch != "main" && head.branch != "master" {
-            message += " into {head.branch}"
+            words += " into {head.branch}"
         }
+        message = words.bytes()
     }
-    let cleaned = commit_format.cleanup(message.bytes(), "whitespace", "#", false)?
-    message = str_from_utf8(cleaned)?
-    if message.ends_with("\n") { message = message[0..message.len - 1] }
     var conflict_text = ""
     if plan.conflicts.len > 0 {
         conflict_text = "\n# Conflicts:\n"
         for path in plan.conflicts { conflict_text += "#\t{path}\n" }
     }
     if !fast && (!squash || plan.conflicts.len > 0) {
-        state_file(
+        // As given, and cleaned only when it is committed: Git's rule.
+        message_file(
             ctx,
-            "MERGE_MSG",
-            "{if squash then "" else "{message}\n"}{conflict_text}".bytes(),
+            message,
+            if squash then 0 else message.len,
+            if squash then conflict_text else "\n{conflict_text}",
         )?
         if !squash {
             state_file(ctx, "MERGE_HEAD", "{oid.hex(target)?}\n".bytes())?
@@ -1311,7 +1348,9 @@ fn merge_command_with(
         if fast {
             merge_publish(ctx, head, target, action, "Fast-forward")?
         } else {
-            if message == "" {
+            // Empty, or ended by its one LF.
+            let cleaned = commit_format.cleanup(message, "whitespace", "#", false)?
+            if cleaned.len == 0 {
                 return Failure(
                     "Empty commit message.\nNot committing merge; use 'git commit' to complete the merge.",
                 )
@@ -1322,17 +1361,16 @@ fn merge_command_with(
             let author = commit_format.identity_text(
                 commit.environment_identity(ctx, "AUTHOR", "")?,
             )?
-            let message_bytes = "{message}\n".bytes()
             let body = object.build_commit(
                 assembled[0].root,
                 [copy head.commits[0], copy target],
                 author,
                 who,
                 "",
-                message_bytes,
+                cleaned,
             )?
             let id = object.write_object(ctx.repo, "commit", body)?
-            state_file(ctx, "MERGE_MSG", message.bytes())?
+            message_file(ctx, cleaned, cleaned.len - 1, "")?
             if !quiet { print("Merge made by the 'ort' strategy.") }
             merge_publish(ctx, head, id, action, "Merge made by the 'ort' strategy.")?
         }
