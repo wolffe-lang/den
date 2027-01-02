@@ -63,13 +63,45 @@ fn root_files(ctx: worktree.Context, id: oid.Oid) -> List[diff.File] ! worktree.
     out
 }
 
+/// patch in memory of its own, given back after it: a log prints many.
+fn patch_alone(
+    ctx: worktree.Context,
+    value: walk.Commit,
+    options: diff.Options,
+    first_parent: bool,
+    parent_tree: List[oid.Oid],
+    mut t: diff.Trees,
+) -> List[byte] ! worktree.WorkErrors {
+    var out = List[byte](), failed = false
+    region one {
+        let text = patch(ctx, value, options, first_parent, parent_tree, mut t) else |_| {
+            failed = true
+            List[byte]()
+        }
+        out = copy text
+    }
+    // A failed one runs again here, where its error's message can leave.
+    if failed { return patch(ctx, value, options, first_parent, parent_tree, mut t)? }
+    out
+}
+
+/// The parent's tree, when the commit read next to this one is its parent.
+fn neighbor_tree(commits: List[walk.Commit], at: int, value: walk.Commit) -> List[oid.Oid] {
+    if value.parents.len == 0 || at + 1 >= commits.len { return List[oid.Oid]() }
+    if !oid.equal(commits[at + 1].id, value.parents[0]) { return List[oid.Oid]() }
+    [copy commits[at + 1].tree]
+}
+
 /// Read-only patch/stat consumer. Roots compare to empty, never write an empty
 /// tree or call index.write_tree. Ordinary history uses diff.collect/render.
+/// parent_tree is the first parent's tree when it is known already, or empty.
 pub fn patch(
     ctx: worktree.Context,
     value: walk.Commit,
     options: diff.Options,
     first_parent: bool,
+    parent_tree: List[oid.Oid],
+    mut t: diff.Trees,
 ) -> List[byte] ! worktree.WorkErrors {
     if !options.patch && !options.stat { return List[byte]() }
     if value.parents.len > 1 && !first_parent { return List[byte]() }
@@ -80,7 +112,8 @@ pub fn patch(
         return diff.render(ctx, changes, display)?
     }
     display.revisions = [oid.hex(value.parents[0])?, oid.hex(value.id)?]
-    diff.collect_render(ctx, display)?
+    let parent = if parent_tree.len > 0 then parent_tree[0] else value.parents[0]
+    diff.collect_render(ctx, display, [copy parent, copy value.tree], mut t)?
 }
 
 fn dispatch(args: List[str], mut observer: observe.Observer) -> int ! worktree.WorkErrors {
@@ -327,6 +360,9 @@ fn dispatch(args: List[str], mut observer: observe.Observer) -> int ! worktree.W
         )?
     }
     let length = if show then starts.len else commits.len
+    // One reader for every comparison of the command.
+    var t = diff.trees(ctx)
+    defer diff.release_trees(mut t)
     for n in 0..length {
         let at = if reverse then length - n - 1 else n
         var id = if show then copy starts[at] else copy commits[at].id
@@ -486,14 +522,21 @@ fn dispatch(args: List[str], mut observer: observe.Observer) -> int ! worktree.W
             // Measured: a shown merge always ends its header with one blank
             // line, even when no path differs from every parent.
             (mut out).push(10 as byte)
-            add(mut out, diff.combined(ctx, value.parents, value.tree, display, dense)?)
+            add(mut out, diff.combined(ctx, value.parents, value.tree, display, dense, mut t)?)
             if out.len > 134217728 { return limit }
             continue
         }
         let changes = if !show && !root_diff && value.parents.len == 0 {
             List[byte]()
         } else {
-            patch(ctx, value, display, first_parent)?
+            patch_alone(
+                ctx,
+                value,
+                display,
+                first_parent,
+                neighbor_tree(commits, at, value),
+                mut t,
+            )?
         }
         if changes.len > 0 {
             if display.patch && display.stat {

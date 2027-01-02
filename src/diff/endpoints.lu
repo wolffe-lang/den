@@ -785,11 +785,22 @@ fn bodies(
     value: index.Index,
     list: List[Pending],
     mut total: int,
+    mut t: Trees,
 ) -> List[File] ! worktree.WorkErrors {
     var out = List[File]()
     for item in list {
         let file = if item.source == 0 {
             copy item.file
+        } else if item.source == 1 && t.reader.packs.loaded {
+            // Through the command's reader: a log's next commit has one side of this.
+            let stored = read_through(mut t, item.file.id)?
+            if stored.kind != "blob" { return invalid_tree }
+            File {
+                path: copy item.file.path,
+                mode: item.file.mode,
+                id: copy item.file.id,
+                data: stored.data,
+            }
         } else if item.source == 1 {
             blob(ctx, worktree.FlatEntry {
                 path: copy item.file.path,
@@ -906,6 +917,19 @@ fn diff_policies(
 /// ids first; bodies are read only for paths that differ; the worktree side
 /// reads a file only when its stat is not clean against its entry.
 fn collect_known(ctx: worktree.Context, options: Options) -> Collected ! worktree.WorkErrors {
+    var t = trees(ctx)
+    defer release_trees(mut t)
+    collect_with(ctx, options, [], mut t)?
+}
+
+// collect_known through the trees of a command that compares many commits. ends
+// is empty, or the two commits or trees to compare, which options.revisions only name.
+fn collect_with(
+    ctx: worktree.Context,
+    options: Options,
+    ends: List[oid.Oid],
+    mut t: Trees,
+) -> Collected ! worktree.WorkErrors {
     worktree.check_attributes(ctx)?
     let specs = pathspecs(ctx, options.paths)?
     let named = plain_paths(specs)
@@ -914,7 +938,21 @@ fn collect_known(ctx: worktree.Context, options: Options) -> Collected ! worktre
     var value = index.empty(2)?
     var present = false, bytes = List[byte]()
     var stat_clean = false
-    if options.revisions.len == 2 {
+    var old_files = List[worktree.FlatEntry](), new_files = List[worktree.FlatEntry]()
+    if ends.len == 2 &&
+        tree_pairs(
+            mut t,
+            ends[0],
+            unread(),
+            ends[1],
+            unread(),
+            named,
+            mut old_files,
+            mut new_files,
+        ) {
+        before = pending_flat(ctx, old_files)?
+        after = pending_flat(ctx, new_files)?
+    } else if options.revisions.len == 2 {
         let a = resolve(ctx, options.revisions[0])?
         let b = resolve(ctx, options.revisions[1])?
         let left = object.read_object(ctx.repo, a, 1000000000)?
@@ -967,8 +1005,13 @@ fn collect_known(ctx: worktree.Context, options: Options) -> Collected ! worktre
                 held: index.unheld(2)?,
             }
         }
-        before = pending_flat(ctx, flatten_loaded_tree_at(ctx, a, left, named)?)?
-        after = pending_flat(ctx, flatten_loaded_tree_at(ctx, b, right, named)?)?
+        if !tree_pairs(mut t, a, left, b, right, named, mut old_files, mut new_files) {
+            // Something cannot be read: this names it, the first object first.
+            old_files = flatten_loaded_tree_at(ctx, a, left, named)?
+            new_files = flatten_loaded_tree_at(ctx, b, right, named)?
+        }
+        before = pending_flat(ctx, old_files)?
+        after = pending_flat(ctx, new_files)?
         // Attributes come from the files on disk and info/attributes alone, as in
         // Git: a comparison of two commits never reads the index, so value stays
         // empty here (tools/attribute-index-test.py).
@@ -1020,9 +1063,9 @@ fn collect_known(ctx: worktree.Context, options: Options) -> Collected ! worktre
     // A worktree diff's context comes unopened (diff.dispatch): its packs
     // open here, once, only when a body is read from the object store.
     var result = if !ctx.repo.packs.loaded && (reads_store(old) || reads_store(new)) {
-        known_bodies(worktree.opened(ctx), options, value, old, new, hashed, stat_clean)?
+        known_bodies(worktree.opened(ctx), options, value, old, new, hashed, stat_clean, mut t)?
     } else {
-        known_bodies(ctx, options, value, old, new, hashed, stat_clean)?
+        known_bodies(ctx, options, value, old, new, hashed, stat_clean, mut t)?
     }
     result.held = index.Held { value: value, present: present, bytes: bytes }
     result
@@ -1045,10 +1088,11 @@ fn known_bodies(
     new: List[Pending],
     hashed: List[Hashed],
     stat_clean: bool,
+    mut t: Trees,
 ) -> Collected ! worktree.WorkErrors {
     var total: int = 0
-    let selected_old = bodies(ctx, value, old, mut total)?
-    let selected_new = bodies(ctx, value, new, mut total)?
+    let selected_old = bodies(ctx, value, old, mut total, mut t)?
+    let selected_new = bodies(ctx, value, new, mut total, mut t)?
     // Every body a diff shows passes the worktree attribute policy. The
     // worktree side was also checked as it was hashed (pending_worktree).
     endpoint_attributes(ctx, selected_old, value)?
@@ -1069,9 +1113,15 @@ fn known_bodies(
     }
 }
 
-/// collect and render with one index read, for history's per-commit output.
-pub fn collect_render(ctx: worktree.Context, options: Options) -> List[byte] ! worktree.WorkErrors {
-    let collected = collect_known(ctx, options)?
+/// collect and render with one index read, for history's per-commit output: t
+/// serves every commit of a command (trees). ends is the two to compare.
+pub fn collect_render(
+    ctx: worktree.Context,
+    options: Options,
+    ends: List[oid.Oid],
+    mut t: Trees,
+) -> List[byte] ! worktree.WorkErrors {
+    let collected = collect_with(ctx, options, ends, mut t)?
     render_known(ctx, collected.changes, options, [collected.policies])?
 }
 
