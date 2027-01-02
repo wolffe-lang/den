@@ -131,7 +131,10 @@ fn dispatch(args: List[str]) -> int ! worktree.WorkErrors {
     }
     if operands.len == 1 {
         if ctx.root == "" { return Unsupported("blame bare worktree contents") }
-        let content = repository.read_bytes("{ctx.root}/{str_from_utf8(path)?}", 16777216)?
+        let content = repository.read_bytes(
+            "{ctx.root}/{str_from_utf8(path)?}",
+            repository.whole_file(),
+        )?
         if !difftext.identical(content, result.data) {
             return Unsupported("blame uncommitted contents")
         }

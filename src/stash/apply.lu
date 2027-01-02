@@ -69,7 +69,7 @@ fn index_files(
         if entry.mode != 0o100644 && entry.mode != 0o100755 {
             return Unsupported("merge nonregular tree entry")
         }
-        let blob = object.read_object(ctx.repo, entry.id, 16777216)?
+        let blob = object.read_object(ctx.repo, entry.id, 1000000000)?
         if blob.kind != "blob" { return bad_oid }
         total += blob.data.len
         if total > 134217728 { return limit }

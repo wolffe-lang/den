@@ -149,7 +149,7 @@ fn metadata(
         line(mut out, "{key}-mail ", who.mail)
         text(mut out, "{key}-time {who.time}\n{key}-tz {who.zone}\n")
     }
-    line(mut out, "summary ", object.subject(source.value.headers.message)?)
+    line(mut out, "summary ", object.subject(source.value.headers.message))
     if source.value.parents.len == 0 && !root { text(mut out, "boundary\n") }
     if source.previous.len > 0 {
         let prior = source.previous[0]

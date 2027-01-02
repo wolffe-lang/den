@@ -186,8 +186,11 @@ escaped = "a\\nb\\tc\\b\\"\\\\z"
         {'GIT_CONFIG_NOSYSTEM': 'not-a-boolean'},
     ]:
         run(['config', '--get', 'test.priority'], expected=128, error=b'invalid', changes=changes)
-    run(['config', '--get', 'test.priority'], expected=128, error=b'limit',
-        changes={'GIT_CONFIG_COUNT': '999999999999999999999999999999'})
+    for count in ('2147483648', '999999999999999999999999999999'):
+        result = run(['config', '--get', 'test.priority'], expected=128, error=b'GIT_CONFIG_COUNT',
+                     changes={'GIT_CONFIG_COUNT': count})
+        assert result.stderr == (b'error: too many entries in GIT_CONFIG_COUNT\n'
+                                 b'fatal: unable to parse command-line config\n')
     result = run(['config', '--get', 'bad'], expected=1, error=b'key does not contain a section')
     assert result.stderr == b'error: key does not contain a section: bad\n'
     for key in ['.key', 'user.', 'user.1key', 'user.bad_key']:

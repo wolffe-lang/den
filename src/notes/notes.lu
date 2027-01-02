@@ -46,7 +46,7 @@ pub fn read(repo: repository.Repo, reference: str) -> Notes ! worktree.WorkError
     let tip = refs.optional(repo, reference)?
     var notes = List[notestree.Note]()
     if tip.len == 0 { return Notes { reference: reference, tip: tip, notes: notes } }
-    let stored = object.read_object(repo, tip[0], 16777216)?
+    let stored = object.read_object(repo, tip[0], 1000000000)?
     if stored.kind != "commit" { return Unsupported("notes ref to a {stored.kind}") }
     let headers = object.parse_commit(stored.data, "sha1")?
     var root = List[oid.Oid]()
@@ -62,7 +62,7 @@ pub fn read(repo: repository.Repo, reference: str) -> Notes ! worktree.WorkError
         let next = (mut pending).pop() else |_| { return invalid }
         trees += 1
         if trees > 70000 { return Unsupported("notes tree limit") }
-        let body = object.read_object(repo, next.id, 16777216)?
+        let body = object.read_object(repo, next.id, 1000000000)?
         if body.kind != "tree" { return invalid_tree }
         for entry in object.parse_tree(body.data, "sha1")? {
             if !hex_name(entry.name) {
@@ -102,7 +102,7 @@ pub fn display(
 ) -> List[byte] ! worktree.WorkErrors {
     let blob = notestree.find(value.notes, target)
     if blob.len == 0 { return List[byte]() }
-    let stored = object.read_object(repo, blob[0], 16777216)?
+    let stored = object.read_object(repo, blob[0], 1000000000)?
     if stored.kind != "blob" { return Unsupported("history notes {stored.kind} note") }
     notestree.display(stored.data)?
 }

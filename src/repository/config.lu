@@ -182,7 +182,6 @@ fn config_value(text: str, start: int) -> (str, int) ! ConfigSyntaxErrors {
 }
 
 fn parse_config_at(input: str) -> List[ConfigEntry] ! ConfigSyntaxErrors {
-    if input.len > 1048576 { return limit }
     let nul = input.find("\0") else input.len
     if nul < input.len { return ConfigLine(config_line(input, nul)) }
     let text = input.replace("\r\n", "\n")
@@ -242,7 +241,7 @@ fn parse_config_at(input: str) -> List[ConfigEntry] ! ConfigSyntaxErrors {
     entries
 }
 
-/// Parse at most 1 MiB, preserving assignment order and raw scalar values.
+/// Parse text of any length, preserving assignment order and raw scalar values.
 /// Malformed input is invalid, never a deliberate trap; include sections are
 /// refused by their distinct names, including an inactive includeIf condition.
 pub fn parse_config(input: str) -> List[ConfigEntry] ! ConfigErrors {
@@ -265,8 +264,21 @@ pub fn parse_config_named(input: str, file: str) -> List[ConfigEntry] ! ConfigRe
     }
 }
 
+// The file's bytes and the parser's scratch go with the region; the assignments
+// stay. A file that fails is read again outside it, for its error.
 fn config_file(path: str, optional: bool, mut entries: List[ConfigEntry]) -> () ! ConfigReadErrors {
-    let bytes = read_bytes(path, 1048576) else |e| match e {
+    var failed = false
+    let parsed = copy region {
+        config_entries(path) else |_| {
+            failed = true
+            List[ConfigEntry]()
+        }
+    }
+    if !failed {
+        for entry in parsed { (mut entries).push(copy entry) }
+        return
+    }
+    let again = config_entries(path) else |e| match e {
         not_found => { return },
         denied => {
             if optional { return }
@@ -277,26 +289,22 @@ fn config_file(path: str, optional: bool, mut entries: List[ConfigEntry]) -> () 
         exists => { return exists },
         unsupported => { return unsupported },
         limit => { return limit },
-        Unsupported(feature) => {
-            // A configuration file keeps its 1 MiB bound, named with its path
-            // (den#145).
-            if feature.starts_with("limit: ") {
-                return ConfigDiagnostic(
-                    "fatal: limit: the configuration file {path} is larger than 1048576 bytes",
-                )
-            }
-            return Unsupported(feature)
-        },
+        Unsupported(feature) => { return Unsupported(feature) },
+        ConfigDiagnostic(message) => { return ConfigDiagnostic(message) },
     }
+    for entry in again { (mut entries).push(copy entry) }
+}
+
+fn config_entries(path: str) -> List[ConfigEntry] ! ConfigReadErrors {
+    let bytes = read_bytes(path, whole_file())?
     let text = str_from_utf8(bytes) else |_| { return invalid }
-    let parsed = parse_config_at(text) else |e| match e {
+    parse_config_at(text) else |e| match e {
         ConfigLine(line) => {
             return ConfigDiagnostic("fatal: bad config line {line} in file {path}")
         },
         limit => { return limit },
         Unsupported(feature) => { return Unsupported(feature) },
     }
-    for entry in parsed { (mut entries).push(copy entry) }
 }
 
 /// Existing scalar API: later assignments replace earlier ones, implicit=true.
@@ -330,10 +338,18 @@ fn config_runtime(mut entries: List[ConfigEntry]) -> () ! ConfigReadErrors {
     var count: int = 0
     for b in text.bytes() {
         if b as int < 48 || b as int > 57 { return invalid }
-        // Bound work and arithmetic before multiplication, not after overflow.
-        if count > 6553 { return limit }
+        // Git refuses a count that its int cannot hold.
+        if count > 214748364 {
+            return ConfigDiagnostic(
+                "error: too many entries in GIT_CONFIG_COUNT\nfatal: unable to parse command-line config",
+            )
+        }
         count = count * 10 + b as int - 48
-        if count > 65536 { return limit }
+        if count > 2147483647 {
+            return ConfigDiagnostic(
+                "error: too many entries in GIT_CONFIG_COUNT\nfatal: unable to parse command-line config",
+            )
+        }
     }
     for i in 0..count {
         let raw = env_get("GIT_CONFIG_KEY_{i}") else |_| {

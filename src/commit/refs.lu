@@ -164,6 +164,13 @@ pub fn publish_ref(
     publish_secured(ctx, expected, after, committer, action, message)?
 }
 
+// That an id names a whole commit.
+fn check_commit(ctx: worktree.Context, id: oid.Oid) -> () ! CommitErrors {
+    let stored = object.read_object(ctx.repo, id, 1000000000)?
+    if stored.kind != "commit" { return invalid_header }
+    let _ = object.parse_commit(stored.data, "sha1")?
+}
+
 /// publish_ref for a commit the caller has made durable already: one it wrote
 /// in this command (object.write_object secures what it returns), or one read
 /// from a record den published only once it was durable. Nothing here syncs
@@ -181,10 +188,9 @@ pub fn publish_secured(
     }
     if expected.commits.len > 1 || after.algorithm != "sha1" { return invalid_oid }
     let new_hex = oid.hex(after)?
-    let target = object.read_object(ctx.repo, after, 67108864)?
-    if target.kind != "commit" { return invalid_header }
-    let target_bytes = owned(target.data)
-    let _ = object.parse_commit(target_bytes, "sha1")?
+    var unread = false
+    region target { check_commit(ctx, after) else |_| { unread = true } }
+    if unread { check_commit(ctx, after)? }
     if expected.detached {
         if expected.commits.len != 1 { return invalid_oid }
         let destination = administrative(ctx.repo, "HEAD", false)?

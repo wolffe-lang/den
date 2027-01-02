@@ -31,5 +31,6 @@ tools/build --all
 for tier in native release; do
     python3 -I tools/config-test.py --tier "$tier"
     tools/env python3 -I tools/day-to-day-test.py --tier "$tier" --family config
+    tools/env python3 -I tools/file-size-test.py --tier "$tier"
 done
 echo 'config: native/release parser/writer and exact scoped writes; actual checked units; zero skips'

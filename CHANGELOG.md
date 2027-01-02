@@ -20,6 +20,14 @@
 - A loose object is searched for matches less hard than before. It is up to a sixth
   larger, about the size Git gives it; packs are what they were.
 
+### Configuration, messages and reflogs of any size
+
+- den stopped at a configuration file of 1 MiB, a commit, tag or merge message of
+  16 MiB, and a reflog of 16 MiB or 100,000 records, and `HEAD@{n}` at 10,000
+  (den#241). None of these bounds is left. Commits and tags are read up to the
+  1,000,000,000 bytes of any other object, but by `log` and `show`, which still stop
+  at a commit of 16 MiB.
+
 ### Receiving a large file takes time by its size
 
 - While a pushed pack arrived, den looked after every piece whether it was whole, and
