@@ -11,29 +11,94 @@ pub struct AtomicUpdate { name: str, expected: List[oid.Oid], after: List[oid.Oi
 
 struct AtomicLock { path: str, fd: int }
 
-fn atomic_sorted(values: Map[str, str]) -> List[Packed] ! RefErrors {
-    var names = List[str]()
-    for (name, _) in values.pairs() {
-        (mut names).push(copy name)
-        var i = names.len - 1
-        while i > 0 && names[i] < names[i - 1] {
-            let saved = copy names[i]
-            names[i] = copy names[i - 1]
-            names[i - 1] = saved
-            i -= 1
+// The changes in name order: their names, and each one's position in changes.
+struct Ordered { names: Listing, at: List[int] }
+
+fn in_order(changes: List[AtomicUpdate]) -> Ordered {
+    var given = empty_refs()
+    for change in changes {
+        for b in change.name.bytes() { (mut given.names).push(b) }
+        (mut given.ends).push(given.names.len)
+        for _ in 0..20 { (mut given.ids).push(0 as byte) }
+    }
+    let order = arena_order(given.names, given.ends)
+    var names = empty_refs()
+    for k in order { take_ref(mut names, given, k) }
+    Ordered { names: names, at: order }
+}
+
+// Whether a name the changes give lies above or below another that is there
+// after them: one of refs that no change removes, or another change's.
+fn atomic_conflict(refs: Listing, changes: List[AtomicUpdate], ordered: Ordered) -> bool {
+    let names = ordered.names
+    for change in changes {
+        if change.after.len == 0 { continue }
+        let bytes = change.name.bytes()
+        for i in 5..bytes.len {
+            if bytes[i] != 47 as byte { continue }
+            let above = change.name[0..i]
+            let k = find_ref(names, above)
+            if k >= 0 {
+                if changes[ordered.at[k]].after.len == 1 { return true }
+            } else if find_ref(refs, above) >= 0 {
+                return true
+            }
+        }
+        let below = "{change.name}/"
+        var at = place(names, below)
+        while at < names.ends.len && key_prefixes(names, at, below) {
+            if changes[ordered.at[at]].after.len == 1 { return true }
+            at += 1
+        }
+        // One of refs that a change names is that change's to keep or remove.
+        var k = place(refs, below)
+        at = place(names, below)
+        while k < refs.ends.len && key_prefixes(refs, k, below) {
+            while at < names.ends.len && arena_compare(names, at, refs, k) < 0 { at += 1 }
+            if at == names.ends.len || arena_compare(names, at, refs, k) != 0 { return true }
+            k += 1
         }
     }
-    if names.len > 10000 { return limit }
-    var out = List[Packed]()
-    for name in names {
-        let text = values[name] else { return invalid }
-        (mut out).push(Packed {
-            name: copy name,
-            id: oid.parse("sha1", text)?,
-            peeled: [],
-        })
+    false
+}
+
+// packed-refs with every change's old value over it, or its new one. A change
+// without that value leaves its name out.
+fn write_snapshot(
+    fd: int,
+    packed: Listing,
+    changes: List[AtomicUpdate],
+    ordered: Ordered,
+    after: bool,
+) -> () ! RefErrors {
+    let names = ordered.names
+    var out = List[byte]()
+    (mut out).reserve(piece())
+    put(fd, mut out, packed_header("").bytes())?
+    var i = 0, j = 0
+    while i < packed.ends.len || j < names.ends.len {
+        let cmp = if i == packed.ends.len {
+            1
+        } else if j == names.ends.len {
+            -1
+        } else {
+            arena_compare(packed, i, names, j)
+        }
+        if cmp < 0 {
+            put_record(fd, mut out, packed, i, packed.ids, 20 * i)?
+            i += 1
+            continue
+        }
+        if cmp == 0 { i += 1 }
+        let change = ordered.at[j]
+        if after && changes[change].after.len == 1 {
+            put_record(fd, mut out, names, j, changes[change].after[0].bytes, 0)?
+        } else if !after && changes[change].expected.len == 1 {
+            put_record(fd, mut out, names, j, changes[change].expected[0].bytes, 0)?
+        }
+        j += 1
     }
-    out
+    finish_packed(fd, out)?
 }
 
 /// All-or-none logical updates in a bare repository without reflog policy.
@@ -50,7 +115,7 @@ pub fn transaction_injected(
     changes: List[AtomicUpdate],
     fail: str,
 ) -> bool ! RefErrors {
-    if changes.len == 0 || changes.len > 10000 { return limit }
+    if changes.len == 0 { return invalid }
     if fail != "" &&
         fail != "prepare" &&
         fail != "old-published" &&
@@ -91,21 +156,8 @@ pub fn transaction_injected(
         }
     }
     // Validate the final logical namespace before publishing even an old snapshot.
-    var final_names = List[str]()
-    for reference in list(repo, "refs/")? {
-        if !(selected[reference.name] else false) { (mut final_names).push(copy reference.name) }
-    }
-    for change in changes { if change.after.len == 1 { (mut final_names).push(copy change.name) } }
-    if final_names.len > 10000 { return limit }
-    for i in 0..final_names.len {
-        for j in i + 1..final_names.len {
-            if final_names[i] == final_names[j] ||
-                final_names[i].starts_with("{final_names[j]}/") ||
-                final_names[j].starts_with("{final_names[i]}/") {
-                return invalid
-            }
-        }
-    }
+    let ordered = in_order(changes)
+    if atomic_conflict(listing(repo, "refs/")?, changes, ordered) { return invalid }
     let packed_path = administrative(repo, "packed-refs", false)?
     let lock_path = "{packed_path}.lock"
     let file = fs.create_new_with_mode(lock_path, 0o666)?
@@ -114,19 +166,7 @@ pub fn transaction_injected(
         if packed_fd >= 0 { fs_close(packed_fd) else |_| {} }
         if packed_active { fs.remove(lock_path) else |_| {} }
     }
-    var old_values = Map[str, str](), next_values = Map[str, str]()
-    for reference in packed(repo)? {
-        old_values[reference.name] = oid.hex(reference.id)?
-        if !(selected[reference.name] else false) {
-            next_values[reference.name] = oid.hex(reference.id)?
-        }
-    }
-    for change in changes {
-        if change.expected.len == 1 { old_values[change.name] = oid.hex(change.expected[0])? }
-        if change.after.len == 1 { next_values[change.name] = oid.hex(change.after[0])? }
-    }
-    let old_bytes = packed_bytes(atomic_sorted(old_values)?, "")?
-    let next_bytes = packed_bytes(atomic_sorted(next_values)?, "")?
+    let packed = packed_records(repo, "")?
     let old_path = "{repo.gitdir}/den-atomic-old"
     let old_file = fs.create_new_with_mode(old_path, 0o666)?
     var old_fd = old_file.fd, old_active = true
@@ -134,12 +174,10 @@ pub fn transaction_injected(
         if old_fd >= 0 { fs_close(old_fd) else |_| {} }
         if old_active { fs.remove(old_path) else |_| {} }
     }
-    fs_write_chunk(old_fd, old_bytes)?
-    fsync.descriptor(old_fd, "ordered")?
+    write_snapshot(old_fd, packed, changes, ordered, false)?
     fs_close(old_fd)?
     old_fd = -1
-    fs_write_chunk(packed_fd, next_bytes)?
-    fsync.descriptor(packed_fd, "ordered")?
+    write_snapshot(packed_fd, packed, changes, ordered, true)?
     fs_close(packed_fd)?
     packed_fd = -1
     if fail == "prepare" { return io }

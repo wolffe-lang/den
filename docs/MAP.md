@@ -79,9 +79,8 @@ with its attached branch folded into the arrow; other allowed refs use the
 measured reverse-refname order. Tags peel through the existing object parser.
 The command edge adds decoration and the measured default terminal palette;
 `pretty.render` keeps its existing pure signature. Custom filters/palettes and
-the inherited history limits remain outside this surface. Ref enumeration is
-bounded by the shared 4,096-ref limit, tag depth by 64 and tag-read payload by
-128 MiB; these are operation bounds, not peak-RSS promises.
+the inherited history limits remain outside this surface. Ref enumeration has no
+bound; tag depth is bounded by 64.
 
 `repository.config_update(text, key, value, action)` prepares legacy set/add/
 unset/unset-all/replace-all edits, returning owned text and status 0 or 5.
@@ -1753,10 +1752,19 @@ carries the source file's traits rather than inventing `fully-peeled`.
 `read(repo, full_name)` resolves HEAD or full symbolic/loose/packed refs, with
 loose precedence and a sixteen-link bound. `optional` returns an empty list only
 for absence; malformed and inaccessible refs are not unborn refs. `list(repo,
-prefix)` merges the namespaces and sorts by refname, parsing the packed file
-once. Parsing/writing caps packed data at 16 MiB and 100,000 records; listing
-caps entries and visited loose nodes at 4,096. The independent client exercises
-1,002 heads and an explicit over-limit input.
+prefix)` merges the namespaces in refname order, reading the packed file once.
+Neither the number of refs nor the size of packed-refs is bounded.
+
+`src/refs/lookup.lu` finds one name. A packed-refs whose header says `sorted` is
+searched by halves through a 4 KiB window, so a lookup reads a few windows at any
+size; it checks the records it passes and no others, as Git does. Any other file
+is read whole and put in order first. `src/refs/stream.lu` enumerates and
+`src/refs/rewrite.lu` writes the file again without a name; both check every
+record, as `fsck` does, and refuse a damaged file. A transaction compares its own
+names with the rest, and writes packed-refs in pieces.
+A deletion asks first whether packed-refs has the name, and then writes the new file
+while it reads the old one, a window at a time. Only a file out of order, or with
+capitals in its ids, is held whole.
 
 `update(repo, name, expected, after, identity, message, force_log)` is a direct
 ref CAS: empty `expected` requires absence, empty `after` deletes. The caller

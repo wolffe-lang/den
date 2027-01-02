@@ -1,59 +1,34 @@
-use std.fs
 use oid
 use repository
-
-/// Read packed records without opening the object store. Missing is empty;
-/// corruption, denied access and size limits are never treated as absence.
-pub fn packed(repo: repository.Repo) -> List[Packed] ! RefErrors {
-    let data = repository.read_bytes("{repo.gitdir}/packed-refs", 16777216) else |e| match e {
-        not_found => { return List[Packed]() },
-        denied => { return denied },
-        io => { return io },
-        invalid => { return invalid },
-        exists => { return exists },
-        unsupported => { return unsupported },
-        limit => { return limit },
-        Unsupported(reason) => {
-            // A literal: the error can leave the region its read ran in.
-            if reason.starts_with("limit: ") {
-                return Unsupported("limit: packed-refs larger than 16777216 bytes")
-            }
-            return Unsupported(reason)
-        },
-    }
-    parse_packed(data)?
-}
 
 /// Resolve a full ref or HEAD. Loose data shadows packed data, including a
 /// malformed loose ref. Symbolic chains are bounded; unborn targets are missing.
 pub fn read(repo: repository.Repo, name: str) -> oid.Oid ! RefErrors {
-    read_chain(repo, name, empty_refs(), List[int](), false)?
+    read_chain(repo, name, empty_refs(), "")?
 }
 
-// read's chain. When recorded, a name with no loose file is looked up in
-// records (fsck's packed records, already read and checked, in the given
-// order) instead of reading packed-refs again; otherwise exactly as before.
+// read's chain. A name under `within` that has no loose file is looked up in
+// records, packed-refs' own under it, already read and in name order; any other
+// in the file.
 fn read_chain(
     repo: repository.Repo,
     name: str,
-    records: FsckRefs,
-    order: List[int],
-    recorded: bool,
+    records: Listing,
+    within: str,
 ) -> oid.Oid ! RefErrors {
     var current = name
     for _ in 0..16 {
         if current != "HEAD" && !valid(current) { return invalid_oid }
         let data = repository.read_bytes("{repo.gitdir}/{current}", 4096) else |e| match e {
             not_found => {
-                if recorded {
-                    let k = find_ref(records, order, current)
+                if within != "" && current.starts_with(within) {
+                    let k = find_ref(records, current)
                     if k < 0 { return not_found }
                     return oid.from_bytes("sha1", records.ids[20 * k..20 * k + 20])?
                 }
-                for record in packed(repo)? {
-                    if record.name == current { return copy record.id }
-                }
-                return not_found
+                let id = packed_id(repo, current)?
+                if id.len == 0 { return not_found }
+                return oid.from_bytes("sha1", id)?
             },
             denied => { return denied },
             io => { return io },
@@ -91,57 +66,32 @@ pub fn optional(repo: repository.Repo, name: str) -> List[oid.Oid] ! RefErrors {
     [id]
 }
 
-/// Enumerate a namespace with loose override and unsigned UTF-8 byte ordering.
-/// Filesystem paths remain UTF-8-limited; no opaque filename is silently dropped.
+/// Every ref under a directory of refs/ (prefix, with its slash), loose over
+/// packed, in unsigned byte order of name. A name that is not UTF-8 is refused,
+/// never dropped. A symbolic ref whose target is missing is left out.
 pub fn list(repo: repository.Repo, prefix: str) -> List[Packed] ! RefErrors {
+    list_from(repo, prefix, false)?
+}
+
+/// list, but a symbolic ref whose target is missing is not_found: for a caller
+/// that moves or removes every ref it is given.
+pub fn list_whole(repo: repository.Repo, prefix: str) -> List[Packed] ! RefErrors {
+    list_from(repo, prefix, true)?
+}
+
+fn list_from(repo: repository.Repo, prefix: str, whole: bool) -> List[Packed] ! RefErrors {
     if !valid("{prefix}placeholder") || !prefix.ends_with("/") { return invalid }
-    var names = Map[str, oid.Oid]()
-    for record in packed(repo)? {
-        if record.name.starts_with(prefix) { names[record.name] = copy record.id }
-    }
-    if names.len > 4096 { return Unsupported("limit: more than 4096 refs in one namespace") }
-    var pending = [prefix[0..prefix.len - 1]]
-    var visited = 0
-    while pending.len > 0 {
-        let dir = (mut pending).pop() else |_| { return invalid }
-        let entries = fs.entries("{repo.gitdir}/{dir}") else |e| match e {
-            not_found => { continue },
-            denied => { return denied },
-            io => { return io },
-        }
-        for entry in entries {
-            let leaf = str_from_utf8(entry.name) else |_| {
-                return Unsupported("non-UTF-8 ref name")
-            }
-            let name = "{dir}/{leaf}"
-            visited += 1
-            if visited > 4096 {
-                return Unsupported("limit: more than 4096 entries in one ref namespace")
-            }
-            if leaf.ends_with(".lock") { continue }
-            if entry.kind == 1 {
-                (mut pending).push(name)
-            } else if entry.kind == 0 {
-                if !valid(name) { return invalid_oid }
-                names[name] = read(repo, name)?
-                if names.len > 4096 {
-                    return Unsupported("limit: more than 4096 refs in one namespace")
-                }
-            } else {
-                return Unsupported("ref filesystem kind {name}")
-            }
-        }
-    }
+    let found = gathered(repo, prefix, whole)?
     var out = List[Packed]()
-    for (name, id) in names.pairs() {
-        let record = Packed { name: name, id: copy id, peeled: List[oid.Oid]() }
-        (mut out).push(copy record)
-        var n = out.len - 1
-        while n > 0 && out[n - 1].name > name {
-            out[n] = copy out[n - 1]
-            n -= 1
-        }
-        out[n] = record
+    (mut out).reserve(found.ends.len)
+    var start = 0
+    for k in 0..found.ends.len {
+        (mut out).push(Packed {
+            name: str_from_utf8(found.names[start..found.ends[k]]) else |_| { return invalid },
+            id: oid.from_bytes("sha1", found.ids[20 * k..20 * k + 20])?,
+            peeled: List[oid.Oid](),
+        })
+        start = found.ends[k]
     }
     out
 }

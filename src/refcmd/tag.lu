@@ -1,3 +1,4 @@
+use std.fs
 use commit
 use commit_format
 use object
@@ -69,14 +70,25 @@ fn tag(args: List[str]) -> int ! commit.CommitErrors {
                 return Unsupported("tag list patterns")
             }
         }
-        for item in refs.list(ctx.repo, "refs/tags/")? {
-            let name = item.name[10..]
+        let tags = refs.listing(ctx.repo, "refs/tags/")?
+        var out = List[byte](), stdout = fs.stdout()
+        (mut out).reserve(65536)
+        for k in 0..tags.ends.len {
             var selected = names.len == 0
-            for pattern in names {
-                if name == pattern { selected = true }
+            if !selected {
+                let name = str_from_utf8(refs.listed(tags, k, 10))?
+                for pattern in names { if name == pattern { selected = true } }
             }
-            if selected { print(name) }
+            if !selected { continue }
+            let from = if k == 0 then 10 else tags.ends[k - 1] + 10
+            for x in from..tags.ends[k] { (mut out).push(tags.names[x]) }
+            (mut out).push(10 as byte)
+            if out.len >= 65536 {
+                fs.write_chunk(mut stdout, out)?
+                (mut out).reset()
+            }
         }
+        fs.write_chunk(mut stdout, out)?
         return 0
     }
     if deleting {

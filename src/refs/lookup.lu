@@ -1,0 +1,203 @@
+// Names looked up in packed-refs without reading it whole. A file whose header
+// says `sorted` is searched by halves over a few small windows, as Git does, so
+// a lookup costs the same few reads whatever the file's size, and no size is
+// refused. Any other file is read once and put in order. A record the search
+// passes is checked; the rest of a sorted file is fsck's and a listing's to check.
+use repository
+
+fn lookup_span() -> int { 4096 }
+
+// packed-refs open for lookups. A missing file is an empty one (fd -1). `first`
+// is where the records begin. An unsorted file has all its records in `records`,
+// in name order, and is not read again.
+struct PackedView {
+    fd: int,
+    size: int,
+    sorted: bool,
+    first: int,
+    block: List[byte],
+    at: int,
+    records: Listing,
+}
+
+// Where a name is or would be: the first record not less than it, whether that
+// record is the name itself, and whether it lies under the name's directory.
+struct Seek { found: bool, below: bool, id: List[byte] }
+
+fn open_view(repo: repository.Repo) -> PackedView ! RefErrors {
+    var view = PackedView {
+        fd: -1,
+        size: 0,
+        sorted: true,
+        first: 0,
+        block: List[byte](),
+        at: 0,
+        records: empty_refs(),
+    }
+    view.fd = fs_open("{repo.gitdir}/packed-refs") else |e| match e {
+        not_found => { return view },
+        denied => { return denied },
+        io => { return io },
+    }
+    prepare_view(repo, mut view) else |e| {
+        fs_close(view.fd) else |_| {}
+        view.fd = -1
+        match e {
+            invalid => { return invalid },
+            invalid_oid => { return invalid_oid },
+            unsupported_format => { return unsupported_format },
+            limit => { return limit },
+            not_found => { return not_found },
+            denied => { return denied },
+            io => { return io },
+            exists => { return exists },
+            unsupported => { return unsupported },
+            cross_device => { return cross_device },
+            Unsupported(reason) => { return Unsupported(reason) },
+        }
+    }
+    view
+}
+
+fn close_view(view: PackedView) {
+    if view.fd >= 0 { fs_close(view.fd) else |_| {} }
+}
+
+fn prepare_view(repo: repository.Repo, mut view: PackedView) -> () ! RefErrors {
+    let info = fs_fstat_record(view.fd) else |_| { return io }
+    view.size = info[1]
+    if view.size == 0 { return }
+    if view_byte(mut view, view.size - 1)? != 10 { return invalid_oid }
+    view.sorted = false
+    while view.first < view.size && view_byte(mut view, view.first)? == 35 {
+        let end = line_end(mut view, view.first)?
+        let line = str_from_utf8(view_bytes(mut view, view.first, end)?) else |_| {
+            return Unsupported("non-UTF-8 ref name")
+        }
+        if line.starts_with("# pack-refs with:") {
+            for word in line[17..].words() { if word == "sorted" { view.sorted = true } }
+        }
+        view.first = end + 1
+    }
+    if view.sorted { return }
+    view.records = packed_records(repo, "")?
+}
+
+// Byte `pos` of the file, from the window it lies in.
+fn view_byte(mut view: PackedView, pos: int) -> int ! RefErrors {
+    if pos < view.at || pos >= view.at + view.block.len {
+        let start = pos / lookup_span() * lookup_span()
+        let want = if view.size - start < lookup_span() then view.size - start else lookup_span()
+        view.block = fs_read_at(view.fd, start, want) else |_| { return io }
+        view.at = start
+        if pos >= start + view.block.len { return io }
+    }
+    view.block[pos - view.at] as int
+}
+
+fn view_bytes(mut view: PackedView, start: int, end: int) -> List[byte] ! RefErrors {
+    var out = List[byte]()
+    (mut out).reserve(end - start)
+    for pos in start..end { (mut out).push(view_byte(mut view, pos)? as byte) }
+    out
+}
+
+fn line_end(mut view: PackedView, start: int) -> int ! RefErrors {
+    var pos = start
+    while view_byte(mut view, pos)? != 10 {
+        pos += 1
+        if pos >= view.size { return invalid_oid }
+    }
+    pos
+}
+
+// The start of the record whose line, or whose peeled line, holds byte `pos`.
+fn record_start(mut view: PackedView, pos: int, low: int) -> int ! RefErrors {
+    var at = pos
+    loop {
+        while at > low && view_byte(mut view, at - 1)? != 10 { at -= 1 }
+        if at == low || view_byte(mut view, at)? != 94 { return at }
+        at -= 1
+    }
+    at
+}
+
+fn seek_name(mut view: PackedView, name: str) -> Seek ! RefErrors {
+    if view.fd < 0 || view.size == 0 {
+        return Seek { found: false, below: false, id: List[byte]() }
+    }
+    if !view.sorted { return seek_ordered(view, name) }
+    let key = name.bytes()
+    var low = view.first, high = view.size, below = false
+    while low < high {
+        let start = record_start(mut view, (low + high) / 2, low)?
+        let end = line_end(mut view, start)?
+        // Forty digits, a space and a name of at least one byte.
+        if end - start < 42 || view_byte(mut view, start + 40)? != 32 { return invalid_oid }
+        var i = 0, order = 0
+        let count = end - start - 41
+        while i < count && i < key.len && order == 0 {
+            order = view_byte(mut view, start + 41 + i)? - key[i] as int
+            i += 1
+        }
+        let within = order == 0 && count > key.len
+        if order == 0 { order = count - key.len }
+        if order == 0 {
+            return Seek { found: true, below: false, id: record_id(mut view, start)? }
+        }
+        if order < 0 {
+            low = end + 1
+            while low < high && view_byte(mut view, low)? == 94 {
+                low = line_end(mut view, low)? + 1
+            }
+        } else {
+            high = start
+            below = within
+        }
+    }
+    Seek { found: false, below: below, id: List[byte]() }
+}
+
+fn record_id(mut view: PackedView, start: int) -> List[byte] ! RefErrors {
+    var id = List[byte]()
+    for k in 0..20 {
+        let hi = hex_digit(view_byte(mut view, start + 2 * k)?)
+        let lo = hex_digit(view_byte(mut view, start + 2 * k + 1)?)
+        if hi < 0 || lo < 0 { return invalid_oid }
+        (mut id).push((hi * 16 + lo) as byte)
+    }
+    id
+}
+
+fn seek_ordered(view: PackedView, name: str) -> Seek {
+    let k = place(view.records, name)
+    var seek = Seek { found: false, below: false, id: List[byte]() }
+    if k == view.records.ends.len { return seek }
+    if key_compare(view.records, k, name) == 0 {
+        seek.found = true
+        for x in 20 * k..20 * k + 20 { (mut seek.id).push(view.records.ids[x]) }
+    } else {
+        seek.below = key_prefixes(view.records, k, name)
+    }
+    seek
+}
+
+// The id packed-refs gives a name, empty when it has none.
+fn packed_id(repo: repository.Repo, name: str) -> List[byte] ! RefErrors {
+    var view = open_view(repo)?
+    defer close_view(view)
+    seek_name(mut view, name)?.id
+}
+
+// Whether a packed name is a directory of `name`, or lies in the directory
+// `name` would be: two names no repository can hold at once.
+fn packed_conflict(repo: repository.Repo, name: str) -> bool ! RefErrors {
+    var view = open_view(repo)?
+    defer close_view(view)
+    if view.fd < 0 { return false }
+    let bytes = name.bytes()
+    for i in 0..bytes.len {
+        if bytes[i] == 47 as byte && seek_name(mut view, name[0..i])?.found { return true }
+    }
+    seek_name(mut view, "{name}/")?.below
+}

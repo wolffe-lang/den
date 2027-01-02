@@ -20,6 +20,23 @@
 - A loose object is searched for matches less hard than before. It is up to a sixth
   larger, about the size Git gives it; packs are what they were.
 
+### Any number of refs
+
+- den stopped at 4,096 refs in a listing, at 100,000 records or 16 MiB of
+  packed-refs, and at 10,000 refs in an atomic push (den#241). `tag`, `branch`,
+  `log --decorate`, `clone`, `fetch`, `repack`, the serving side and every lookup of
+  a packed name were stopped by them. None of these bounds is left.
+- One name is now found in a sorted packed-refs by reading a few windows of it, not
+  the whole file. Damage elsewhere in the file is then not noticed, as in Git;
+  listing refs, deleting one and `den fsck` still refuse the file.
+- Deleting a packed ref holds a few windows of packed-refs, not the file. Deleting a
+  ref that is only loose leaves packed-refs unread but for the lookup, as Git does.
+- `log --decorate` on a commit with 5,000 tags no longer takes 434 MiB.
+- `fetch`, `pull`, `clone`, `branch -a`, `branch -r` and `log --decorate` no longer
+  stop with `not_found` when `refs/remotes/origin/HEAD` points at a branch that is
+  gone. They leave that ref out, as Git does. `remote rename`, `remote remove` and
+  `fsck` still refuse it.
+
 ### serving a few new commits no longer walks the whole history
 
 - For every fetch, den listed all that the client has, back to its first commit,
