@@ -20,6 +20,16 @@
 - A loose object is searched for matches less hard than before. It is up to a sixth
   larger, about the size Git gives it; packs are what they were.
 
+### Ignore files of any size, and many paths at little cost
+
+- den refused an ignore file larger than 16 MiB, and as much of paths on the standard
+  input of `check-ignore`. It now leaves out a `.gitignore` of 104,857,600 bytes or
+  more with a warning, and refuses `info/exclude` or `core.excludesFile` of that
+  size, as Git does. Paths have no bound.
+- `check-ignore` and `add` read every ignore file again for each path, and `status`
+  copied all rules for each. They are read once in a command and copied for none.
+- `check-ignore -q --stdin` takes more than one path.
+
 ### serving a few new commits no longer walks the whole history
 
 - For every fetch, den listed all that the client has, back to its first commit,

@@ -6,14 +6,14 @@ use index
 /// tracked when any indexed pathname is beneath its slash-delimited prefix.
 /// This is not a wildcard/pathspec match (even for *, ? and [ bytes).
 pub fn tracked_for_ignore(value: index.Index, path: List[byte]) -> bool {
-    for entry in value.entries { if under(entry.path, path) { return true } }
-    false
+    tracked_under(value.entries, path)
 }
 
 fn query_ignore_index(
     ctx: Context,
     value: index.Index,
     operand: str,
+    mut ignores: ignore.Cache,
     mut warnings: List[str],
 ) -> ignore.Match ! WorkErrors {
     let path = normalize_literal(ctx, operand)?
@@ -34,14 +34,7 @@ fn query_ignore_index(
         }
         directory = info.len != 0 && info[0] == 1
     }
-    ignore.query_tracked_with_warnings(
-        ctx.repo,
-        ctx.root,
-        text(path)?,
-        directory,
-        false,
-        mut warnings,
-    )?
+    ignore.query_cached(ctx.repo, ctx.root, mut ignores, text(path)?, directory, mut warnings)?
 }
 
 /// Canonicalize one literal operand relative to cwd, bypass tracked paths unless
@@ -64,50 +57,97 @@ pub fn query_ignore_with_warnings(
     mut warnings: List[str],
 ) -> ignore.Match ! WorkErrors {
     let value = if no_index then index.empty(2)? else read_index(ctx)?
-    query_ignore_index(ctx, value, operand, mut warnings)?
+    var ignores = ignore.cache()
+    query_ignore_index(ctx, value, operand, mut ignores, mut warnings)?
 }
 
-fn ignore_stdin(nul: bool) -> List[str] ! WorkErrors {
+// What a command answers paths with: one reading of the index and of each
+// ignore file, and how an answer is written.
+struct Asked {
+    value: index.Index,
+    ignores: ignore.Cache,
+    warnings: List[str],
+    verbose: bool,
+    quiet: bool,
+    non_matching: bool,
+    nul: bool,
+    quote_non_ascii: bool,
+    any: bool,
+    out: List[byte],
+}
+
+fn answer(ctx: Context, mut asked: Asked, operand: str) -> () ! WorkErrors {
+    let result = query_ignore_index(
+        ctx,
+        asked.value,
+        operand,
+        mut asked.ignores,
+        mut asked.warnings,
+    )?
+    if asked.verbose && result.matched || !asked.verbose && result.ignored { asked.any = true }
+    if asked.quiet { return }
+    bytes_add(
+        mut asked.out,
+        ignore.format(
+            result,
+            operand.bytes(),
+            asked.verbose,
+            asked.nul,
+            asked.non_matching,
+            asked.quote_non_ascii,
+        )?,
+    )
+}
+
+fn answers_out(mut asked: Asked) -> () ! WorkErrors {
+    if asked.out.len == 0 { return }
+    var output = fs.stdout()
+    fs.write_chunk(mut output, asked.out)?
+    (mut asked.out).truncate(0)
+}
+
+fn answer_word(ctx: Context, mut asked: Asked, raw: List[byte]) -> () ! WorkErrors {
+    let word = str_from_utf8(raw) else |_| {
+        return Unsupported("non-UTF-8 check-ignore stdin path")
+    }
+    if !asked.nul && word.starts_with("\"") {
+        return Unsupported("check-ignore C-quoted stdin path")
+    }
+    answer(ctx, mut asked, word)?
+}
+
+// Answer the paths on standard input as they arrive, and keep none of them.
+fn answer_stdin(ctx: Context, mut asked: Asked) -> () ! WorkErrors {
     let fd = fs.stdin().fd
-    var data = List[byte](), exceeded = false
-    loop {
+    let delimiter = if asked.nul then 0 as byte else 10 as byte
+    var word = List[byte](), ended = false, failed = false
+    while !ended && !failed {
         region chunk {
             let bytes = fs_read_chunk(fd, 65536) else |e| match e {
-                eof => { break },
+                eof => {
+                    ended = true
+                    List[byte]()
+                },
                 io => { return io },
             }
-            if bytes.len > 16777216 - data.len {
-                exceeded = true
-                break
+            for b in bytes {
+                if b != delimiter {
+                    (mut word).push(b)
+                    continue
+                }
+                region one { answer_word(ctx, mut asked, word) else |_| { failed = true } }
+                if failed { break }
+                (mut word).truncate(0)
             }
-            for b in bytes { (mut data).push(b) }
         }
+        answers_out(mut asked)?
     }
-    if exceeded { return Fatal("limit: more than 16777216 bytes of paths on standard input") }
-    var words = List[str]()
-    let delimiter = if nul then 0 as byte else 10 as byte
-    var start = 0
-    for pos in 0..=data.len {
-        if pos == data.len || data[pos] == delimiter {
-            // A final delimiter does not produce another empty operand.
-            if pos == data.len && start == pos { break }
-            let word = str_from_utf8(data[start..pos]) else |_| {
-                return Unsupported("non-UTF-8 check-ignore stdin path")
-            }
-            if !nul && word.starts_with("\"") {
-                return Unsupported("check-ignore C-quoted stdin path")
-            }
-            (mut words).push(word)
-            start = pos + 1
-        }
-    }
-    words
+    // A path that failed is asked again where its error's words can leave; a
+    // last one may come without its end.
+    if failed || word.len > 0 { answer_word(ctx, mut asked, word)? }
 }
 
 fn check_ignore_command(ctx: Context, args: List[str]) -> int ! WorkErrors {
-    var warnings = List[str]()
-    // Also flush before the outer fatal handler if a later operand fails.
-    defer { for message in warnings { eprint(message) } }
     var verbose = false, quiet = false, non_matching = false, nul = false
     var no_index = false, stdin = false, literal = false
     var operands = List[str]()
@@ -136,29 +176,28 @@ fn check_ignore_command(ctx: Context, args: List[str]) -> int ! WorkErrors {
     if nul && !stdin { return Fatal("-z only makes sense with --stdin") }
     if stdin {
         if operands.len > 0 { return Fatal("cannot specify pathnames with --stdin") }
-        operands = ignore_stdin(nul)?
     } else if operands.len == 0 {
         return Fatal("no path specified")
     }
-    if quiet && operands.len != 1 { return Fatal("--quiet is only valid with a single pathname") }
-    let value = if no_index then index.empty(2)? else read_index(ctx)?
-    let quote_non_ascii = config_bool(ctx, "core.quotepath", true)?
-    var any = false
-    var out = List[byte]()
-    for operand in operands {
-        let result = query_ignore_index(ctx, value, operand, mut warnings)?
-        if verbose && result.matched || !verbose && result.ignored { any = true }
-        if !quiet {
-            let original = owned_bytes(operand.bytes())
-            bytes_add(
-                mut out,
-                ignore.format(result, original, verbose, nul, non_matching, quote_non_ascii)?,
-            )
-        }
+    if quiet && !stdin && operands.len != 1 {
+        return Fatal("--quiet is only valid with a single pathname")
     }
-    if !quiet && out.len > 0 {
-        var output = fs.stdout()
-        fs.write_chunk(mut output, out)?
+    var asked = Asked {
+        value: if no_index then index.empty(2)? else read_index(ctx)?,
+        ignores: ignore.cache(),
+        warnings: List[str](),
+        verbose: verbose,
+        quiet: quiet,
+        non_matching: non_matching,
+        nul: nul,
+        quote_non_ascii: config_bool(ctx, "core.quotepath", true)?,
+        any: false,
+        out: List[byte](),
     }
-    if any then 0 else 1
+    // Also flush before the outer fatal handler if a later operand fails.
+    defer { for message in asked.warnings { eprint(message) } }
+    if stdin { answer_stdin(ctx, mut asked)? }
+    for operand in operands { answer(ctx, mut asked, operand)? }
+    answers_out(mut asked)?
+    if asked.any then 0 else 1
 }
