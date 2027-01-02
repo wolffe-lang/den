@@ -20,6 +20,14 @@
 - A loose object is searched for matches less hard than before. It is up to a sixth
   larger, about the size Git gives it; packs are what they were.
 
+### a clone of a local path copies any number of files
+
+- den refused to clone a local path whose object store held more than 100,000
+  files, after it had copied as many. It now copies them all, and holds no name
+  longer than its file is copied.
+- A tag on a file larger than 16 MiB stopped such a clone. The type of a ref's
+  object is now read from its first bytes.
+
 ### serving a few new commits no longer walks the whole history
 
 - For every fetch, den listed all that the client has, back to its first commit,

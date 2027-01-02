@@ -4,12 +4,77 @@ use fsync
 use object
 use observe
 use oid
+use pack
 use refs
 use repository
 use revision
 use wire
 
 struct LocalDirectory { source: str, destination: str }
+
+error CopyErrors = {denied, exists, invalid, io, limit, not_found, unsupported, Alternate, Special}
+
+/// Copy one file of the source, 64 KiB at a time.
+fn copy_object(
+    from: str,
+    to: str,
+    mode: int,
+    count: int,
+    mut copied: int,
+    mut observer: observe.Observer,
+) -> () ! CopyErrors {
+    var input = fs.File { fd: fs_open_mode(from, 21)? }
+    defer fs.close(take input) else |_| {}
+    var output = fs.create_new_with_mode(to, mode)?
+    defer fs.close(take output) else |_| {}
+    loop {
+        region chunk {
+            let data = fs.read_chunk(mut input, 65536) else |error| match error {
+                eof => { break },
+                io => { return io },
+            }
+            // Each 64 KiB chunk is its own region and a failed write refuses.
+            fs.write_chunk(mut output, data)?
+            copied += data.len
+            observe.event(mut observer, observe.copying(), count - 1, -1, copied)
+        }
+    }
+    // A pack is synced in every mode but none; any other file only in
+    // the ordered mode (fsync.lu).
+    fsync.file(mut output, if to.contains("/objects/pack/") then "pack" else "ordered")?
+    observe.event(mut observer, observe.copying(), count, -1, copied)
+}
+
+/// Copy the files of one directory, and add the directories in it to pending.
+/// A name is held no longer than its file is copied.
+fn copy_directory(
+    directory: LocalDirectory,
+    mut pending: List[LocalDirectory],
+    mut count: int,
+    mut copied: int,
+    mut observer: observe.Observer,
+) -> () ! CopyErrors {
+    region listing {
+        for entry in fs.entries(directory.source)? {
+            region file {
+                let name = str_from_utf8(entry.name) else |_| { return invalid }
+                let from = "{directory.source}/{name}", to = "{directory.destination}/{name}"
+                let info = fs_lstat(from)?
+                if info[0] == 1 {
+                    fs.create_dir_all(to)?
+                    let below = LocalDirectory { source: from, destination: to }
+                    (mut pending).push(copy below)
+                } else if info[0] == 0 {
+                    if name == "alternates" || name == "http-alternates" { return Alternate }
+                    count += 1
+                    copy_object(from, to, info[4], count, mut copied, mut observer)?
+                } else {
+                    return Special
+                }
+            }
+        }
+    }
+}
 
 fn local_objects(
     source: str,
@@ -26,47 +91,29 @@ fn local_objects(
     observe.event(mut observer, observe.copying(), 0, -1, 0)
     while pending.len > 0 {
         let directory = (mut pending).pop() else |_| { return invalid }
-        for entry in fs.entries(directory.source)? {
-            let name = str_from_utf8(entry.name) else |_| { return invalid }
-            let from = "{directory.source}/{name}", to = "{directory.destination}/{name}"
-            let info = fs_lstat(from)?
-            if info[0] == 1 {
-                fs.create_dir_all(to)?
-                (mut pending).push(LocalDirectory { source: from, destination: to })
-            } else if info[0] == 0 {
-                if name == "alternates" || name == "http-alternates" {
-                    return Unsupported("local clone alternate object store")
-                }
-                if count >= 100000 {
-                    return Unsupported("limit: more than 100000 files in the source's object store")
-                }
-                count += 1
-                var input = fs.File { fd: fs_open_mode(from, 21)? }
-                defer fs.close(take input) else |_| {}
-                var output = fs.create_new_with_mode(to, info[4])?
-                defer fs.close(take output) else |_| {}
-                loop {
-                    region chunk {
-                        let data = fs.read_chunk(mut input, 65536) else |error| match error {
-                            eof => { break },
-                            io => { return io },
-                        }
-                        // No aggregate cap; each 64 KiB chunk is
-                        // its own region and a failed write refuses.
-                        fs.write_chunk(mut output, data)?
-                        copied += data.len
-                        observe.event(mut observer, observe.copying(), count - 1, -1, copied)
-                    }
-                }
-                // A pack is synced in every mode but none; any other file only in
-                // the ordered mode (fsync.lu).
-                fsync.file(mut output, if to.contains("/objects/pack/") then "pack" else "ordered")?
-                observe.event(mut observer, observe.copying(), count, -1, copied)
-            } else {
-                return Unsupported("local clone object symlink or special file")
+        copy_directory(directory, mut pending, mut count, mut copied, mut observer) else |error| {
+            match error {
+                Alternate => { return Unsupported("local clone alternate object store") },
+                Special => { return Unsupported("local clone object symlink or special file") },
+                denied => { return denied },
+                exists => { return exists },
+                invalid => { return invalid },
+                io => { return io },
+                limit => { return limit },
+                not_found => { return not_found },
+                unsupported => { return unsupported },
             }
         }
     }
+}
+
+/// The type of a ref's object from its first bytes, so that a large file under
+/// a tag is not read to learn that it is no tag.
+fn ref_kind(mut reader: object.Reader, id: oid.Oid) -> str ! object.StoreErrors {
+    var size = 0
+    let kind = object.named_kind(mut reader, id, mut size)
+    if kind != "" { return kind }
+    object.read_with(mut reader, id, pack.object_limit())?.kind
 }
 
 fn clone_local_objects(
@@ -104,13 +151,15 @@ fn clone_local_objects(
         },
     ]
     var verified = 0
+    var reader = object.reader_open(source)?
+    defer object.release(mut reader)
+    object.hold_packs(mut reader)
     observe.event(mut observer, observe.verifying(), 0, -1, 0)
     for record in refs.list(source, "refs/")? {
         if !record.name.starts_with("refs/heads/") && !record.name.starts_with("refs/tags/") {
             continue
         }
-        let body = object.read_object(source, record.id, 16777216)?
-        let peeled = if body.kind == "tag" {
+        let peeled = if ref_kind(mut reader, record.id)? == "tag" {
             let target_id = revision.peel(source, record.id, "peel") else |error| {
                 return Unsupported("local clone tag: {error}")
             }
