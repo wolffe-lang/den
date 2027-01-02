@@ -50,6 +50,8 @@ for tier in native release; do
     python3 -I tools/codec-resume-test.py --binary "target/$tier/zpipe"
     # Differential against start-commit decoder (corpus, Python zlib matrix, 300k mutants) and work bound.
     python3 -I tools/codec-inflate-diff-test.py --tier "$tier" --wolf "$WOLF"
+    # Codes of width 15, bad code sets, copies at the window, the last bit.
+    python3 -I tools/codec-edges-test.py --binary "target/$tier/zpipe"
 done
 # The checked program tests all block forms and malformed classes without fs.
 # Large file/100-MB tests are separate native measurements, not checked claims.

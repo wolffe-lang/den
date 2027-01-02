@@ -60,24 +60,27 @@ pub fn receive_abort(mut r: Receiver) {
 // Per-entry tables in pack order. kinds holds the entry type (1-4 whole, 6
 // OFS, 7 REF); types the resolved object type; bases the base slot (OFS from
 // the scan, REF once its base is named); refs the REF base names, 20 bytes a
-// slot; names the object names, 20 bytes a slot once resolved.
+// slot up to the last REF delta; names the object names, 20 bytes a slot once
+// resolved. A pack has a slot for every object, so small numbers are bytes:
+// types, header lengths (32 at most) and depths (refused past 64).
 struct Table {
     offsets: List[int],
     ends: List[int],
-    headers: List[int],
+    headers: List[byte],
     crcs: List[int],
-    kinds: List[int],
+    kinds: List[byte],
     sizes: List[int],
     targets: List[int],
     bases: List[int],
-    depths: List[int],
-    types: List[int],
+    depths: List[byte],
+    types: List[byte],
     done: List[bool],
     refs: List[byte],
     names: List[byte],
     child_start: List[int],
     child_list: List[int],
     ref_order: List[int],
+    graph: ReceivedGraph,
 }
 
 /// An indexed received pack: its temporary, its trailer checksum, the idx
@@ -91,26 +94,29 @@ pub struct Indexed {
     reverse: List[byte],
     table: Table,
     order: List[int],
+    stamp: List[int],
+    synced: bool,
 }
 
 fn empty_table() -> Table {
     Table {
         offsets: List[int](),
         ends: List[int](),
-        headers: List[int](),
+        headers: List[byte](),
         crcs: List[int](),
-        kinds: List[int](),
+        kinds: List[byte](),
         sizes: List[int](),
         targets: List[int](),
         bases: List[int](),
-        depths: List[int](),
-        types: List[int](),
+        depths: List[byte](),
+        types: List[byte](),
         done: List[bool](),
         refs: List[byte](),
         names: List[byte](),
         child_start: List[int](),
         child_list: List[int](),
         ref_order: List[int](),
+        graph: no_graph(),
     }
 }
 
@@ -143,6 +149,9 @@ fn name_body(mut t: Table, slot: int, kind: int, data: List[byte]) {
     hash.update1(mut digest, data)
     let sum = hash.final1(take digest)
     for i in 0..20 { t.names[slot * 20 + i] = sum[i] }
+    if t.graph.enabled && kind != 3 {
+        capture_links(mut t.graph, slot, kind_name(kind), data)
+    }
 }
 
 // Compare the 20-byte name at slot in names with key[0..20].
@@ -165,9 +174,7 @@ fn slot_hex(t: Table, slot: int) -> str ! PackErrors {
 // Pass 1: every entry's extent, CRC-32, type and size; whole objects named;
 // deltas' bases and declared target sizes recorded. The trailer is checked
 // against the SHA-1 of every byte before it.
-fn scan(path: str, mut t: Table, mut observer: observe.Observer) -> List[byte] ! PackErrors {
-    let fd = open_pack(path)?
-    defer fs_close(fd) else |_| {}
+fn scan(fd: int, mut t: Table, mut observer: observe.Observer) -> List[byte] ! PackErrors {
     let size = file_size(fd)?
     if size < 32 { return Unsupported("pack truncated") }
     let head = range_bytes(fd, 0, 12)?
@@ -178,6 +185,27 @@ fn scan(path: str, mut t: Table, mut observer: observe.Observer) -> List[byte] !
     if count > count_limit() {
         return Unsupported("limit: more than 400000 objects in one received pack")
     }
+    // Reserve only the slots for which the file has room even at the
+    // shortest possible entry (one header byte and eight zlib bytes).
+    let possible = (size - 32) / 9
+    let n = if count < possible then count else possible
+    (mut t.offsets).reserve(n)
+    (mut t.ends).reserve(n)
+    (mut t.headers).reserve(n)
+    (mut t.crcs).reserve(n)
+    (mut t.kinds).reserve(n)
+    (mut t.sizes).reserve(n)
+    (mut t.targets).reserve(n)
+    (mut t.bases).reserve(n)
+    (mut t.depths).reserve(n)
+    (mut t.types).reserve(n)
+    (mut t.done).reserve(n)
+    (mut t.names).reserve(20 * n)
+    if t.graph.enabled {
+        (mut t.graph.start).reserve(n)
+        (mut t.graph.end).reserve(n)
+        start_candidates(mut t.graph, n)
+    }
     let table = crc32_table()
     var digest = hash.new1()
     hash.update1(mut digest, head)
@@ -185,22 +213,45 @@ fn scan(path: str, mut t: Table, mut observer: observe.Observer) -> List[byte] !
     var pos: int = 12
     var error_payload = "", failed = false
     observe.event(mut observer, observe.verifying(), 0, count, 0)
-    for slot in 0..count {
+    var slot = 0
+    while slot < count {
         if pos >= end { return Unsupported("pack truncated") }
-        region entry {
-            pos += scan_entry(fd, mut t, mut digest, table, slot, pos, end) else |e| match e {
-                Unsupported(message) => {
-                    error_payload = copy message
-                    failed = true
-                    0
-                },
-                not_found => { return not_found },
-                denied => { return denied },
-                io => { return io },
+        region page {
+            let first = pos
+            let width = receive_window()
+            let bytes = range_bytes(fd, first, if end - first > width then width else end - first)?
+            // Start the next page at the next header, with room for the
+            // longest size and base. The last page may end mid-header.
+            while slot < count && pos < first + bytes.len {
+                if first + bytes.len < end && first + bytes.len - pos < 32 { break }
+                region entry {
+                    pos += scan_entry(
+                        fd,
+                        mut t,
+                        mut digest,
+                        table,
+                        slot,
+                        pos,
+                        end,
+                        bytes,
+                        pos - first,
+                    ) else |e| match e {
+                        Unsupported(message) => {
+                            error_payload = copy message
+                            failed = true
+                            0
+                        },
+                        not_found => { return not_found },
+                        denied => { return denied },
+                        io => { return io },
+                    }
+                }
+                if failed { break }
+                slot += 1
+                observe.event(mut observer, observe.verifying(), slot, count, pos)
             }
         }
         if failed { return Unsupported(error_payload) }
-        observe.event(mut observer, observe.verifying(), slot + 1, count, pos)
     }
     if pos != end { return Unsupported("pack trailing bytes") }
     let trailer = range_bytes(fd, end, 20)?
@@ -220,8 +271,11 @@ fn scan_entry(
     slot: int,
     pos: int,
     end: int,
+    page: List[byte],
+    first: int,
 ) -> int ! PackErrors {
-    let peek = range_bytes(fd, pos, if end - pos < 32 then end - pos else 32)?
+    let after_peek = if page.len - first < 32 then page.len else first + 32
+    let peek = page[first..after_peek]
     let (length, after) = object_header(peek)?
     var b = peek[0] as int, at = after
     let kind = b >> 4 & 7
@@ -242,23 +296,25 @@ fn scan_entry(
         if distance <= 0 || distance > pos - 12 { return Unsupported("pack OFS_DELTA offset") }
         base = offset_slot(t, pos - distance)
         if base < 0 { return Unsupported("pack OFS_DELTA base boundary") }
-        for _ in 0..20 { (mut t.refs).push(0 as byte) }
     } else if kind == 7 {
         if peek.len - at < 20 { return Unsupported("pack REF_DELTA name") }
+        while t.refs.len < 20 * slot { (mut t.refs).push(0 as byte) }
         for i in 0..20 { (mut t.refs).push(peek[at + i]) }
         at += 20
     } else if kind < 1 || kind > 4 {
         return Unsupported("pack object type")
-    } else {
-        for _ in 0..20 { (mut t.refs).push(0 as byte) }
     }
     // The window is sized from the declared size: deflate output for
     // incompressible data stays well inside size + size / 16 + 64.
     let room = end - pos
     let guess = at + length + length / 16 + 64
-    var window = List[byte]()
-    (mut window).reserve(if guess < room then guess else room)
-    append_range(fd, mut window, pos, if guess < room then guess else room)?
+    let want = if guess < room then guess else room
+    let have = if want < page.len - first then want else page.len - first
+    var window = page[first..first + have]
+    if have < want {
+        (mut window).reserve(want)
+        append_range(fd, mut window, pos + have, want - have)?
+    }
     var consumed: int = -1
     var data = List[byte]()
     while consumed < 0 {
@@ -279,16 +335,21 @@ fn scan_entry(
     hash.update1_prefix(mut digest, window, span)
     (mut t.offsets).push(pos)
     (mut t.ends).push(pos + span)
-    (mut t.headers).push(at)
+    (mut t.headers).push(at as byte)
     (mut t.crcs).push(crc32_update(table, 0, window, span))
-    (mut t.kinds).push(kind)
+    (mut t.kinds).push(kind as byte)
     (mut t.sizes).push(length)
     (mut t.bases).push(base)
-    (mut t.depths).push(0)
+    (mut t.depths).push(0 as byte)
+    if t.graph.enabled {
+        (mut t.graph.start).push(-1)
+        (mut t.graph.end).push(-1)
+        remember_candidate(mut t.graph, kind, data)
+    }
     for _ in 0..20 { (mut t.names).push(0 as byte) }
     if kind < 5 {
         (mut t.targets).push(length)
-        (mut t.types).push(kind)
+        (mut t.types).push(kind as byte)
         (mut t.done).push(true)
         name_body(mut t, slot, kind, data)
     } else {
@@ -297,7 +358,7 @@ fn scan_entry(
             return Unsupported("limit: a pack object larger than 536870912 bytes")
         }
         (mut t.targets).push(target)
-        (mut t.types).push(0)
+        (mut t.types).push(0 as byte)
         (mut t.done).push(false)
     }
     span
@@ -314,42 +375,49 @@ fn offset_slot(t: Table, offset: int) -> int {
     -1
 }
 
-// Slots ordered by a 20-byte key list (bottom-up merge sort, stable).
-fn order_by(keys: List[byte], slots: List[int]) -> List[int] {
-    var order = copy slots
-    var scratch = copy slots
-    var width = 1
-    while width < order.len {
-        var lo = 0
-        while lo < order.len {
-            let mid = if lo + width < order.len then lo + width else order.len
-            let hi = if lo + 2 * width < order.len then lo + 2 * width else order.len
-            var i = lo, j = mid, k = lo
-            while i < mid && j < hi {
-                if compare_name(keys, order[j], keys, order[i] * 20) < 0 {
-                    scratch[k] = order[j]
-                    j += 1
-                } else {
+// Slots put in the order of a 20-byte key list (bottom-up merge sort, stable).
+fn sort_by(keys: List[byte], mut order: List[int]) {
+    region merging {
+        var scratch = copy order
+        var width = 1
+        while width < order.len {
+            var lo = 0
+            while lo < order.len {
+                let mid = if lo + width < order.len then lo + width else order.len
+                let hi = if lo + 2 * width < order.len then lo + 2 * width else order.len
+                var i = lo, j = mid, k = lo
+                while i < mid && j < hi {
+                    if compare_name(keys, order[j], keys, order[i] * 20) < 0 {
+                        scratch[k] = order[j]
+                        j += 1
+                    } else {
+                        scratch[k] = order[i]
+                        i += 1
+                    }
+                    k += 1
+                }
+                while i < mid {
                     scratch[k] = order[i]
                     i += 1
+                    k += 1
                 }
-                k += 1
+                while j < hi {
+                    scratch[k] = order[j]
+                    j += 1
+                    k += 1
+                }
+                lo = hi
             }
-            while i < mid {
-                scratch[k] = order[i]
-                i += 1
-                k += 1
-            }
-            while j < hi {
-                scratch[k] = order[j]
-                j += 1
-                k += 1
-            }
-            lo = hi
+            for n in 0..order.len { order[n] = scratch[n] }
+            width *= 2
         }
-        for n in 0..order.len { order[n] = scratch[n] }
-        width *= 2
     }
+}
+
+// The slots in key order, in a list of their own.
+fn order_by(keys: List[byte], slots: List[int]) -> List[int] {
+    var order = copy slots
+    sort_by(keys, mut order)
     order
 }
 
@@ -357,21 +425,24 @@ fn order_by(keys: List[byte], slots: List[int]) -> List[int] {
 // by their base name, for a binary search once each base is named.
 fn link(mut t: Table) {
     let n = t.kinds.len
+    (mut t.child_start).reserve(n + 1)
     for _ in 0..n + 1 { (mut t.child_start).push(0) }
-    for slot in 0..n { if t.kinds[slot] == 6 { t.child_start[t.bases[slot] + 1] += 1 } }
+    for slot in 0..n { if t.kinds[slot] == 6 as byte { t.child_start[t.bases[slot] + 1] += 1 } }
     for slot in 0..n { t.child_start[slot + 1] += t.child_start[slot] }
-    var fill = copy t.child_start
+    (mut t.child_list).reserve(t.child_start[n])
     for _ in 0..t.child_start[n] { (mut t.child_list).push(0) }
-    for slot in 0..n {
-        if t.kinds[slot] == 6 {
-            let base = t.bases[slot]
-            t.child_list[fill[base]] = slot
-            fill[base] += 1
+    region filling {
+        var fill = copy t.child_start
+        for slot in 0..n {
+            if t.kinds[slot] == 6 as byte {
+                let base = t.bases[slot]
+                t.child_list[fill[base]] = slot
+                fill[base] += 1
+            }
         }
     }
-    var refs = List[int]()
-    for slot in 0..n { if t.kinds[slot] == 7 { (mut refs).push(slot) } }
-    t.ref_order = order_by(t.refs, refs)
+    for slot in 0..n { if t.kinds[slot] == 7 as byte { (mut t.ref_order).push(slot) } }
+    sort_by(t.refs, mut t.ref_order)
 }
 
 // The REF deltas whose base is slot's object, in ref_order.
@@ -403,11 +474,16 @@ fn children(t: Table, slot: int) -> List[int] {
 
 // One entry's own data (an object or a delta), from its exact extent.
 fn entry_data(fd: int, t: Table, slot: int) -> List[byte] ! PackErrors {
+    if t.graph.enabled && t.graph.positions[slot] >= 0 {
+        let at = t.graph.positions[slot]
+        let group = candidate_class(t.kinds[slot] as int)
+        return t.graph.bodies[group][at..at + t.sizes[slot]]
+    }
     var window = List[byte]()
     let span = t.ends[slot] - t.offsets[slot]
     (mut window).reserve(span)
     append_range(fd, mut window, t.offsets[slot], span)?
-    let inflated = zlib.inflate_sized(window, t.headers[slot], t.sizes[slot]) else |e| {
+    let inflated = zlib.inflate_sized(window, t.headers[slot] as int, t.sizes[slot]) else |e| {
         return Unsupported("pack zlib {e}")
     }
     if inflated.data.len != t.sizes[slot] {
@@ -420,10 +496,11 @@ fn entry_data(fd: int, t: Table, slot: int) -> List[byte] ! PackErrors {
 fn settle(mut t: Table, slot: int, base: int, data: List[byte]) -> () ! PackErrors {
     if data.len != t.targets[slot] { return Unsupported("pack delta invalid") }
     t.bases[slot] = base
-    t.depths[slot] = t.depths[base] + 1
-    if t.depths[slot] > 64 { return Unsupported("limit: a delta chain deeper than 64") }
+    let depth = t.depths[base] as int + 1
+    if depth > 64 { return Unsupported("limit: a delta chain deeper than 64") }
+    t.depths[slot] = depth as byte
     t.types[slot] = t.types[base]
-    name_body(mut t, slot, t.types[slot], data)
+    name_body(mut t, slot, t.types[slot] as int, data)
     t.done[slot] = true
 }
 
@@ -483,7 +560,7 @@ fn visit_child(
 // A body rebuilt from disk: at most its base, its delta and itself at once.
 fn rebuild(fd: int, t: Table, slot: int, depth: int) -> List[byte] ! PackErrors {
     if depth > 64 { return Unsupported("limit: a delta chain deeper than 64") }
-    if t.kinds[slot] < 5 { return entry_data(fd, t, slot)? }
+    if t.kinds[slot] as int < 5 { return entry_data(fd, t, slot)? }
     var out = List[byte]()
     var error_payload = "", failed = false
     region step {
@@ -517,16 +594,14 @@ fn visit_from(fd: int, mut t: Table, slot: int, mut deferred: List[int]) -> () !
 }
 
 // Pass 2: resolve every delta from the whole objects outward.
-fn resolve(path: str, mut t: Table, mut observer: observe.Observer) -> () ! PackErrors {
-    let fd = open_pack(path)?
-    defer fs_close(fd) else |_| {}
+fn resolve(fd: int, mut t: Table, mut observer: observe.Observer) -> () ! PackErrors {
     observe.event(mut observer, observe.resolving(), 0, -1, 0)
     link(mut t)
     var deferred = List[int]()
     var error_payload = "", failed = false
     for slot in 0..t.kinds.len {
         observe.event(mut observer, observe.resolving(), 0, -1, 0)
-        if t.kinds[slot] > 4 { continue }
+        if t.kinds[slot] as int > 4 { continue }
         if t.child_start[slot + 1] == t.child_start[slot] && ref_children(t, slot).len == 0 {
             continue
         }
@@ -569,7 +644,11 @@ fn resolve(path: str, mut t: Table, mut observer: observe.Observer) -> () ! Pack
 // gitformat-pack(5) idx v2: fanout, names, CRC-32s, offsets (31-bit, or an
 // index into the 64-bit table), the pack checksum and the idx checksum.
 fn idx_bytes(t: Table, order: List[int], sum: List[byte]) -> List[byte] {
-    var out = [255 as byte, 116 as byte, 79 as byte, 99 as byte]
+    var out = List[byte]()
+    var far = 0
+    for slot in order { if t.offsets[slot] >= 2147483648 { far += 1 } }
+    (mut out).reserve(1072 + 28 * order.len + 8 * far)
+    for b in [255 as byte, 116 as byte, 79 as byte, 99 as byte] { (mut out).push(b) }
     put32(mut out, 2)
     var count = 0
     for bucket in 0..256 {
@@ -602,13 +681,18 @@ fn idx_bytes(t: Table, order: List[int], sum: List[byte]) -> List[byte] {
 // checksum of all of the above. git-config(1): pack.writeReverseIndex
 // defaults to true, so Git writes one beside every pack it indexes.
 fn rev_bytes(order: List[int], sum: List[byte]) -> List[byte] {
-    var rank = List[int]()
-    for _ in 0..order.len { (mut rank).push(0) }
-    for i in 0..order.len { rank[order[i]] = i }
-    var out = "RIDX".bytes()
+    var out = List[byte]()
+    (mut out).reserve(52 + 4 * order.len)
+    for b in "RIDX".bytes() { (mut out).push(b) }
     put32(mut out, 1)
     put32(mut out, 1)
-    for slot in 0..order.len { put32(mut out, rank[slot]) }
+    region ranking {
+        var rank = List[int]()
+        (mut rank).reserve(order.len)
+        for _ in 0..order.len { (mut rank).push(0) }
+        for i in 0..order.len { rank[order[i]] = i }
+        for slot in 0..order.len { put32(mut out, rank[slot]) }
+    }
     for b in sum { (mut out).push(b) }
     let check = hash.sum1(out)
     for b in check { (mut out).push(b) }
@@ -628,19 +712,56 @@ pub fn received_index_observed(
     mut r: Receiver,
     mut observer: observe.Observer,
 ) -> Indexed ! PackErrors {
-    if r.fd < 0 { return Unsupported("pack receiver closed") }
-    // The ordered mode syncs every received pack here, kept or not; the packs
-    // mode syncs only a pack it keeps, in received_install (fsync.lu), so a
-    // fetch written as loose objects syncs nothing there, as Git's does not.
-    fsync.descriptor(r.fd, "ordered") else |_| { return Unsupported("pack write failed") }
-    fs_close(r.fd) else |_| { return Unsupported("pack write failed") }
+    let ix = pending_index(r, mut observer)?
+    close_receiver(mut r)?
+    ix
+}
+
+// Transfer the temporary to its index only after close succeeds. Never retry
+// a failed close from receive_abort: the descriptor may have been reused.
+fn close_receiver(mut r: Receiver) -> () ! PackErrors {
+    let fd = r.fd
     r.fd = -1
+    fs_close(fd) else |_| { return Unsupported("pack write failed") }
+    r.path = ""
+}
+
+/// Check the received bytes through the exclusive read/write handle. The
+/// caller keeps ownership until finish_pending; on error use receive_abort.
+pub fn pending_index(r: Receiver, mut observer: observe.Observer) -> Indexed ! PackErrors {
+    let graph = no_graph()
+    index_with_graph(r, take graph, mut observer)?
+}
+
+/// Index and project links while each verified object is in the scanner's
+/// or delta resolver's scratch region. No graph is returned on any failure.
+pub fn pending_projected(
+    r: Receiver,
+    project: fn(str, List[byte]) -> List[byte],
+    mut observer: observe.Observer,
+) -> Indexed ! PackErrors {
+    var graph = no_graph()
+    graph.enabled = true
+    graph.project = project
+    index_with_graph(r, take graph, mut observer)?
+}
+
+fn index_with_graph(
+    r: Receiver,
+    take graph: ReceivedGraph,
+    mut observer: observe.Observer,
+) -> Indexed ! PackErrors {
+    if r.fd < 0 { return Unsupported("pack receiver closed") }
+    fsync.descriptor(r.fd, "ordered") else |_| { return Unsupported("pack write failed") }
+    let stamp = fs_fstat_record(r.fd) else |_| { return io }
     var t = empty_table()
-    let sum = scan(r.path, mut t, mut observer)?
-    resolve(r.path, mut t, mut observer)?
-    var slots = List[int]()
-    for slot in 0..t.kinds.len { (mut slots).push(slot) }
-    let order = order_by(t.names, slots)
+    t.graph = graph
+    let sum = scan(r.fd, mut t, mut observer)?
+    resolve(r.fd, mut t, mut observer)?
+    var order = List[int]()
+    (mut order).reserve(t.kinds.len)
+    for slot in 0..t.kinds.len { (mut order).push(slot) }
+    sort_by(t.names, mut order)
     for i in 1..order.len {
         if compare_name(t.names, order[i], t.names, order[i - 1] * 20) == 0 {
             return Unsupported("pack duplicate object")
@@ -648,11 +769,12 @@ pub fn received_index_observed(
     }
     let index = idx_bytes(t, order, sum)
     let reverse = rev_bytes(order, sum)
-    let path = copy r.path
-    r.path = ""
+    if !same_read_index(r.path, stamp) { return Unsupported("pack changed") }
     Indexed {
         dir: copy r.dir,
-        path: path,
+        path: copy r.path,
+        stamp: stamp,
+        synced: false,
         sum: sum,
         index: index,
         reverse: reverse,
@@ -661,22 +783,40 @@ pub fn received_index_observed(
     }
 }
 
+/// Finish the fetch's private read phase. The default sync mode covers kept
+/// packs, not small fetches written as loose objects. Ordered mode synced at
+/// indexing. Transfer cleanup from the receiver to the returned index.
+pub fn finish_pending(mut r: Receiver, mut ix: Indexed, keep: bool) -> () ! PackErrors {
+    if r.fd < 0 || r.path != ix.path || !same_read_index(ix.path, ix.stamp) {
+        return Unsupported("pack changed")
+    }
+    if keep && fsync.wanted("pack") && !fsync.wanted("ordered") {
+        fsync.descriptor(r.fd, "pack") else |_| { return io }
+        ix.synced = true
+    }
+    close_receiver(mut r)?
+}
+
 /// The number of objects in an indexed pack.
 pub fn received_count(ix: Indexed) -> int { ix.order.len }
 
 /// A named object's rank in an indexed pack's name order, or -1.
 pub fn received_rank(ix: Indexed, name: str) -> int ! PackErrors {
     let id = oid.parse("sha1", name) else |_| { return Unsupported("pack object identity") }
+    received_lookup(ix, id.bytes, 0)
+}
+
+fn received_lookup(ix: Indexed, raw: List[byte], start: int) -> int {
     var lo = 0, hi = ix.order.len
     while lo < hi {
         let mid = (lo + hi) / 2
-        if compare_name(ix.table.names, ix.order[mid], id.bytes, 0) < 0 {
+        if compare_name(ix.table.names, ix.order[mid], raw, start) < 0 {
             lo = mid + 1
         } else {
             hi = mid
         }
     }
-    if lo < ix.order.len && compare_name(ix.table.names, ix.order[lo], id.bytes, 0) == 0 {
+    if lo < ix.order.len && compare_name(ix.table.names, ix.order[lo], raw, start) == 0 {
         return lo
     }
     -1
@@ -690,7 +830,31 @@ pub fn received_rank_name(ix: Indexed, rank: int) -> str ! PackErrors {
 
 /// The type of the object at a rank from received_rank.
 pub fn received_rank_kind(ix: Indexed, rank: int) -> str {
-    kind_name(ix.table.types[ix.order[rank]])
+    kind_name(ix.table.types[ix.order[rank]] as int)
+}
+
+/// Rebuild by the indexer's checked extent, without searching an installed
+/// index, opening a loose file or reopening the pack for every graph node.
+/// Check the reconstructed identity again before its links can be used.
+pub fn pending_body(ix: Indexed, fd: int, rank: int) -> Body ! PackErrors {
+    if rank < 0 || rank >= ix.order.len { return Unsupported("pack received rank") }
+    let slot = ix.order[rank]
+    let kind = kind_name(ix.table.types[slot] as int)
+    let data = rebuild(fd, ix.table, slot, 0)?
+    var digest = hash.new1()
+    hash.update1(mut digest, "{kind} {data.len}\0".bytes())
+    hash.update1(mut digest, data)
+    if compare_name(ix.table.names, slot, hash.final1(take digest), 0) != 0 {
+        return Unsupported("pack object identity")
+    }
+    Body { kind: kind, data: data }
+}
+
+/// The type at a verified rank, preserving the caller's read size check.
+pub fn pending_kind(ix: Indexed, rank: int, cap: int) -> str ! PackErrors {
+    if rank < 0 || rank >= ix.order.len { return Unsupported("pack received rank") }
+    if ix.table.targets[ix.order[rank]] > cap { return Unsupported(capped(cap)) }
+    received_rank_kind(ix, rank)
 }
 
 /// One object of an indexed pack rebuilt from the temporary (slot in pack
@@ -702,7 +866,7 @@ pub fn received_body(ix: Indexed, slot: int) -> Body ! PackErrors {
     let fd = open_pack(ix.path)?
     defer fs_close(fd) else |_| {}
     let data = rebuild(fd, ix.table, slot, 0)?
-    Body { kind: kind_name(ix.table.types[slot]), data: data }
+    Body { kind: kind_name(ix.table.types[slot] as int), data: data }
 }
 
 /// Remove an indexed pack's temporary without installing it.
@@ -763,7 +927,14 @@ pub fn received_install(ix: Indexed) -> str ! PackErrors {
     if check.count != ix.order.len || !same(check.pack_sum, ix.sum) {
         return Unsupported("pack index readback")
     }
+    if !same_read_index(ix.path, ix.stamp) { return Unsupported("pack changed") }
     if fs.exists("{stem}.pack") {
+        // The existing bytes do not inherit the private file's proof. Validate
+        // the pair we will actually leave in place, including a repaired idx.
+        let chosen = if fs.exists("{stem}.idx") then "{stem}.idx" else copy idx_path
+        let existing = load_read_index(chosen)?
+        if !same(existing.pack_sum, ix.sum) { return Unsupported("pack index binding") }
+        validate_pair("{stem}.pack", chosen)?
         if !fs.exists("{stem}.rev") {
             fs.move_file(rev_path, "{stem}.rev") else |_| { return io }
             rev_owned = false
@@ -776,7 +947,7 @@ pub fn received_install(ix: Indexed) -> str ! PackErrors {
         fsync.dir(ix.dir, "pack") else |_| { return io }
         return name
     }
-    if fsync.wanted("pack") && !fsync.wanted("ordered") {
+    if !ix.synced && fsync.wanted("pack") && !fsync.wanted("ordered") {
         var received = fs.open(ix.path) else |_| { return io }
         fsync.file(mut received, "pack") else |_| {
             fs.close(take received) else |_| {}

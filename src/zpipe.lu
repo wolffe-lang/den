@@ -5,6 +5,59 @@ use hash
 use std.x.crypto.sha2
 use zlib
 
+fn word(data: List[byte], at: int) -> int {
+    var value = 0
+    for i in 0..4 { value = value * 256 + data[at + 3 - i] as int }
+    value
+}
+
+fn answer(result: zlib.Inflated ! zlib.InflateErrors) -> str {
+    let r = result else |e| { return "{e}" }
+    "ok {r.consumed} {r.data.len} {sha2.to_hex(hash.sum1(r.data))}"
+}
+
+// Everything the inflater tells its callers of one stream: the answer as a
+// zlib stream, as a raw one and as a sized one behind three bytes; how far
+// fsck's reading came and the reason it gives; and where a reading cut at
+// split stands, with how it ends when it goes on.
+fn batch_line(input: List[byte], cap: int, split: int) -> str {
+    let whole = answer(zlib.inflate(input, cap))
+    let raw = answer(zlib.inflate_raw(input, cap))
+    var framed: List[byte] = [165 as byte, 165 as byte, 165 as byte]
+    for b in input { (mut framed).push(b) }
+    let sized = answer(zlib.inflate_sized(framed, 3, cap))
+    var seen = "limit"
+    var limited = false
+    let none = zlib.Diagnosis {
+        data: List[byte](),
+        consumed: 0,
+        whole: false,
+        why: "",
+        dictionary: false,
+    }
+    let d = zlib.inflate_diagnosed(input, cap) else |_| { limited = true; none }
+    if !limited {
+        seen = "{d.whole} {d.consumed} {d.data.len} {sha2.to_hex(hash.sum1(d.data))} {d.why}"
+    }
+    var st = zlib.resume_start()
+    var out = List[byte](), reserved: int = 0, first = "ok", last = "-"
+    let part = input[0..split]
+    var used = zlib.inflate_resume(part, 0, 0, cap, mut st, mut out, mut reserved) else |e| {
+        first = "{e}"
+        -1
+    }
+    let stand = "{st.at} {st.bit} {st.made} {st.phase} {out.len}"
+    if first == "truncated" {
+        last = "ok"
+        let rest = input[st.at..input.len]
+        used = zlib.inflate_resume(rest, 0, st.at, cap, mut st, mut out, mut reserved) else |e| {
+            last = "{e}"
+            -1
+        }
+    }
+    "{whole} | {raw} | {sized} | {seen} | {first} {stand} {last} {used} {out.len} {reserved}"
+}
+
 fn run(args: List[str]) -> () ! {
     invalid,
     io,
@@ -86,6 +139,19 @@ fn run(args: List[str]) -> () ! {
                 print(
                     "{k} {first} {at} {bit} {made} {last} {consumed} {out.len} {sha2.to_hex(hash.sum1(out))}",
                 )
+            }
+        }
+    } else if args[0] == "inflate_batch" {
+        // inflate_batch IN OUT 0 0: many streams in one run. IN is records of
+        // three little-endian 32-bit numbers (length, output cap, split) and
+        // the stream's bytes; each prints one line (batch_line). OUT is unused.
+        var at = 0
+        while at < input.len {
+            region record {
+                let n = word(input, at), most = word(input, at + 4), split = word(input, at + 8)
+                at += 12
+                print(batch_line(input[at..at + n], most, split))
+                at += n
             }
         }
     } else if args[0] == "deflate" || args[0] == "deflate_raw" {

@@ -35,6 +35,16 @@
 - Damage in a file is therefore found while the pack is made and no longer while
   objects are counted. The words are the same, and nothing has been sent by then.
 
+### clone reads what it received once
+
+- A clone checked what it had received by opening the pack again for every commit
+  and every tree and inflating each a second time (den#567). It now follows the
+  links it saw as each object arrived. Every object's name, every delta and every
+  link from the wanted tips is checked as before.
+- A fetch or clone that is refused because an object is missing or has another name
+  puts no pack in `objects/pack` before it says so.
+- What den holds in memory for each received object is about half of what it was.
+
 ### push and serve copy what lies in a pack
 
 - What lies in a local pack was unpacked, checked, searched for deltas and

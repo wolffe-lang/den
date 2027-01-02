@@ -249,6 +249,21 @@ result. `closure_received` queues received objects by rank with an int for the
 type each link expects (`kind_code`), names them only when read
 (`pack.received_rank_name`), and does each step in a region.
 
+den#567 (a clone reads what it received once): a fetch keeps the temporary's
+one descriptor from the first byte written to the last check. The scan takes the
+file a 64 KiB window at a time; `pack.pending_projected` has `wiregit`'s
+`project_received` read each object's links while its body is in hand
+(`packcmd.links`, 21 bytes a link), and `check_closure` walks those, so no
+object is inflated a second time to be walked. Links that do not parse are no
+error until the walk reaches their object: it is then rebuilt
+(`pack.pending_body`) and refused in the parser's words. An object the
+repository held before is still read from there. The bodies of whole entries stay
+in one window a kind for the deltas that follow; a base outside it is inflated
+again. Only when the closure holds does `finish_pending` sync and hand over the
+file, and `received_install` publish it: a fetch that is refused has published
+nothing. A receive-pack still installs first. The tables of a received pack hold
+small numbers as bytes, and sort and ordering scratch is given back.
+
 den#63 (the checkout's reader): `object.reader_batch` opens one reader
 for a batch that reads inside its own regions; `worktree.transition`,
 `restore_paths` and `abort_merge` pass it to `install`, so a checkout parses
@@ -303,8 +318,8 @@ the pack's end with `pack.scan_begin`/`scan_more` (each entry inflated once)
 and installs it through the streamed indexer (`receive_import`), falling back
 to `import_pack` for a thin pack. `zlib.Tables`/`tables`/`deflate_with` keep deflate's match tables
 across a writer's objects with deflate's bytes; `lengths` joins from two
-queues; inflate reads several bits a byte and decodes fixed blocks without
-tables; `encode_delta` rolls its fingerprint between matches.
+queues; inflate holds the next bits and finds symbols in two-level tables
+(`InflateTables`); `encode_delta` rolls its fingerprint between matches.
 
 den#101 (one parse of each pack index a command): `repository.Repo`
 carries `packs`, a `pack.Session` that is unloaded (`pack.unloaded`, no I/O)
