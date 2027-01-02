@@ -11,11 +11,24 @@ use wire
 
 /// den#73: a closure in walk order as bytes and ints: 40 hex bytes a name, a
 /// type code (kind_code) and a size each, so a walk of any length keeps no
-/// string for an object.
-pub struct Plan { names: List[byte], kinds: List[int], sizes: List[int], paths: List[int] }
+/// string for an object. places is where the walk found its files (den#620),
+/// for the copier; it is empty when it was not asked.
+pub struct Plan {
+    names: List[byte],
+    kinds: List[int],
+    sizes: List[int],
+    paths: List[int],
+    places: pack.Places,
+}
 
 fn plan_empty() -> Plan {
-    Plan { names: List[byte](), kinds: List[int](), sizes: List[int](), paths: List[int]() }
+    Plan {
+        names: List[byte](),
+        kinds: List[int](),
+        sizes: List[int](),
+        paths: List[int](),
+        places: pack.places(),
+    }
 }
 
 /// The number of objects planned.
@@ -77,23 +90,35 @@ fn walk_one(
     mut plan: Plan,
 ) -> () ! object.StoreErrors {
     let id = oid.parse("sha1", name)?
-    let expected = pack.names_said(w.met, at), path = w.paths[at]
-    if expected == "blob" && !w.whole {
+    if pack.names_said(w.met, at) == "blob" && !w.whole {
         // A file has no links, so its type is all the plan needs. When its
         // storage does not say it is one, the read below names the fault.
         var size = -1
         if object.named_kind(mut reader, id, mut size) == "blob" {
-            planned(mut plan, name, "blob", size, path)
+            planned(mut plan, name, "blob", size, w.paths[at])
             return
         }
     }
+    let size = walk_read(mut reader, id, at, mut w)?
+    planned(mut plan, name, pack.names_said(w.met, at), size, w.paths[at])
+}
+
+// The object at a place read, checked against its links' type, and its own
+// unseen links added to those to walk. Its size.
+fn walk_read(
+    mut reader: object.Reader,
+    id: oid.Oid,
+    at: int,
+    mut w: Walk,
+) -> int ! object.StoreErrors {
+    let expected = pack.names_said(w.met, at), path = w.paths[at]
     let body = object.read_cached(mut reader, id, pack.object_limit())?
     if expected != "" && expected != body.kind { return invalid }
     pack.names_say(mut w.met, at, body.kind)
     for child in packcmd.links(body)? {
         walk_meet(mut w, child.name, child.kind, path, child.place)?
     }
-    planned(mut plan, name, body.kind, body.data.len, path)
+    body.data.len
 }
 
 fn planned(mut plan: Plan, name: str, kind: str, size: int, path: int) {
@@ -111,7 +136,8 @@ fn planned(mut plan: Plan, name: str, kind: str, size: int, path: int) {
 /// for each; there is no count bound. Commits, trees and tags are read, for
 /// their links, and checked; a file is typed from its storage and not read, so
 /// damage in one is found when the pack is made (den#532). size is -1 for a
-/// file stored as a delta.
+/// file stored as a delta. den#620: the files are typed together, when all are
+/// met.
 pub fn walk_plan(
     repo: repository.Repo,
     roots: List[str],
@@ -143,6 +169,117 @@ pub fn walk_checked(
 }
 
 fn walk_from(
+    repo: repository.Repo,
+    roots: List[str],
+    omit: pack.NameSet,
+    whole: bool,
+    mut observer: observe.Observer,
+) -> Plan ! object.StoreErrors {
+    if !whole {
+        var plan = plan_empty(), good = false
+        region together {
+            good = walk_together(repo, roots, omit, mut plan, mut observer)
+        }
+        if good { return plan }
+        // Something is wrong, and which fault a walk meets first is its to name:
+        // the walk below takes each object in its turn.
+        var silent = observe.disabled()
+        return walk_each(repo, roots, omit, false, mut silent)?
+    }
+    walk_each(repo, roots, omit, true, mut observer)?
+}
+
+// walk_plan with the files typed together. False when something is not as its
+// links say, or cannot be read.
+fn walk_together(
+    repo: repository.Repo,
+    roots: List[str],
+    omit: pack.NameSet,
+    mut plan: Plan,
+    mut observer: observe.Observer,
+) -> bool {
+    var reader = object.reader_batch(repo)
+    defer object.release(mut reader)
+    object.hold_packs(mut reader)
+    observe.event(mut observer, observe.counting(), 0, -1, 0)
+    region walking {
+        // sizes: of each name met, -1 for a file and -2 for one left out.
+        var w = Walk { met: pack.nameset(), paths: List[int](), whole: false }
+        var sizes = List[int](), count = 0
+        for name in roots { walk_meet(mut w, name, "", 0, "") else |_| { return false } }
+        let none_left_out = pack.names_len(omit) == 0
+        while sizes.len < pack.names_len(w.met) {
+            let at = sizes.len
+            if none_left_out && pack.names_said(w.met, at) == "blob" {
+                count += 1
+                (mut sizes).push(-1)
+                observe.event(mut observer, observe.counting(), count, -1, 0)
+                continue
+            }
+            region step {
+                let name = pack.names_at(w.met, at)
+                var size = -2
+                if !pack.names_has(omit, name) {
+                    size = if pack.names_said(w.met, at) == "blob" {
+                        -1
+                    } else {
+                        let id = oid.parse("sha1", name) else |_| { return false }
+                        walk_read(mut reader, id, at, mut w) else |_| { return false }
+                    }
+                    count += 1
+                }
+                (mut sizes).push(size)
+                observe.event(mut observer, observe.counting(), count, -1, 0)
+            }
+        }
+        if count == sizes.len {
+            plan.names = copy w.met.bytes
+        } else {
+            (mut plan.names).reserve(40 * count)
+        }
+        (mut plan.kinds).reserve(count)
+        (mut plan.sizes).reserve(count)
+        (mut plan.paths).reserve(count)
+        for at in 0..sizes.len {
+            if sizes[at] == -2 { continue }
+            if count < sizes.len { pack.names_into(w.met, at, mut plan.names) }
+            (mut plan.kinds).push(kind_code(pack.names_said(w.met, at)))
+            (mut plan.sizes).push(sizes[at])
+            (mut plan.paths).push(w.paths[at])
+        }
+    }
+    // What no pack says is a file: a loose one, or a fault.
+    var left = List[int]()
+    pack.session_files(
+        mut reader.packs,
+        plan.names,
+        plan.kinds,
+        mut plan.sizes,
+        mut plan.places,
+        mut left,
+    )
+    for i in left {
+        region one {
+            let name = plan_name(plan, i) else |_| { return false }
+            let id = oid.parse("sha1", name) else |_| { return false }
+            var size = -1, kind = ""
+            if plan.places.source[i] < 0 { kind = object.loose_kind(reader, id, mut size) }
+            if kind == "" { kind = object.named_kind(mut reader, id, mut size) }
+            if kind != "blob" {
+                let body = object.read_cached(mut reader, id, pack.object_limit()) else |_| {
+                    return false
+                }
+                if body.kind != "blob" { return false }
+                size = body.data.len
+            }
+            plan.sizes[i] = size
+        }
+    }
+    true
+}
+
+// The walk with each object taken in its turn, files too.
+fn walk_each(
     repo: repository.Repo,
     roots: List[str],
     omit: pack.NameSet,
@@ -331,7 +468,7 @@ pub fn write_plan_observed(
     // is freed.
     var error_payload = "", raised = 0
     // What a pack holds is copied from it (den#532); the rest is made, in order.
-    var copier = pack.copy_begin(mut reader.packs, plan.names, mode)
+    var copier = pack.copy_known(mut reader.packs, plan.names, mode, plan.places)
     defer pack.copy_end(mut copier)
     observe.event(mut observer, observe.compressing(), 0, plan_len(plan), 0)
     while w.written < plan_len(plan) {
@@ -401,6 +538,12 @@ pub fn plan_more(
     for k in more.kinds { (mut out.kinds).push(k) }
     for n in more.sizes { (mut out.sizes).push(n) }
     for n in more.paths { (mut out.paths).push(n) }
+    // A plan made one by one has no places: then neither has the sum.
+    if out.places.source.len == plan_len(plan) && more.places.source.len == plan_len(more) {
+        pack.places_join(mut out.places, more.places)
+    } else {
+        out.places = pack.places()
+    }
     out
 }
 

@@ -1,0 +1,275 @@
+// Where many objects lie in a session's packs, found together (den#620). A
+// name's place in an index says nothing of its neighbours in a walk, so looked
+// up in walk order nearly every name of a large index needs another page of it.
+// In the order of the names, each page is read about once, and the entries'
+// headers are then read in the order they lie in the pack.
+
+/// For objects in a list's order: the pack each lies in (-1 when it was not
+/// looked for, or not found), its entry's offset there and the CRC-32 the index
+/// keeps for that entry. packs has each pack's checksum, 20 bytes, so that
+/// another session knows the same pack again. Only bytes and ints are kept.
+pub struct Places { packs: List[byte], source: List[int], from: List[int], crc: List[int] }
+
+/// No places.
+pub fn places() -> Places {
+    Places { packs: List[byte](), source: List[int](), from: List[int](), crc: List[int]() }
+}
+
+/// Another list's places after those of p.
+pub fn places_join(mut p: Places, more: Places) {
+    let before = p.packs.len / 20
+    for b in more.packs { (mut p.packs).push(b) }
+    for k in more.source { (mut p.source).push(if k < 0 then -1 else k + before) }
+    for n in more.from { (mut p.from).push(n) }
+    for n in more.crc { (mut p.crc).push(n) }
+}
+
+// Room for count places, none of them known yet.
+fn places_room(mut p: Places, count: int) {
+    (mut p.source).reserve(count)
+    (mut p.from).reserve(count)
+    (mut p.crc).reserve(count)
+    for _ in 0..count {
+        (mut p.source).push(-1)
+        (mut p.from).push(0)
+        (mut p.crc).push(0)
+    }
+}
+
+// keys, which are positions in names (40 digits each), put in the order of the
+// names' first eight digits: as good as the index's own for reading its pages.
+fn name_order(names: List[byte], mut keys: List[int]) {
+    if keys.len < 2 { return }
+    region sorting {
+        var leading = List[int]()
+        (mut leading).reserve(names.len / 40)
+        for i in 0..names.len / 40 {
+            var n = 0
+            for k in 40 * i..40 * i + 8 { n = n * 16 + nibble(names[k] as int) }
+            (mut leading).push(n)
+        }
+        order_keys(mut keys, leading)
+    }
+}
+
+// Look up the objects at keys, in the order of their names: their slots first,
+// then the offsets, then the CRCs, so that the three tables of an index never
+// need the same kept page at once.
+fn locate_keys(
+    mut s: Session,
+    names: List[byte],
+    mut keys: List[int],
+    mut source: List[int],
+    mut from: List[int],
+    mut crcs: List[int],
+) {
+    name_order(names, mut keys)
+    var raw = List[byte]()
+    for _ in 0..20 { (mut raw).push(0 as byte) }
+    for i in keys {
+        for k in 0..20 {
+            let high = nibble(names[40 * i + 2 * k] as int)
+            let low = nibble(names[40 * i + 2 * k + 1] as int)
+            raw[k] = (high * 16 + low) as byte
+        }
+        let (place, slot) = session_place(mut s, raw) else |_| (-1, -1)
+        source[i] = place
+        from[i] = slot
+        crcs[i] = slot
+    }
+    for i in keys {
+        let place = source[i]
+        if place < 0 { continue }
+        let slot = from[i]
+        from[i] = offset_word(s.indexes[place], slot, mut s.windows) else |_| -1
+        if from[i] < 12 || from[i] >= s.ends[place] { source[i] = -1 }
+    }
+    for i in keys {
+        let place = source[i]
+        if place < 0 { continue }
+        let slot = crcs[i]
+        crcs[i] = crc_word(s.indexes[place], slot, mut s.windows) else |_| -1
+        if crcs[i] < 0 { source[i] = -1 }
+    }
+}
+
+// An entry's offset and its CRC as its index has them.
+fn offset_word(index: Index, slot: int, mut windows: IndexWindows) -> int ! PackErrors {
+    if hot(windows) && index.fd >= 0 {
+        let word = batch_position(index, 24 * index.count + 4 * slot, mut windows)?
+        let offset = be32(windows.pages, word)
+        if offset < 2147483648 { return offset }
+    }
+    slot_pack_offset(index, slot)?
+}
+
+fn crc_word(index: Index, slot: int, mut windows: IndexWindows) -> int ! PackErrors {
+    if hot(windows) && index.fd >= 0 {
+        let word = batch_position(index, 20 * index.count + 4 * slot, mut windows)?
+        return be32(windows.pages, word)
+    }
+    slot_crc(index, slot)?
+}
+
+/// Places and sizes of the files among names (40 digits each; kinds has 3 for a
+/// file), in a session whose packs are held. A whole entry's size goes into
+/// sizes, and -1 for a delta. What is not stored as a file in a pack, or cannot
+/// be told from the entries' headers, goes into left, in the list's order: the
+/// caller reads it. Nothing is inflated here.
+pub fn session_files(
+    mut s: Session,
+    names: List[byte],
+    kinds: List[int],
+    mut sizes: List[int],
+    mut p: Places,
+    mut left: List[int],
+) {
+    places_room(mut p, kinds.len)
+    for index in s.indexes { for b in index.pack_sum { (mut p.packs).push(b) } }
+    region settling {
+        // depth: how many deltas an entry known to be a file rests on, or -1.
+        var keys = List[int](), depth = List[int]()
+        (mut depth).reserve(kinds.len)
+        for i in 0..kinds.len {
+            (mut depth).push(-1)
+            if kinds[i] == 3 { (mut keys).push(i) }
+        }
+        if s.loaded {
+            locate_keys(mut s, names, mut keys, mut p.source, mut p.from, mut p.crc)
+            var kept = 0
+            for k in 0..keys.len {
+                let i = keys[k]
+                if p.source[i] >= 0 {
+                    keys[kept] = i
+                    kept += 1
+                }
+            }
+            while keys.len > kept { let _ = (mut keys).pop() else 0 }
+            region sorting {
+                order_keys(mut keys, p.from)
+                order_keys(mut keys, p.source)
+            }
+            var first = 0
+            while first < keys.len {
+                let pack_no = p.source[keys[first]]
+                var last = first + 1
+                while last < keys.len && p.source[keys[last]] == pack_no { last += 1 }
+                let fd = if s.packs[pack_no] >= 0 {
+                    s.packs[pack_no]
+                } else {
+                    open_source(s, pack_no)
+                }
+                if fd >= 0 {
+                    type_entries(s, fd, pack_no, keys, first, last, p.from, mut sizes, mut depth)
+                    if fd != s.packs[pack_no] { fs_close(fd) else |_| {} }
+                }
+                first = last
+            }
+        }
+        for i in 0..kinds.len { if kinds[i] == 3 && depth[i] < 0 { (mut left).push(i) } }
+    }
+}
+
+// The entries keys[first..last] of one pack, by offset: neighbours' headers
+// come from one read of at most 64 KiB.
+fn type_entries(
+    s: Session,
+    fd: int,
+    pack_no: int,
+    keys: List[int],
+    first: int,
+    last: int,
+    from: List[int],
+    mut sizes: List[int],
+    mut depth: List[int],
+) {
+    let end = s.ends[pack_no]
+    var k = first
+    while k < last {
+        let start = from[keys[k]]
+        var next = k + 1
+        while next < last {
+            let offset = from[keys[next]]
+            if offset - from[keys[next - 1]] > 4096 || offset + 32 - start > 65536 { break }
+            next += 1
+        }
+        region run {
+            let until = from[keys[next - 1]] + 32
+            let bytes = range_bytes(
+                fd,
+                start,
+                (if until > end then end else until) - start,
+            ) else |_| {
+                List[byte]()
+            }
+            for n in k..next {
+                let i = keys[n]
+                let a = from[i] - start
+                let b = if a + 32 > bytes.len then bytes.len else a + 32
+                if a >= b { continue }
+                let (kind, stream, distance) = stored_header(bytes, a, b, from[i])
+                if kind == 3 {
+                    let (size, _) = entry_size(bytes, a) else |_| { continue }
+                    sizes[i] = size
+                    depth[i] = 0
+                } else if kind == 6 || kind == 7 {
+                    sizes[i] = -1
+                    depth[i] = file_depth(
+                        s,
+                        fd,
+                        pack_no,
+                        keys,
+                        first,
+                        n,
+                        from,
+                        depth,
+                        if kind == 6 then from[i] - distance else -1,
+                        from[i],
+                    )
+                }
+            }
+        }
+        k = next
+    }
+}
+
+// How many deltas the entry at offset rests on when it is a file, or -1. An
+// offset delta's base (at base) lies before it, so when it is one of the files
+// asked for it is known already. Otherwise the chain is followed.
+fn file_depth(
+    s: Session,
+    fd: int,
+    pack_no: int,
+    keys: List[int],
+    first: int,
+    before: int,
+    from: List[int],
+    depth: List[int],
+    base: int,
+    offset: int,
+) -> int {
+    var lo = first, hi = before
+    while base >= 0 && lo < hi {
+        let mid = (lo + hi) / 2
+        if from[keys[mid]] < base { lo = mid + 1 } else { hi = mid }
+    }
+    if base >= 0 && lo < before && from[keys[lo]] == base {
+        let under = depth[keys[lo]]
+        return if under < 0 || under >= 64 then -1 else under + 1
+    }
+    var out = -1
+    region chain {
+        var seen = Map[int, bool]()
+        let kind = entry_kind(
+            fd,
+            s.ends[pack_no],
+            s.indexes[pack_no],
+            -1,
+            mut seen,
+            0,
+            offset,
+        ) else |_| 0
+        if kind == 3 { out = seen.len - 1 }
+    }
+    out
+}

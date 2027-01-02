@@ -492,6 +492,11 @@ pub fn named_kind(mut r: Reader, id: oid.Oid, mut size: int) -> str {
     let name = oid.hex(id) else |_| { return "" }
     let packed = pack.session_typed(mut r.packs, name, mut size) else |_| { "" }
     if packed != "" { return packed }
+    loose_kind(r, id, mut size)
+}
+
+/// named_kind for an object that no pack has.
+pub fn loose_kind(r: Reader, id: oid.Oid, mut size: int) -> str {
     let at = path(r.repo, id) else |_| { return "" }
     let fd = fs_open(at) else |_| { return "" }
     defer fs_close(fd) else |_| {}
