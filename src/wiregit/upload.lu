@@ -18,12 +18,24 @@ fn head_target(repo: repository.Repo) -> str ! object.StoreErrors {
 }
 
 fn peeled(repo: repository.Repo, name: str) -> str ! object.StoreErrors {
-    var next = copy name
+    var next = oid.parse("sha1", name)?
     for _ in 0..32 {
-        let body = object.read_object(repo, oid.parse("sha1", next)?, 16777216)?
-        if body.kind != "tag" { return next }
-        let parsed = object.parse_tag(body.data, "sha1") else |_| { return invalid }
-        next = str_from_utf8(parsed.fields[0].value) else |_| { return invalid }
+        // One that cannot be read is read again outside the region, for its error.
+        var failed = false, last = false, link = List[byte]()
+        region reading {
+            let body = object.read_object(repo, next, pack.object_limit()) else |_| {
+                failed = true
+                object.Object { kind: "", data: List[byte]() }
+            }
+            last = body.kind != "tag"
+            if !last {
+                let parsed = object.parse_tag(body.data, "sha1") else |_| { return invalid }
+                for b in parsed.fields[0].value { (mut link).push(b) }
+            }
+        }
+        if failed { let _ = object.read_object(repo, next, pack.object_limit())? }
+        if last { return oid.hex(next)? }
+        next = oid.parse("sha1", str_from_utf8(link) else |_| { return invalid })?
     }
     limit
 }
@@ -142,7 +154,7 @@ fn fetch(repo: repository.Repo, args: List[str], c: transport.Channel) -> () ! o
                 (mut haves).push(name)
                 continue
             }
-            let body = object.read_loaded(reader, id, 16777216) else |e| match e {
+            let kind = loaded_kind(reader, id) else |e| match e {
                 not_found => { continue },
                 invalid => { return invalid },
                 invalid_oid => { return invalid_oid },
@@ -164,7 +176,7 @@ fn fetch(repo: repository.Repo, args: List[str], c: transport.Channel) -> () ! o
                 cross_device => { return cross_device },
                 Unsupported(text) => { return Unsupported(text) },
             }
-            if body.kind == "commit" { (mut haves).push(name) }
+            if kind == "commit" { (mut haves).push(name) }
         } else if arg == "done" {
             done = true
         } else if arg == "ofs-delta" {

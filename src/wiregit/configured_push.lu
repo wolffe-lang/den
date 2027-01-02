@@ -76,7 +76,7 @@ fn push_source(
         }
     }
     var kind = ""
-    if id != "" { kind = copy object.read_object(repo, oid.parse("sha1", id)?, 16777216)?.kind }
+    if id != "" { kind = checked_kind(repo, oid.parse("sha1", id)?)? }
     // With no colon the destination is the source's own ref (HEAD on a
     // branch is that branch), or the source as typed for another revision.
     var destination = if parts.len == 2 then copy parts[1] else ""

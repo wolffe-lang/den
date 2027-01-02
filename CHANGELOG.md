@@ -20,6 +20,16 @@
 - A loose object is searched for matches less hard than before. It is up to a sixth
   larger, about the size Git gives it; packs are what they were.
 
+### Commits and tags of any length cross the wire
+
+- `push`, `fetch`, `clone` and the serving side stopped at a commit or tag of 16 MiB
+  (den#241). They now take one as long as any other object, 536,870,912 bytes, and a
+  refusal past that gives the number.
+- `push` no longer says "fetch first" when the other side's commit is here and only
+  too long for den to have read.
+- Receiving a thin pack, as Git's client sends one, held up to seventeen copies of a
+  long message. It holds up to seven.
+
 ### Configuration, messages and reflogs of any size
 
 - den stopped at a configuration file of 1 MiB, a commit, tag or merge message of
