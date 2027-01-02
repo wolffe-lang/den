@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### serving many small objects reads the index of a pack once
+
+- To serve a clone, or to push, den looked every file up twice in the order of its
+  walk, and read a large index over and over. It now looks the files up together, in
+  the order of their names. A clone of 400,000 small files costs the server about a
+  fifth of the processor time it did, and less memory than Git.
+- A clone or push that is refused for a missing or wrongly typed object can take up
+  to twice as long to say so: den then walks again, to name the same fault as before.
+
 ### compressed objects are read through a table
 
 - Compressed objects were decoded one bit at a time. They are now decoded through
