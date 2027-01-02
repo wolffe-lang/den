@@ -13,7 +13,6 @@ struct PlannedAttributes {
     identity: bool,
     ignore_case: bool,
     fold_filesystem: bool,
-    bytes: int,
 }
 
 fn planned_base(path: List[byte], fold: bool) -> List[List[byte]] {
@@ -40,7 +39,7 @@ fn planned_empty(
     for entry in previous.entries {
         if planned_base(entry.path, false).len == 1 { (mut fallback.entries).push(copy entry) }
     }
-    let info = attributes_data("{ctx.repo.gitdir}/info/attributes")?
+    let info = attributes_data(ctx, "{ctx.repo.gitdir}/info/attributes")?
     PlannedAttributes {
         files: Map[str, List[byte]](),
         fallback: fallback,
@@ -50,7 +49,6 @@ fn planned_empty(
         identity: !complete || attribute_identity_tokens(ctx, info)?,
         ignore_case: config_bool(ctx, "core.ignorecase", false)?,
         fold_filesystem: attributes_fs_casefold(ctx)?,
-        bytes: info.len,
     }
 }
 
@@ -78,30 +76,33 @@ fn planned_supplied_data(
     if entry.mode != 0o100644 && entry.mode != 0o100755 {
         return Unsupported("worktree attributes: not a regular file")
     }
-    let stored = planned_object(reader, entry.id, supplied, 1048576) else |e| match e {
-        limit => { return Fatal("limit: an attributes file larger than 1048576 bytes") },
-        Fatal(reason) => { return Fatal(reason) },
-        Unsupported(reason) => {
-            if reason.starts_with("limit: ") {
-                return Fatal("limit: an attributes file larger than 1048576 bytes")
+    var lines = attribute_lines(true), large = false, foreign = false
+    var unreadable = false, reason = ""
+    region reading {
+        let cap = attributes_size_limit() - 1
+        let stored = planned_object(reader, entry.id, supplied, cap) else |e| {
+            match e {
+                limit => { large = true },
+                // A supplied blob past the cap.
+                Fatal(_) => { large = true },
+                Unsupported(words) => {
+                    if words.starts_with("limit: ") { large = true } else { reason = copy words }
+                },
+                _ => { unreadable = true },
             }
-            return Unsupported(reason)
-        },
-        _ => { return Unsupported("worktree attributes: unreadable target") },
+            object.Object { kind: "", data: List[byte]() }
+        }
+        foreign = stored.kind != "blob"
+        attribute_lines_add(mut lines, stored.data)
     }
-    if stored.kind != "blob" { return invalid_tree }
-    var refused = ""
-    region parsing {
-        let reason = attributes_refusal(stored.data)?
-        refused = copy reason
+    if large {
+        attributes_too_large("blob", text(entry.path)?)
+        return List[byte]()
     }
-    if refused != "" { return Unsupported(refused) }
-    owned_bytes(stored.data)
-}
-
-fn planned_length(policy: PlannedAttributes, key: str) -> int {
-    let value = policy.files[key] else List[byte]()
-    value.len
+    if reason != "" { return Unsupported(reason) }
+    if unreadable { return Unsupported("worktree attributes: unreadable target") }
+    if foreign { return invalid_tree }
+    attributes_kept(mut lines, text(entry.path)?)?
 }
 
 fn planned_put(
@@ -111,11 +112,6 @@ fn planned_put(
     data: List[byte],
 ) -> () ! WorkErrors {
     let key = planned_key(base, policy.fold_filesystem)?
-    policy.bytes -= planned_length(policy, key)
-    if data.len > 16777216 - policy.bytes {
-        return Fatal("limit: more than 16777216 bytes of checkout attributes")
-    }
-    policy.bytes += data.len
     if text_tokens(data) { policy.possible = true }
     if attribute_identity_tokens(ctx, data)? { policy.identity = true; policy.possible = true }
     policy.files[key] = copy data
@@ -157,14 +153,8 @@ fn planned_restore_attributes(
             let at = flat_at(source, path)
             if at >= 0 {
                 // Staged-only restores still introduce index fallback sources.
-                // Validate and charge them even when every selected body is LF.
-                if !options.worktree {
-                    let data = planned_data(reader, source[at])?
-                    if data.len > 16777216 - policy.bytes {
-                        return Fatal("limit: more than 16777216 bytes of checkout attributes")
-                    }
-                    policy.bytes += data.len
-                }
+                // Validate them even when every selected body is LF.
+                if !options.worktree { let _ = planned_data(reader, source[at])? }
                 policy.fallback = index.replace_entry(
                     policy.fallback,
                     cached_entry(source[at], []),

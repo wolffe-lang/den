@@ -5,6 +5,7 @@ use object
 use oid
 use repository
 use revision
+use warned
 
 /// Removal controls; force bypasses content checks but not index format checks.
 pub struct RemoveOptions {
@@ -478,6 +479,8 @@ fn restore_checked(
     validate_specs(paths)?
     if paths.len == 0 { return Fatal("you must specify path(s) to restore") }
     if !options.staged && !options.worktree { return invalid }
+    // Git reads no attributes to restore the index alone.
+    if !options.worktree { warned.hush() }
     ensure_filters(ctx)?
     // Target paths are unique and edits don't shift slots, so the next
     // target's prior entry is always the original one.

@@ -594,6 +594,7 @@
   ],
   "worktree/attributes.lu": [
    ["attributes_data", "let named = fs_lstat(work_seen(\"stat\", full)) else |e| match e {"],
+   ["attributes_data", "fd: fs_open_mode(work_seen(\"open\", full), 21) else |e| match e {"],
    ["attributes_fs_casefold", "let original = fs_lstat(work_seen(\"stat\", \"{ctx.root}/.git\")) else |_| { return false }"],
    ["attributes_fs_casefold", "let alias = fs_lstat(work_seen(\"stat\", \"{ctx.root}/.GIT\")) else |_| { return false }"],
    ["attributes_source", "let named = fs_lstat(work_seen(\"stat\", full)) else |e| match e {"]

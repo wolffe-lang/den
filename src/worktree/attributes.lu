@@ -1,3 +1,4 @@
+use std.fs
 // Clean-room: Git v2.56.0 Documentation/gitattributes.adoc (DESCRIPTION,
 // EFFECTS: text, eol, crlf, ident, filter, working-tree-encoding, diff,
 // merge, whitespace, export-ignore, export-subst, delta; USING MACRO
@@ -5,7 +6,7 @@
 // No implementation consulted.
 use index
 use object
-use repository
+use warned
 
 // Only an initial double quote quotes the pattern. A literal quote within an
 // unquoted name must not swallow the attributes; escaped quotes inside a
@@ -41,62 +42,212 @@ fn attribute_tokens(raw: List[byte]) -> List[List[byte]] {
     tokens
 }
 
-fn attribute_lines(data: List[byte]) -> List[List[byte]] {
-    var lines = List[List[byte]](), line = List[byte]()
-    for b in data {
-        if b == 10 as byte {
-            (mut lines).push(copy line)
-            line = List[byte]()
+// Where the line that begins at from ends: at its LF, or with the data.
+fn attribute_line_end(data: List[byte], from: int) -> int {
+    var at = from
+    while at < data.len && data[at] != 10 as byte { at += 1 }
+    at
+}
+
+fn attribute_mark(data: List[byte]) -> bool {
+    data.len >= 3 && data[0] == 239 as byte && data[1] == 187 as byte && data[2] == 191 as byte
+}
+
+// Neither blank nor a comment.
+fn attribute_line_counts(raw: List[byte]) -> bool {
+    for b in raw {
+        if b == 32 as byte || b == 9 as byte || b == 13 as byte { continue }
+        return b != 0 as byte && b != 35 as byte
+    }
+    false
+}
+
+// gitattributes(5) as measured: a file of this size or more is left out.
+fn attributes_size_limit() -> int { 104857600 }
+
+// The lines of an attributes file as its bytes arrive. kept has those that
+// hold a rule, and long the numbers of those Git leaves out: 2,048 bytes or
+// more, up to a NUL, and no comment. In a file the CR of a CR-LF and a byte
+// order mark are not counted; in a blob they are.
+struct AttributeLines {
+    blob: bool,
+    kept: List[byte],
+    long: List[int],
+    number: int,
+    // The line being read: as much of it as a line that is not long can have,
+    // its length, its last byte, whether a NUL ended it, and what it is:
+    // 0 blank so far, 1 a rule, 2 a comment.
+    line: List[byte],
+    length: int,
+    last: byte,
+    ended: bool,
+    what: int,
+}
+
+fn attribute_lines(blob: bool) -> AttributeLines {
+    AttributeLines {
+        blob: blob,
+        kept: List[byte](),
+        long: List[int](),
+        number: 1,
+        line: List[byte](),
+        length: 0,
+        last: 0 as byte,
+        ended: false,
+        what: 0,
+    }
+}
+
+fn attribute_line_done(mut lines: AttributeLines, whole: bool) {
+    if lines.what == 1 {
+        let marked = lines.number == 1 && attribute_mark(lines.line)
+        var length = lines.length
+        if !lines.blob && marked { length -= 3 }
+        if !lines.blob && whole && !lines.ended && lines.last == 13 as byte { length -= 1 }
+        if length >= 2048 {
+            (mut lines.long).push(lines.number)
         } else {
-            (mut line).push(b)
+            for i in (if marked then 3 else 0)..lines.line.len {
+                (mut lines.kept).push(lines.line[i])
+            }
+            (mut lines.kept).push(10 as byte)
         }
     }
-    (mut lines).push(copy line)
-    lines
+    lines.number += 1
+    (mut lines.line).truncate(0)
+    lines.length = 0
+    lines.last = 0 as byte
+    lines.ended = false
+    lines.what = 0
+}
+
+fn attribute_lines_add(mut lines: AttributeLines, part: List[byte]) {
+    var at = 0
+    while at < part.len {
+        // Nothing more of a comment counts, nor of a line after a NUL.
+        if lines.what == 2 || lines.ended { at = attribute_line_end(part, at) }
+        if at == part.len { return }
+        let b = part[at]
+        at += 1
+        if b == 10 as byte {
+            attribute_line_done(mut lines, true)
+            continue
+        }
+        if b == 0 as byte {
+            lines.ended = true
+            continue
+        }
+        lines.last = b
+        lines.length += 1
+        // The mark, the 2,047 bytes and the CR.
+        if lines.line.len < 2051 { (mut lines.line).push(b) }
+        if lines.what == 0 && b != 32 as byte && b != 9 as byte && b != 13 as byte {
+            let mark = lines.number == 1 &&
+                (
+                    lines.length == 1 && b == 239 as byte ||
+                        lines.length == 2 && b == 187 as byte ||
+                        lines.length == 3 && b == 191 as byte
+                )
+            if !mark { lines.what = if b == 35 as byte then 2 else 1 }
+        }
+    }
+}
+
+// The rules of a file or blob that was read to its end. Each long line is
+// warned of once in a command.
+fn attributes_kept(mut lines: AttributeLines, path: str) -> List[byte] ! WorkErrors {
+    attribute_line_done(mut lines, false)
+    if lines.long.len > 0 {
+        region warning {
+            var words = List[byte]()
+            bytes_add(mut words, path.bytes())
+            for line in lines.long { bytes_add(mut words, " {line}".bytes()) }
+            if warned.first(words) {
+                for line in lines.long {
+                    eprint("warning: ignoring overly long attributes line {line}")
+                }
+            }
+        }
+    }
+    let refused = attributes_refusal(lines.kept)?
+    if refused != "" { return Unsupported(refused) }
+    copy lines.kept
+}
+
+fn attributes_too_large(kind: str, path: str) {
+    region warning {
+        let words = "ignoring overly large gitattributes {kind} '{path}'"
+        if warned.first(words.bytes()) { eprint("warning: {words}") }
+    }
 }
 
 /// Reject unsupported macro definitions. Acting fields are resolved per path,
 /// in precedence order, before any context-specific conversion refusal.
 pub fn attributes_refusal(data: List[byte]) -> str ! WorkErrors {
-    for raw in attribute_lines(data) {
-        let tokens = attribute_tokens(raw)
-        if tokens.len == 0 || tokens[0][0] == 35 as byte { continue }
-        let first = copy tokens[0]
-        let head = if first.len >= 6 then (str_from_utf8(first[0..6]) else "") else ""
-        if head == "[attr]" { return "worktree attributes: macro definition" }
+    var at = 0
+    while at <= data.len {
+        let raw = data[at..attribute_line_end(data, at)]
+        at += raw.len + 1
+        if !attribute_line_counts(raw) { continue }
+        var macro = false
+        region line {
+            let tokens = attribute_tokens(raw)
+            macro = tokens[0].len >= 6 && compare(tokens[0][0..6], "[attr]".bytes()) == 0
+        }
+        if macro { return "worktree attributes: macro definition" }
     }
     ""
 }
 
+fn attributes_shown(ctx: Context, full: str) -> str {
+    let root = "{ctx.root}/"
+    if ctx.root != "" && full.starts_with(root) { full[root.len..] } else { copy full }
+}
+
 /// Refuse, by attribute, an attributes file that sets what den does not do;
-/// one that sets only what den need not act on is accepted.
-fn attributes_data(full: str) -> List[byte] ! WorkErrors {
+/// one that sets only what den need not act on is accepted. A file past Git's
+/// size is as good as empty. The answer has the lines that hold a rule.
+fn attributes_data(ctx: Context, full: str) -> List[byte] ! WorkErrors {
     let named = fs_lstat(full) else |e| match e {
         not_found => { return List[byte]() },
         denied => { return denied },
         io => { return io },
     }
     if named[0] != 0 { return Unsupported("worktree attributes: not a regular file") }
-    let data = repository.read_bytes(full, 1048576) else |e| match e {
-        not_found => { return List[byte]() },
-        limit => { return Fatal("limit: an attributes file larger than 1048576 bytes") },
-        denied => { return denied },
-        io => { return io },
-        Unsupported(reason) => {
-            if reason.starts_with("limit: ") {
-                return Fatal("limit: an attributes file larger than 1048576 bytes")
-            }
-            return Unsupported("worktree attributes: unreadable")
-        },
-        _ => { return Unsupported("worktree attributes: unreadable") },
+    if named[1] >= attributes_size_limit() {
+        attributes_too_large("file", attributes_shown(ctx, full))
+        return List[byte]()
     }
-    let refused = attributes_refusal(data)?
-    if refused != "" { return Unsupported(refused) }
-    data
+    var file = fs.File {
+        fd: fs_open_mode(full, 21) else |e| match e {
+            not_found => { return List[byte]() },
+            denied => { return denied },
+            io => { return io },
+            _ => { return Unsupported("worktree attributes: unreadable") },
+        },
+    }
+    defer fs.close(take file) else |_| {}
+    var lines = attribute_lines(false), total = 0
+    loop {
+        region chunk {
+            let part = fs_read_chunk(file.fd, 65536) else |e| match e {
+                eof => { break },
+                io => { return io },
+            }
+            total += part.len
+            if total >= attributes_size_limit() { break }
+            attribute_lines_add(mut lines, part)
+        }
+    }
+    if total >= attributes_size_limit() {
+        attributes_too_large("file", attributes_shown(ctx, full))
+        return List[byte]()
+    }
+    attributes_kept(mut lines, attributes_shown(ctx, full))?
 }
 
-fn attributes_file(full: str) -> () ! WorkErrors {
-    let _ = attributes_data(full)?
+fn attributes_file(ctx: Context, full: str) -> () ! WorkErrors {
+    region checking { let _ = attributes_data(ctx, full)? }
 }
 
 fn is_attributes_path(path: List[byte]) -> bool ! WorkErrors {
@@ -109,7 +260,7 @@ pub fn supported_attributes(ctx: Context, files: List[FileState]) -> () ! WorkEr
     for file in files {
         if file.kind == 1 { continue }
         if !is_attributes_path(file.path)? { continue }
-        attributes_file(absolute(ctx, file.path)?)?
+        attributes_file(ctx, absolute(ctx, file.path)?)?
     }
 }
 
@@ -159,7 +310,8 @@ pub fn apply_attribute_bytes(
     apply_attribute_rules(rules, path, fold, mut state)?
 }
 
-// Git falls back to the index when a worktree attributes file is absent.
+// Git falls back to the index when a worktree attributes file is absent, or
+// too large to be read.
 // In particular deleting .gitattributes must not enable an unsafe raw add.
 // An object reader (with its pack session's base cache) is made only for an
 // index fallback: a scan of many directories never holds one per directory.
@@ -177,7 +329,12 @@ fn attributes_source(
         denied => { return denied },
         io => { return io },
     }
-    if named.len > 0 { return attributes_data(full)? }
+    if named.len > 0 {
+        if named[0] != 0 || named[1] < attributes_size_limit() {
+            return attributes_data(ctx, full)?
+        }
+        attributes_too_large("file", attributes_shown(ctx, full))
+    }
     let at = index_at(value.entries, path)
     if at < 0 { return List[byte]() }
     let entry = copy value.entries[at]
@@ -231,25 +388,30 @@ pub fn check_path_identity(
 }
 
 fn attribute_identity_tokens(ctx: Context, data: List[byte]) -> bool ! WorkErrors {
-    for raw in attribute_lines(data) {
-        let tokens = attribute_tokens(raw)
-        if tokens.len < 2 || tokens[0][0] == 35 as byte { continue }
-        for i in 1..tokens.len {
-            let token = str_from_utf8(tokens[i]) else ""
-            if token.starts_with("eol=") && token != "eol=lf" ||
-                token == "eol" ||
-                token.starts_with("text=") && token != "text=auto" ||
-                token == "crlf" ||
-                token.starts_with("crlf=") ||
-                token == "ident" ||
-                token.starts_with("ident=") ||
-                token == "working-tree-encoding" ||
-                token.starts_with("working-tree-encoding=") {
-                return true
-            }
-            if token.starts_with("filter=") &&
-                configured_attribute_driver(ctx, "filter", token[7..]) {
-                return true
+    var at = 0
+    while at <= data.len {
+        let raw = data[at..attribute_line_end(data, at)]
+        at += raw.len + 1
+        if !attribute_line_counts(raw) { continue }
+        region line {
+            let tokens = attribute_tokens(raw)
+            for i in 1..tokens.len {
+                let token = str_from_utf8(tokens[i]) else ""
+                if token.starts_with("eol=") && token != "eol=lf" ||
+                    token == "eol" ||
+                    token.starts_with("text=") && token != "text=auto" ||
+                    token == "crlf" ||
+                    token.starts_with("crlf=") ||
+                    token == "ident" ||
+                    token.starts_with("ident=") ||
+                    token == "working-tree-encoding" ||
+                    token.starts_with("working-tree-encoding=") {
+                    return true
+                }
+                if token.starts_with("filter=") &&
+                    configured_attribute_driver(ctx, "filter", token[7..]) {
+                    return true
+                }
             }
         }
     }
@@ -260,15 +422,19 @@ fn attribute_identity_tokens(ctx: Context, data: List[byte]) -> bool ! WorkError
 // stat equality is not evidence that its bytes contain no CR-LF. Check once
 // per directory, not per path. Inert attributes keep the old stat fast path.
 fn text_tokens(data: List[byte]) -> bool {
-    for line in attribute_lines(data) {
-        let tokens = attribute_tokens(line)
-        if tokens.len == 0 || tokens[0][0] == 35 as byte { continue }
-        for i in 1..tokens.len {
-            let token = copy tokens[i]
-            if compare(token, "text".bytes()) == 0 ||
-                compare(token, "text=auto".bytes()) == 0 ||
-                compare(token, "eol=lf".bytes()) == 0 {
-                return true
+    var at = 0
+    while at <= data.len {
+        let raw = data[at..attribute_line_end(data, at)]
+        at += raw.len + 1
+        if !attribute_line_counts(raw) { continue }
+        region line {
+            let tokens = attribute_tokens(raw)
+            for i in 1..tokens.len {
+                if compare(tokens[i], "text".bytes()) == 0 ||
+                    compare(tokens[i], "text=auto".bytes()) == 0 ||
+                    compare(tokens[i], "eol=lf".bytes()) == 0 {
+                    return true
+                }
             }
         }
     }
@@ -299,7 +465,7 @@ pub fn attributes_directory_modes(
     // is freed.
     var error_payload = "", raised = 0
     region attributes {
-        let info = attributes_data("{ctx.repo.gitdir}/info/attributes")?
+        let info = attributes_data(ctx, "{ctx.repo.gitdir}/info/attributes")?
         content = text_tokens(info)
         identity = attribute_identity_tokens(ctx, info)?
     }
@@ -408,8 +574,8 @@ pub fn check_attributes(ctx: Context) -> () ! WorkErrors {
     if (ctx.repo.config["core.attributesfile"] else "") != "" {
         return Unsupported("worktree attributes: core.attributesFile")
     }
-    attributes_file("{ctx.repo.gitdir}/info/attributes")?
-    if ctx.root != "" { attributes_file("{ctx.root}/.gitattributes")? }
+    attributes_file(ctx, "{ctx.repo.gitdir}/info/attributes")?
+    if ctx.root != "" { attributes_file(ctx, "{ctx.root}/.gitattributes")? }
 }
 
 /// Directory-scoped policy cache for readers of tree/index endpoints.

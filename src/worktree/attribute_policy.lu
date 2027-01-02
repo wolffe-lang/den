@@ -118,28 +118,26 @@ fn compile_attributes(
     base: List[byte],
     fold: bool,
 ) -> List[AttributeRule] ! WorkErrors {
-    var out = List[AttributeRule](), first = true
-    for raw in attribute_lines(data) {
-        var line = copy raw
-        if first &&
-            line.len >= 3 &&
-            line[0] == 239 as byte &&
-            line[1] == 187 as byte &&
-            line[2] == 191 as byte {
-            line = copy line[3..]
+    var out = List[AttributeRule](), at = if attribute_mark(data) then 3 else 0
+    while at <= data.len {
+        let raw = data[at..attribute_line_end(data, at)]
+        at += raw.len + 1
+        if !attribute_line_counts(raw) { continue }
+        var pattern = List[byte](), fields = List[List[byte]]()
+        region line {
+            let tokens = attribute_tokens(raw)
+            if tokens.len >= 2 {
+                pattern = copy attribute_pattern(tokens[0])?
+                for i in 1..tokens.len { (mut fields).push(copy tokens[i]) }
+            }
         }
-        first = false
-        let tokens = attribute_tokens(line)
-        if tokens.len < 2 || tokens[0][0] == 35 as byte { continue }
-        let pattern = attribute_pattern(tokens[0])?
+        if fields.len == 0 { continue }
         if pattern.len >= 6 && compare(pattern[0..6], "[attr]".bytes()) == 0 {
             return Unsupported("worktree attributes: macro definition")
         }
         if pattern.len == 0 || pattern[0] == 33 as byte { continue }
         let directory = if fold then attribute_fold(base) else copy base
         let rule = ignore.attribute_rule("attributes", directory, pattern, fold)?
-        var fields = List[List[byte]]()
-        for i in 1..tokens.len { (mut fields).push(copy tokens[i]) }
         (mut out).push(AttributeRule { pattern: rule, tokens: fields })
     }
     out
@@ -241,7 +239,11 @@ pub fn attribute_cache(ctx: Context) -> AttributeCache ! WorkErrors {
     let fold = config_bool(ctx, "core.ignorecase", false)?
     AttributeCache {
         rules: Map[str, List[AttributeRule]](),
-        info: compile_attributes(attributes_data("{ctx.repo.gitdir}/info/attributes")?, [], fold)?,
+        info: compile_attributes(
+            attributes_data(ctx, "{ctx.repo.gitdir}/info/attributes")?,
+            [],
+            fold,
+        )?,
         ignore_case: fold,
     }
 }
@@ -255,8 +257,7 @@ fn ensure_attribute_base(
     let key = text(base)?
     if map.has(cache.rules, key) { return }
     let data = attributes_source(ctx, base, value)?
-    let rules = compile_attributes(data, base, cache.ignore_case)?
-    cache.rules[key] = copy rules
+    cache.rules[key] = compile_attributes(data, base, cache.ignore_case)?
 }
 
 fn apply_attribute_base(

@@ -333,14 +333,14 @@ def main():
         rows.append(dict(name=name, passed=ok, **results))
     # Boundaries retain SHA-256 file manifests rather than duplicating tens of
     # MiB of comment bytes in every capture. HEAD/index bytes remain explicit.
-    bounds = [('file-exact', 1, 1048576, False, ''),
-              ('file-over', 1, 1048577, False, '1048576'),
-              ('staged-file-over', 1, 1048577, True, '1048576'),
-              ('aggregate-exact', 16, 1048576, False, ''),
-              ('staged-aggregate-exact', 16, 1048576, True, ''),
-              ('aggregate-over', 17, 1048576, False, '16777216'),
-              ('staged-aggregate-over', 17, 1048576, True, '16777216')]
-    for kind, count, size, staged, limit in bounds:
+    bounds = [('file-exact', 1, 1048576, False),
+              ('file-over', 1, 1048577, False),
+              ('staged-file-over', 1, 1048577, True),
+              ('aggregate-exact', 16, 1048576, False),
+              ('staged-aggregate-exact', 16, 1048576, True),
+              ('aggregate-over', 17, 1048576, False),
+              ('staged-aggregate-over', 17, 1048576, True)]
+    for kind, count, size, staged in bounds:
         name = f'text-attributes-review-policy-limit-{kind}'
         if a.filter not in name:
             continue
@@ -362,7 +362,6 @@ def main():
         run(git, ['branch', 'incoming'], seed)
         run(git, ['checkout', '-q', '-f', '--detach', old], seed)
         argv = ['restore', '--source=incoming', '--staged', '.'] if staged else ['checkout', '-q', 'incoming']
-        before = state(seed, hashes=True)
         results = {}
         for label, tool in (('git', git), ('den', den)):
             work = case / 'work'
@@ -371,12 +370,7 @@ def main():
             shutil.copytree(seed, work, symlinks=True)
             p = run(tool, argv, work, check=False)
             results[label] = dict(status=p.returncode, stdout=p.stdout.hex(), stderr=p.stderr.hex(), state=state(work, hashes=True))
-        if limit:
-            got = results['den']
-            err = bytes.fromhex(got['stderr'])
-            ok = got['status'] == 128 and b'limit:' in err and limit.encode() in err and got['state'] == before
-        else:
-            ok = results['git'] == results['den']
+        ok = results['git'] == results['den'] and results['den']['status'] == 0
         print(('PASS ' if ok else 'FAIL ') + name, flush=True)
         if not ok:
             print(json.dumps(results), flush=True)

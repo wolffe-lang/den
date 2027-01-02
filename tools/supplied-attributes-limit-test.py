@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Revert supplies metadata bodies before publication: exact/over cap fixtures."""
+"""Revert supplies metadata bodies before publication, at the size den once refused and one byte past it."""
 import argparse
 import hashlib
 import json
@@ -73,11 +73,7 @@ def main():
             q = run(tool, ['revert', '--no-edit', target], work, check=False)
             preserved = state(work) == before and (work / '.git/index').read_bytes() == index and (work / '.git/HEAD').read_bytes() == head and g(work, 'cat-file', '--batch-all-objects', '--batch-check=%(objectname) %(objecttype) %(objectsize)') == objects
             results[label] = dict(status=q.returncode, stdout=q.stdout.hex(), stderr=q.stderr.hex(), state=state(work), preserved=preserved)
-        if size == 1048576:
-            ok = results['git'] == results['den']
-        else:
-            d = results['den']
-            ok = d['status'] == 128 and b'limit:' in bytes.fromhex(d['stderr']) and b'1048576' in bytes.fromhex(d['stderr']) and d['preserved']
+        ok = results['git'] == results['den'] and results['den']['status'] == 0
         print(('PASS ' if ok else 'FAIL ') + name, flush=True)
         if not ok:
             print(json.dumps(results), flush=True)
